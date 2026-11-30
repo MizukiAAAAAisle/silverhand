@@ -3,6 +3,8 @@ package com.silverhand.android
 import android.content.res.Configuration
 import android.os.Bundle
 import android.view.KeyEvent
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebView
 import android.util.Log
 import androidx.activity.BackEventCompat
 import androidx.activity.OnBackPressedCallback
@@ -10,6 +12,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.getcapacitor.BridgeActivity
+import com.getcapacitor.WebViewListener
 
 class MainActivity : BridgeActivity() {
     private var backPending = false
@@ -24,6 +27,15 @@ class MainActivity : BridgeActivity() {
         clientPlugin?.giveForegroundBannerKeyboardFocus(event) == true || super.dispatchKeyEvent(event)
     override fun onCreate(state: Bundle?) {
         registerPlugin(SilverhandClientPlugin::class.java)
+        // The builder installs its own listener list after eagerly loading plugins.
+        bridgeBuilder.addWebViewListener(object : WebViewListener() {
+            override fun onPageStarted(webView: WebView) { clientPlugin?.resetForegroundBanner() }
+
+            override fun onRenderProcessGone(webView: WebView, detail: RenderProcessGoneDetail): Boolean {
+                clientPlugin?.resetForegroundBanner()
+                return false
+            }
+        })
         super.onCreate(state)
         // Capacitor SystemBars owns insets. Do not add a second WebView padding handler.
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {

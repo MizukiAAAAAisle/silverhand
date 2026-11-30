@@ -17,8 +17,6 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.view.KeyEvent
-import android.webkit.RenderProcessGoneDetail
-import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import com.silverhand.android.banner.BannerOwnership
 import com.silverhand.android.banner.ForegroundBannerContent
@@ -51,14 +49,6 @@ class SilverhandClientPlugin : Plugin() {
     private var resumed = false
     private val bannerOwner = BannerOwnership()
     private var bannerRenderer: ForegroundBannerRenderer? = null
-    private val bannerWebLifecycle = object : WebViewListener() {
-        override fun onPageStarted(webView: WebView) { resetForegroundBanner() }
-        override fun onRenderProcessGone(webView: WebView, detail: RenderProcessGoneDetail): Boolean {
-            resetForegroundBanner()
-            // Retain Capacitor's existing renderer recovery behavior.
-            return false
-        }
-    }
     private val notificationPermissionCalls = mutableListOf<PluginCall>()
     private val notifications get() = SystemNotifications.get(context)
     private var exportPending = false
@@ -76,10 +66,9 @@ class SilverhandClientPlugin : Plugin() {
     }
     override fun load() {
         pruneShareCache()
-        bridge.addWebViewListener(bannerWebLifecycle)
         activity.runOnUiThread { if (!destroyed) receiveNotificationIntent(activity.intent) }
     }
-    private fun resetForegroundBanner() {
+    internal fun resetForegroundBanner() {
         bannerOwner.invalidate()
         bannerRenderer?.hide()
     }
@@ -460,7 +449,6 @@ class SilverhandClientPlugin : Plugin() {
     override fun handleOnPause() { resumed = false }
     override fun handleOnDestroy() {
         destroyed = true
-        bridge.removeWebViewListener(bannerWebLifecycle)
         bannerOwner.invalidate()
         bannerRenderer?.dispose()
         bannerRenderer = null
