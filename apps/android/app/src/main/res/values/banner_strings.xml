@@ -1,0 +1,4 @@
+<resources>
+    <string name="foreground_banner_open">Open notification</string>
+    <string name="foreground_banner_dismiss">Dismiss notification</string>
+</resources>

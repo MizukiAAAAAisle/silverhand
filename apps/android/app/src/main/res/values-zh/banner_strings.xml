@@ -1,0 +1,4 @@
+<resources>
+    <string name="foreground_banner_open">打开通知</string>
+    <string name="foreground_banner_dismiss">关闭通知</string>
+</resources>

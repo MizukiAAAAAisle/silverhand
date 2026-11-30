@@ -16,6 +16,13 @@ import java.io.File
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.view.KeyEvent
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebView
+import androidx.activity.ComponentActivity
+import com.silverhand.android.banner.BannerOwnership
+import com.silverhand.android.banner.ForegroundBannerContent
+import com.silverhand.android.banner.ForegroundBannerRenderer
 import android.util.Base64
 import androidx.activity.result.ActivityResult
 import com.getcapacitor.*
@@ -42,6 +49,16 @@ class SilverhandClientPlugin : Plugin() {
     private var stopped = false
     private var destroyed = false
     private var resumed = false
+    private val bannerOwner = BannerOwnership()
+    private var bannerRenderer: ForegroundBannerRenderer? = null
+    private val bannerWebLifecycle = object : WebViewListener() {
+        override fun onPageStarted(webView: WebView) { resetForegroundBanner() }
+        override fun onRenderProcessGone(webView: WebView, detail: RenderProcessGoneDetail): Boolean {
+            resetForegroundBanner()
+            // Retain Capacitor's existing renderer recovery behavior.
+            return false
+        }
+    }
     private val notificationPermissionCalls = mutableListOf<PluginCall>()
     private val notifications get() = SystemNotifications.get(context)
     private var exportPending = false
@@ -59,8 +76,104 @@ class SilverhandClientPlugin : Plugin() {
     }
     override fun load() {
         pruneShareCache()
+        bridge.addWebViewListener(bannerWebLifecycle)
         activity.runOnUiThread { if (!destroyed) receiveNotificationIntent(activity.intent) }
     }
+    private fun resetForegroundBanner() {
+        bannerOwner.invalidate()
+        bannerRenderer?.hide()
+    }
+
+    internal fun updateForegroundBannerConfiguration() { bannerRenderer?.configurationChanged() }
+
+    internal fun giveForegroundBannerKeyboardFocus(event: KeyEvent): Boolean =
+        bannerRenderer?.startKeyboardFocus(event) == true
+
+    private fun canShowForegroundBanner(): Boolean {
+        if (destroyed || stopped || !resumed || activity.isFinishing || activity.isDestroyed) return false
+        val web = bridge.webView ?: return false
+        val current = web.url?.let(Uri::parse) ?: return false
+        val expected = Uri.parse(bridge.localUrl)
+        return web.isAttachedToWindow && web.isShown && current.scheme == expected.scheme &&
+            current.host == expected.host && current.port == expected.port
+    }
+
+    private fun foregroundBannerAction(call: PluginCall, action: () -> Unit) {
+        activity.runOnUiThread {
+            try {
+                action()
+            } catch (error: Exception) {
+                Log.w("SilverhandBanner", "${call.methodName} failed", error)
+                call.reject("Banner operation did not complete", "BANNER_UNCONFIRMED")
+            }
+        }
+    }
+
+    private fun bannerResult(call: PluginCall, status: String) = call.resolve(JSObject().put("status", status))
+
+    @PluginMethod fun foregroundBannerSession(call: PluginCall) = foregroundBannerAction(call) {
+        resetForegroundBanner()
+        if (canShowForegroundBanner()) {
+            call.resolve(JSObject().put("generation", bannerOwner.connect()))
+        } else {
+            call.resolve(JSObject().put("safeFallback", true))
+        }
+    }
+
+    @PluginMethod fun foregroundBannerShow(call: PluginCall) = foregroundBannerAction(call) {
+        val generation = call.getString("generation").orEmpty()
+        val sequence = (call.getInt("sequence") ?: 0)
+        if (!bannerOwner.current(generation)) {
+            bannerResult(call, "expired")
+        } else if (!bannerOwner.reserve(generation, sequence)) {
+            bannerResult(call, "superseded")
+        } else {
+            bannerRenderer?.hide()
+            val id = call.getString("id").orEmpty()
+            val title = call.getString("title").orEmpty()
+            val host = activity as? ComponentActivity
+            if (!canShowForegroundBanner() || host == null || id.isBlank() || title.isBlank()) {
+                bannerResult(call, "never-shown")
+            } else {
+                val renderer = bannerRenderer ?: ForegroundBannerRenderer(host).also { bannerRenderer = it }
+                val content = ForegroundBannerContent(title, call.getString("subtitle"), call.getString("body"),
+                    call.getBoolean("avatarPending", false) == true)
+                bannerOwner.enteredRenderer(id)
+                renderer.show(content,
+                    opened = {
+                        if (bannerOwner.dismiss(generation, sequence, id) && canShowForegroundBanner()) {
+                            notifyListeners("foregroundBannerOpened", JSObject().put("generation", generation)
+                                .put("sequence", sequence).put("id", id))
+                        }
+                    },
+                    dismissed = { bannerOwner.dismiss(generation, sequence, id) })
+                bannerResult(call, "shown")
+            }
+        }
+    }
+
+    @PluginMethod fun foregroundBannerCancel(call: PluginCall) = foregroundBannerAction(call) {
+        val generation = call.getString("generation").orEmpty()
+        val sequence = (call.getInt("sequence") ?: 0)
+        when (bannerOwner.cancel(generation, sequence)) {
+            BannerOwnership.Cancellation.SUPERSEDED -> bannerResult(call, "superseded")
+            BannerOwnership.Cancellation.NEVER_SHOWN -> {
+                bannerRenderer?.hide()
+                bannerResult(call, "never-shown")
+            }
+            BannerOwnership.Cancellation.MAY_HAVE_SHOWN -> {
+                bannerRenderer?.hide()
+                bannerResult(call, "may-have-shown")
+            }
+        }
+    }
+
+    @PluginMethod fun foregroundBannerAvatar(call: PluginCall) = foregroundBannerAction(call) {
+        if (bannerOwner.owns(call.getString("generation").orEmpty(), (call.getInt("sequence") ?: 0), call.getString("id").orEmpty()))
+            bannerRenderer?.updateAvatar(call.getString("imageBase64"))
+        call.resolve()
+    }
+
     private fun notificationResult(call: PluginCall, status: String) {
         call.resolve(JSObject().put("status", status))
     }
@@ -151,7 +264,10 @@ class SilverhandClientPlugin : Plugin() {
         core = it
         it.active(!stopped)
         it.listen { event, payload -> if (!destroyed) {
-            if (event == "sessionInvalidated") clearNotifications()
+            if (event == "sessionInvalidated") {
+                activity.runOnUiThread { if (!destroyed) resetForegroundBanner() }
+                clearNotifications()
+            }
             notifyListeners(event, JSObject(payload))
         } }
     }
@@ -159,7 +275,10 @@ class SilverhandClientPlugin : Plugin() {
         scope.launch {
             try {
                 val bridge = client()
-                if (method == "logout") clearNotifications()
+                if (method == "logout") {
+                    resetForegroundBanner()
+                    clearNotifications()
+                }
                 val id = UUID.randomUUID().toString()
                 val response = suspendCancellableCoroutine<String> { continuation ->
                     bridge.start(id, method, call.data.toString()) { result ->
@@ -173,7 +292,10 @@ class SilverhandClientPlugin : Plugin() {
                 if (result.getBoolean("ok", false) == true) {
                     val value = JSObject(result.getJSONObject("value").toString())
                     if (method in setOf("saveProfile", "clearProfile") ||
-                        (method == "authenticate" && value.getBoolean("ok", false) == true)) clearNotifications()
+                        (method == "authenticate" && value.getBoolean("ok", false) == true)) {
+                        resetForegroundBanner()
+                        clearNotifications()
+                    }
                     call.resolve(value)
                 }
                 else call.reject(result.getString("error", "Native request failed"))
@@ -329,11 +451,19 @@ class SilverhandClientPlugin : Plugin() {
         if (stopped) notifyListeners("foreground", JSObject())
         stopped = false
     }
-    override fun handleOnStop() { stopped = true; core?.active(false) }
+    override fun handleOnStop() {
+        stopped = true
+        resetForegroundBanner()
+        core?.active(false)
+    }
     override fun handleOnResume() { resumed = true }
     override fun handleOnPause() { resumed = false }
     override fun handleOnDestroy() {
         destroyed = true
+        bridge.removeWebViewListener(bannerWebLifecycle)
+        bannerOwner.invalidate()
+        bannerRenderer?.dispose()
+        bannerRenderer = null
         val pending = notificationPermissionCalls.toList()
         notificationPermissionCalls.clear()
         for (call in pending) notificationResult(call, "activity-owner-closed")

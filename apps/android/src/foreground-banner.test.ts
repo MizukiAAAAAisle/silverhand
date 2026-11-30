@@ -1,0 +1,90 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createForegroundBanner, type ForegroundBannerBridge } from './foreground-banner';
+
+function deferred<T>() {
+  let resolve!: (result: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+function setup() {
+  const dom = { show: vi.fn(), dismiss: vi.fn() };
+  const open = vi.fn();
+  let listener: Parameters<ForegroundBannerBridge['addListener']>[1];
+  const bridge: ForegroundBannerBridge = {
+    addListener: vi.fn(async (_event, callback) => {
+      listener = callback;
+      return { remove: vi.fn(async () => {}) };
+    }),
+    foregroundBannerSession: vi.fn(async () => ({ generation: 'page' })),
+    foregroundBannerShow: vi.fn(async () => ({ status: 'shown' as const })),
+    foregroundBannerAvatar: vi.fn(async () => {}),
+    foregroundBannerCancel: vi.fn(async () => ({ status: 'may-have-shown' as const })),
+  };
+  const banner = createForegroundBanner(bridge, dom, open, () => true);
+  return { banner, bridge, dom, open, emit: (sequence: number, id: string) => listener({ generation: 'page', sequence, id }) };
+}
+
+afterEach(() => vi.useRealTimers());
+
+describe('native foreground banner ownership', () => {
+  it('ignores an older cancellation receipt when a replacement has taken ownership', async () => {
+    vi.useFakeTimers();
+    const { banner, bridge, dom, open, emit } = setup();
+    const receipt = deferred<{ status: 'never-shown' }>();
+    vi.mocked(bridge.foregroundBannerShow).mockImplementationOnce(() => new Promise(() => {}));
+    vi.mocked(bridge.foregroundBannerCancel).mockImplementationOnce(() => receipt.promise);
+    const first = banner.show({ id: 'A', title: 'first' });
+    await vi.advanceTimersByTimeAsync(650);
+    expect(bridge.foregroundBannerCancel).toHaveBeenCalledWith({ generation: 'page', sequence: 1 });
+    await banner.show({ id: 'B', title: 'second' });
+    receipt.resolve({ status: 'never-shown' });
+    await first;
+    expect(dom.show).not.toHaveBeenCalled();
+    emit(1, 'A');
+    emit(2, 'B');
+    emit(2, 'B');
+    expect(open.mock.calls).toEqual([['B']]);
+  });
+
+  it('only falls back after confirmed non-presentation', async () => {
+    vi.useFakeTimers();
+    const { banner, bridge, dom } = setup();
+    vi.mocked(bridge.foregroundBannerShow).mockImplementation(() => new Promise(() => {}));
+    vi.mocked(bridge.foregroundBannerCancel)
+      .mockResolvedValueOnce({ status: 'may-have-shown' })
+      .mockResolvedValueOnce({ status: 'never-shown' });
+    const first = banner.show({ id: 'A', title: 'first' });
+    await vi.advanceTimersByTimeAsync(650);
+    await first;
+    expect(dom.show).not.toHaveBeenCalled();
+    const second = banner.show({ id: 'B', title: 'second' });
+    await vi.advanceTimersByTimeAsync(650);
+    await second;
+    expect(dom.show.mock.calls).toEqual([[{ id: 'B', title: 'second' }]]);
+  });
+
+  it('keeps the DOM closed on uncertain negotiation, then allows an explicit no-window fallback', async () => {
+    const { banner, bridge, dom } = setup();
+    vi.mocked(bridge.foregroundBannerSession)
+      .mockRejectedValueOnce(new Error('connection state unknown'))
+      .mockResolvedValueOnce({ safeFallback: true });
+    await banner.show({ id: 'A', title: 'first' });
+    expect(dom.show).not.toHaveBeenCalled();
+    await banner.show({ id: 'B', title: 'second' });
+    expect(dom.show.mock.calls).toEqual([[{ id: 'B', title: 'second' }]]);
+    expect(bridge.foregroundBannerShow).not.toHaveBeenCalled();
+  });
+
+  it('invalidates in-flight receipts when its page is destroyed', async () => {
+    const { banner, bridge, dom, open, emit } = setup();
+    await banner.show({ id: 'A', title: 'first' });
+    banner.dispose();
+    emit(1, 'A');
+    await banner.show({ id: 'B', title: 'second' });
+    expect(open).not.toHaveBeenCalled();
+    expect(dom.show).not.toHaveBeenCalled();
+    expect(bridge.foregroundBannerShow).toHaveBeenCalledTimes(1);
+    expect(bridge.foregroundBannerCancel).toHaveBeenCalledWith({ generation: 'page', sequence: 2 });
+  });
+});

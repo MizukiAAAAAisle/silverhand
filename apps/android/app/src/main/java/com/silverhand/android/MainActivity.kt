@@ -1,6 +1,8 @@
 package com.silverhand.android
 
+import android.content.res.Configuration
 import android.os.Bundle
+import android.view.KeyEvent
 import android.util.Log
 import androidx.activity.BackEventCompat
 import androidx.activity.OnBackPressedCallback
@@ -11,6 +13,15 @@ import com.getcapacitor.BridgeActivity
 
 class MainActivity : BridgeActivity() {
     private var backPending = false
+    private val clientPlugin get() = bridge?.getPlugin("SilverhandClient")?.instance as? SilverhandClientPlugin
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        clientPlugin?.updateForegroundBannerConfiguration()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        clientPlugin?.giveForegroundBannerKeyboardFocus(event) == true || super.dispatchKeyEvent(event)
     override fun onCreate(state: Bundle?) {
         registerPlugin(SilverhandClientPlugin::class.java)
         super.onCreate(state)

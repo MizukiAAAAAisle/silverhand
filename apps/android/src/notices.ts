@@ -4,13 +4,13 @@ import type {
   ToastCapability,
   ToastNotice,
 } from '@silverhand/client';
+import { createForegroundBanner, type ForegroundBannerBridge } from './foreground-banner';
 
 type Notice = BannerNotice | ToastNotice;
 type Kind = 'banner' | 'toast';
 
-/** Android-local presentation of the existing mobile contracts. No native bridge
- * or shared notification policy: the caller decides when and what to show. */
-export function createAndroidNotices(doc: Document = document) {
+/** Android-local presentation. The shared caller still decides when and what to show. */
+export function createAndroidNotices(doc: Document = document, bridge?: ForegroundBannerBridge) {
   const host = doc.createElement('aside');
   host.className = 'android-notices';
   const listeners = {
@@ -265,8 +265,12 @@ export function createAndroidNotices(doc: Document = document) {
   }
   const bannerSlot = slot('banner');
   const toastSlot = slot('toast');
+  const foreground = bridge && createForegroundBanner(bridge, bannerSlot, id => {
+    for (const handler of listeners.banner) handler({ kind: 'open', id });
+  }, () => !disposed && doc.visibilityState !== 'hidden');
+  const clearBanner = foreground?.clear ?? bannerSlot.dismiss;
   const clear = () => {
-    bannerSlot.dismiss();
+    clearBanner();
     toastSlot.dismiss();
   };
   const onVisibility = () => {
@@ -274,12 +278,12 @@ export function createAndroidNotices(doc: Document = document) {
   };
   doc.addEventListener('visibilitychange', onVisibility);
   const banner: BannerCapability = {
-    show: async (notice) => bannerSlot.show(notice),
+    show: foreground?.show ?? (async notice => bannerSlot.show(notice)),
     subscribe: async (handler) => {
       if (!disposed) listeners.banner.add(handler);
       return () => {
         listeners.banner.delete(handler);
-        if (!listeners.banner.size) bannerSlot.dismiss();
+        if (!listeners.banner.size) clearBanner();
       };
     },
   };
@@ -297,9 +301,12 @@ export function createAndroidNotices(doc: Document = document) {
     banner,
     toast,
     clear,
+    resume: () => foreground?.resume(),
     dispose() {
       disposed = true;
-      clear();
+      foreground?.dispose();
+      bannerSlot.dismiss();
+      toastSlot.dismiss();
       bannerSlot.dispose();
       toastSlot.dispose();
       doc.removeEventListener('visibilitychange', onVisibility);
