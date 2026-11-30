@@ -106,13 +106,19 @@ class SilverhandClientPlugin : Plugin() {
             current.host == expected.host && current.port == expected.port
     }
 
-    private fun foregroundBannerAction(call: PluginCall, action: () -> Unit) {
+    private fun foregroundBannerAction(call: PluginCall, action: () -> Unit) =
+        foregroundNoticeAction(call, "Banner", "BANNER_UNCONFIRMED", action)
+
+    private fun foregroundToastAction(call: PluginCall, action: () -> Unit) =
+        foregroundNoticeAction(call, "Toast", "TOAST_UNCONFIRMED", action)
+
+    private fun foregroundNoticeAction(call: PluginCall, role: String, code: String, action: () -> Unit) {
         activity.runOnUiThread {
             try {
                 action()
             } catch (error: Exception) {
-                Log.w("SilverhandBanner", "${call.methodName} failed", error)
-                call.reject("Banner operation did not complete", "BANNER_UNCONFIRMED")
+                Log.w("Silverhand$role", "${call.methodName} failed", error)
+                call.reject("$role operation did not complete", code)
             }
         }
     }
@@ -203,7 +209,7 @@ class SilverhandClientPlugin : Plugin() {
     private fun toastReceipt(ticket: ToastOwnership.Ticket) =
         JSObject().put("generation", ticket.generation()).put("sequence", ticket.sequence()).put("id", ticket.id())
 
-    @PluginMethod fun foregroundToastSession(call: PluginCall) = foregroundBannerAction(call) {
+    @PluginMethod fun foregroundToastSession(call: PluginCall) = foregroundToastAction(call) {
         if (!canShowForegroundBanner() || noticeHost == null) {
             call.resolve(JSObject().put("configured", toastConfigured))
         } else {
@@ -214,7 +220,7 @@ class SilverhandClientPlugin : Plugin() {
         }
     }
 
-    @PluginMethod fun foregroundToastMode(call: PluginCall) = foregroundBannerAction(call) {
+    @PluginMethod fun foregroundToastMode(call: PluginCall) = foregroundToastAction(call) {
         val generation = call.getString("generation").orEmpty()
         val round = call.getInt("round") ?: 0
         val enabled = call.getBoolean("enabled") == true
@@ -233,7 +239,7 @@ class SilverhandClientPlugin : Plugin() {
         }
     }
 
-    @PluginMethod fun foregroundToastShow(call: PluginCall) = foregroundBannerAction(call) {
+    @PluginMethod fun foregroundToastShow(call: PluginCall) = foregroundToastAction(call) {
         val host = noticeHost
         val ticket = toastTicket(call)
         val title = call.getString("title").orEmpty()
@@ -256,7 +262,7 @@ class SilverhandClientPlugin : Plugin() {
         }
     }
 
-    @PluginMethod fun foregroundToastCancel(call: PluginCall) = foregroundBannerAction(call) {
+    @PluginMethod fun foregroundToastCancel(call: PluginCall) = foregroundToastAction(call) {
         val ticket = toastTicket(call)
         if (toastOwner.cancel(ticket)) {
             toastRenderer?.hide()

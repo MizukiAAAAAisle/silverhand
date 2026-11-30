@@ -36,6 +36,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
@@ -134,7 +135,7 @@ internal class ForegroundToastRenderer(
         private var focusOnClose = false
         private var keyboard = false
         private var hadFocus = false
-        private var budget = ToastLifetime(notice.tone == "error", notice.sticky, now())
+        private val budget = ToastLifetime(notice.tone == "error", notice.sticky, now())
         private var frozen: Long? = null
         private var blur = Build.VERSION.SDK_INT >= 31 && manager.isCrossWindowBlurEnabled
         private val hostObserver = host.viewTreeObserver
@@ -145,24 +146,32 @@ internal class ForegroundToastRenderer(
         private val scaleObserver = object : ContentObserver(main) {
             override fun onChange(selfChange: Boolean) { updateMaterial() }
         }
-        private var observing = false
+        private var observingBlur = false
+        private var observingScale = false
+        private var touchTicket: ToastOwnership.Ticket? = null
 
         val dialog: BannerDialog = BannerDialog(activity, R.style.ForegroundBannerWindow,
             canStart = { drawn && !removed },
             currentOffset = { drag },
-            touchPaused = { pause(BannerLifetime.Pause.TOUCH, it) },
+            touchPaused = { held ->
+                if (held) touchTicket = ticket
+                pause(BannerLifetime.Pause.TOUCH, held)
+            },
             hoverPaused = { pause(BannerLifetime.Pause.POINTER_HOVER, it) },
             drag = { shift ->
-                drag = shift.coerceAtMost(0f)
-                if (ValueAnimator.areAnimatorsEnabled())
-                    frame.alpha = (1 + drag / (48 * density)).coerceIn(.5f, 1f)
+                if (touchTicket == ticket) {
+                    drag = shift.coerceAtMost(0f)
+                    if (ValueAnimator.areAnimatorsEnabled())
+                        frame.alpha = (1 + drag / (48 * density)).coerceIn(.5f, 1f)
+                }
             },
             release = { canceled, _ ->
-                val close = !canceled && drag < -24 * density
+                val close = !canceled && touchTicket == ticket && drag < -24 * density
                 drag = 0f
                 frame.alpha = 1f
                 if (close) finish()
             },
+            canActivateTouch = { touchTicket == ticket },
         )
         private val window = requireNotNull(dialog.window)
         private val frame: FrameLayout = object : FrameLayout(dialog.context) {
@@ -239,21 +248,27 @@ internal class ForegroundToastRenderer(
                 position()
             }
             hostObserver.addOnGlobalLayoutListener(hostLayout)
-            if (Build.VERSION.SDK_INT >= 31) manager.addCrossWindowBlurEnabledListener(activity.mainExecutor, blurListener)
+            if (Build.VERSION.SDK_INT >= 31) {
+                manager.addCrossWindowBlurEnabledListener(activity.mainExecutor, blurListener)
+                observingBlur = true
+            }
             activity.contentResolver.registerContentObserver(
                 Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, scaleObserver)
-            observing = true
+            observingScale = true
         }
 
         fun replace(next: ToastOwnership.Ticket, notice: ForegroundToastContent, action: () -> Unit, close: () -> Unit) {
-            setVisible(false)
-            awaitingLayout = true
+            if (keyboard && !focusOnClose && notice.action == null) clearKeyboardFocus()
             ticket = next
-            content.value = notice
             activate = action
             closed = close
-            budget = ToastLifetime(notice.tone == "error", notice.sticky, now())
-            frame.requestLayout()
+            drag = 0f
+            frame.alpha = 1f
+            // Keep surviving Compose focus targets and all their pause owners through the update.
+            // The layout listener checks the new measured size before the next draw.
+            content.value = notice
+            budget.renew(notice.tone == "error", notice.sticky, now())
+            schedule()
         }
 
         fun position() {
@@ -399,10 +414,9 @@ internal class ForegroundToastRenderer(
             shadow.remove()
             compose.disposeComposition()
             if (hostObserver.isAlive) hostObserver.removeOnGlobalLayoutListener(hostLayout)
-            if (observing) {
-                if (Build.VERSION.SDK_INT >= 31) manager.removeCrossWindowBlurEnabledListener(blurListener)
-                activity.contentResolver.unregisterContentObserver(scaleObserver)
-            }
+            if (Build.VERSION.SDK_INT >= 31 && observingBlur)
+                manager.removeCrossWindowBlurEnabledListener(blurListener)
+            if (observingScale) activity.contentResolver.unregisterContentObserver(scaleObserver)
         }
     }
 }
@@ -433,7 +447,7 @@ private fun ToastCard(
                     ToastText(notice)
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    ToastButtons(notice.action, actionFocus, closeFocus, act, close)
+                    ToastButtons(notice.action, actionFocus, closeFocus, act, close, constrainAction = true)
                 }
             }
         } else {
@@ -458,10 +472,19 @@ private fun ToastText(notice: ForegroundToastContent) {
 }
 
 @Composable
-private fun ToastButtons(
+private fun RowScope.ToastButtons(
     label: String?, actionFocus: FocusRequester, closeFocus: FocusRequester, act: () -> Unit, close: () -> Unit,
+    constrainAction: Boolean = false,
 ) {
-    if (label != null) TextButton(onClick = act, modifier = Modifier.widthIn(max = 150.dp).focusRequester(actionFocus)) { Text(label) }
+    if (label != null) {
+        // The regular close control is measured first in a stacked layout. The action
+        // uses only the available remainder and keeps its full accessible name.
+        val share = if (constrainAction) Modifier.weight(1f, fill = false) else Modifier
+        TextButton(onClick = act, modifier = share.sizeIn(minWidth = 48.dp, minHeight = 48.dp, maxWidth = 150.dp)
+            .focusRequester(actionFocus)) {
+            Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
     TextButton(onClick = close, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
         .focusRequester(closeFocus).semantics { contentDescription = "Dismiss toast" }) { Text("×", Modifier.clearAndSetSemantics {}) }
 }

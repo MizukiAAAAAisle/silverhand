@@ -16,6 +16,7 @@ internal class BannerDialog(
     private val hoverPaused: (Boolean) -> Unit,
     drag: CardTouchRoute.Move,
     release: CardTouchRoute.End,
+    private val canActivateTouch: () -> Boolean = { true },
 ) : ComponentDialog(context, theme) {
     private val route = CardTouchRoute(ViewConfiguration.get(context).scaledTouchSlop.toFloat(), drag, release)
     private var velocity: VelocityTracker? = null
@@ -43,10 +44,11 @@ internal class BannerDialog(
                 velocity?.computeCurrentVelocity(1000)
                 val consumed = route.up(event.rawX, event.rawY, velocity?.yVelocity ?: 0f, cancelPress)
                 val held = event.eventTime - event.downTime >= ViewConfiguration.getLongPressTimeout()
-                if (held && !consumed) cancelChildPress(event)
+                val discardTap = held || !canActivateTouch()
+                if (discardTap && !consumed) cancelChildPress(event)
                 touchPaused(false)
                 releaseTouch()
-                if (!consumed && !held) super.dispatchTouchEvent(event)
+                if (!consumed && !discardTap) super.dispatchTouchEvent(event)
             }
             MotionEvent.ACTION_CANCEL -> {
                 route.interrupt(cancelPress)

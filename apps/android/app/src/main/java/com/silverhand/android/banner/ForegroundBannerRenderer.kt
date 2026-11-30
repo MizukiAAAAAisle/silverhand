@@ -86,6 +86,7 @@ internal class ForegroundBannerRenderer(
         check(current == null)
         val card = Presentation(notice, opened, dismissed, layoutChanged)
         current = card
+        placement.bannerNeedsPlacement = { card.position() }
         try {
             card.show()
         } catch (error: Exception) {
@@ -99,6 +100,7 @@ internal class ForegroundBannerRenderer(
         card.dialog.dismiss()
         check(!card.dialog.isShowing) { "Banner window remains visible" }
         current = null
+        placement.bannerNeedsPlacement = null
         card.dispose()
         if (!keepPlacement) placement.bannerClosed()
         card.layoutChanged(null)

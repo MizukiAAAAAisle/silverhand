@@ -27,6 +27,29 @@ public final class ToastLifetimeTest {
         var sticky = new ToastLifetime(true, true, 0);
         sticky.setVisible(true, 0);
         check(!sticky.running() && sticky.remainingAt(25000) == ToastLifetime.FOREVER, "sticky has no timer");
+        sticky.setPaused(BannerLifetime.Pause.KEYBOARD_FOCUS, true, 25000);
+        sticky.setPaused(BannerLifetime.Pause.ACCESSIBILITY_FOCUS, true, 25001);
+        sticky.renew(false, false, 25002);
+        check(!sticky.running() && sticky.remainingAt(30000) == 3000, "sticky to normal retains both focus owners");
+        sticky.setPaused(BannerLifetime.Pause.KEYBOARD_FOCUS, false, 30500);
+        check(!sticky.running() && sticky.remainingAt(34000) == 3000, "accessibility still owns the pause");
+        sticky.setPaused(BannerLifetime.Pause.ACCESSIBILITY_FOCUS, false, 34000);
+        check(sticky.running() && sticky.remainingAt(36999) == 1 && sticky.remainingAt(37000) == 0,
+                "new normal lifetime starts after the last focus owner leaves");
+
+        var updated = new ToastLifetime(false, false, 0);
+        updated.setVisible(true, 0);
+        updated.setPaused(BannerLifetime.Pause.TOUCH, true, 500);
+        updated.renew(true, false, 600);
+        check(!updated.running() && updated.remainingAt(6000) == 4500, "normal to error renews under a held touch");
+        updated.setVisible(false, 6500);
+        updated.setPaused(BannerLifetime.Pause.TOUCH, false, 6600);
+        check(!updated.running() && updated.remainingAt(12000) == 4500, "deferral owns the pause after release");
+        updated.setVisible(true, 12000);
+        check(updated.remainingAt(16499) == 1 && updated.remainingAt(16500) == 0, "error budget resumes unchanged");
+        updated.renew(false, true, 17000);
+        check(!updated.running() && updated.remainingAt(25000) == ToastLifetime.FOREVER, "finite to sticky cancels expiry");
+
     }
 
     private static void check(boolean condition, String message) {

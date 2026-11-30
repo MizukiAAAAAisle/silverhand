@@ -17,6 +17,11 @@ final class BannerLifetime {
     }
 
     BannerLifetime(long now, long duration) {
+        renew(now, duration);
+    }
+
+    /** Renew a logical notice while its current pause owners remain active. */
+    void renew(long now, long duration) {
         runningSince = now;
         remaining = duration;
     }
