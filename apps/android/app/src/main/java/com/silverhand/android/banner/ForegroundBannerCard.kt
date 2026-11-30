@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -48,6 +49,7 @@ internal fun ForegroundBannerCard(
     loading: Boolean,
     openFocus: FocusRequester,
     closeFocus: FocusRequester,
+    focused: (String) -> Unit,
     opened: () -> Unit,
     closed: () -> Unit,
 ) {
@@ -68,6 +70,7 @@ internal fun ForegroundBannerCard(
         Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
             Row(
                 Modifier.fillMaxWidth().focusRequester(openFocus)
+                    .onFocusChanged { if (it.isFocused) focused("open") }
                     .clickable(onClickLabel = openLabel, onClick = opened)
                     .padding(start = 4.dp, end = 44.dp, top = 4.dp, bottom = 4.dp)
                     .semantics(mergeDescendants = true) { role = Role.Button },
@@ -109,7 +112,8 @@ internal fun ForegroundBannerCard(
         IconButton(
             onClick = closed,
             modifier = Modifier.align(Alignment.TopEnd).offset(x = (-1).dp, y = closeTop.dp)
-                .size(48.dp).focusRequester(closeFocus).semantics { contentDescription = dismissLabel },
+                .size(48.dp).focusRequester(closeFocus)
+                .onFocusChanged { if (it.isFocused) focused("dismiss") }.semantics { contentDescription = dismissLabel },
         ) {
             val color = colors.onSurface
             Canvas(Modifier.size(24.dp)) {

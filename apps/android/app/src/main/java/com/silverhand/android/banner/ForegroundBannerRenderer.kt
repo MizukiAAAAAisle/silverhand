@@ -159,6 +159,7 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
         private var lifetime: BannerLifetime? = null
         private var keyboardOwned = false
         private var keyboardHadFocus = false
+        private var yieldNextPageTab = false
         private val keyboardHandoffTimeout = Runnable {
             if (current === this && !keyboardHadFocus) clearKeyboardFocus()
         }
@@ -213,6 +214,9 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
                 )) {
                     Column(Modifier.fillMaxWidth().heightIn(max = maxHeight.value).verticalScroll(rememberScrollState())) {
                         ForegroundBannerCard(notice, avatar.value, loading.value, openFocus, closeFocus,
+                            focused = { node ->
+                                if (BuildConfig.DEBUG) Log.d("SilverhandBannerKeyboard", "Compose focused=$node")
+                            },
                             opened = { dismissAnimated(true) }, closed = { dismissAnimated(false) })
                     }
                 }
@@ -249,7 +253,7 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
                 if (event.action != KeyEvent.ACTION_DOWN || !keyboardOwned) false
                 else when (key) {
                     KeyEvent.KEYCODE_TAB -> {
-                        if (keyboardOnClose != event.isShiftPressed) clearKeyboardFocus()
+                        if (keyboardOnClose != event.isShiftPressed) clearKeyboardFocus(returnTabToPage = true)
                         else requestKeyboardFocus(!keyboardOnClose)
                         true
                     }
@@ -304,6 +308,10 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
         private var keyboardOnClose = false
 
         fun takeKeyboardFocus(shift: Boolean): Boolean {
+            if (yieldNextPageTab) {
+                yieldNextPageTab = false
+                return false
+            }
             if (ending || !dialog.isShowing || keyboardOwned) return false
             keyboardOwned = true
             pause(BannerLifetime.Pause.KEYBOARD_FOCUS, true)
@@ -320,14 +328,18 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
         private fun requestKeyboardFocus(close: Boolean) {
             keyboardOnClose = close
             content.post {
-                if (current === this && keyboardOwned && keyboardHadFocus && keyboardOnClose == close)
-                    (if (close) closeFocus else openFocus).requestFocus()
+                if (current !== this || !keyboardOwned || !keyboardHadFocus || keyboardOnClose != close) return@post
+                val accepted = (if (close) closeFocus else openFocus).requestFocus()
+                if (BuildConfig.DEBUG) Log.d("SilverhandBannerKeyboard", "Compose requestedClose=$close accepted=$accepted")
+                if (!accepted) clearKeyboardFocus(returnTabToPage = true)
             }
         }
 
-        private fun clearKeyboardFocus() {
+        private fun clearKeyboardFocus(returnTabToPage: Boolean = false) {
             if (!keyboardOwned) return
             keyboardOwned = false
+            // Preserve WebView's Tab order after leaving the last native focus target.
+            yieldNextPageTab = returnTabToPage
             keyboardHadFocus = false
             main.removeCallbacks(keyboardHandoffTimeout)
             window.attributes = window.attributes.apply {
