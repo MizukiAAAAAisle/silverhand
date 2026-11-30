@@ -125,9 +125,19 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
         }
     }
 
-    private fun reducedMotion(): Boolean =
-        Settings.Global.getFloat(activity.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f ||
+    private fun reducedMotion(): Boolean {
+        val resolver = activity.contentResolver
+        val key = Settings.Global.ANIMATOR_DURATION_SCALE
+        // Window creation may race the process-local settings cache and animator
+        // callback after a system toggle. Sample the stored value before its first layout.
+        val storedScale = runCatching {
+            resolver.query(Settings.Global.getUriFor(key), arrayOf("value"), null, null, null)?.use {
+                if (it.moveToFirst()) it.getString(0).toFloatOrNull() else null
+            }
+        }.getOrNull()
+        return (storedScale ?: Settings.Global.getFloat(resolver, key, 1f)) == 0f ||
             !ValueAnimator.areAnimatorsEnabled()
+    }
 
     private inner class Presentation(
         private val notice: ForegroundBannerContent,
@@ -146,7 +156,8 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
         private var keyboardOffered = false
         private var motion: BannerMotion? = null
         private var blurEnabled = Build.VERSION.SDK_INT >= 31 && manager.isCrossWindowBlurEnabled
-        private var offset = if (reducedMotion()) 0f else -activity.resources.displayMetrics.heightPixels.toFloat()
+        private var reduced = reducedMotion()
+        private var offset = if (reduced) 0f else -activity.resources.displayMetrics.heightPixels.toFloat()
         private var travel = abs(offset).coerceAtLeast(1f)
         private var ending = false
         private val expiration = Runnable { if (current === this && !ending) finish(false) }
@@ -237,7 +248,8 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
             if (Build.VERSION.SDK_INT >= 29) window.decorView.isForceDarkAllowed = false
             window.decorView.setPadding(0, 0, 0, 0)
             window.decorView.clipToOutline = true
-            updateMaterial()
+            // Set geometry, material and opacity from the same decision before attaching.
+            refreshScale()
             check(position()) { "No visible space for banner" }
             dialog.show()
             window.decorView.setPadding(0, 0, 0, 0)
@@ -254,9 +266,10 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
             window.decorView.doOnPreDraw { view ->
                 if (current !== this || ending) return@doOnPreDraw
                 travel = (view.height + layout().second.top + 24 * density).coerceAtLeast(1f)
+                refreshScale()
                 motion = BannerMotion(WindowSpringDriver(), { px, _ ->
                     if (current === this) { offset = px; position() }
-                }, density, travel, max(24 * density, view.height * .25f), reducedMotion())
+                }, density, travel, max(24 * density, view.height * .25f), reduced)
                 lifetime = BannerLifetime(SystemClock.uptimeMillis())
                 scheduleTimeout()
                 motion?.enter()
@@ -320,8 +333,8 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
 
         private fun refreshScale() {
             if (current !== this) return
+            reduced = reducedMotion()
             updateMaterial()
-            val reduced = reducedMotion()
             if (reduced && motion == null) {
                 offset = 0f
                 position()
@@ -333,7 +346,7 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
             val isDark = (activity.applicationContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
                 Configuration.UI_MODE_NIGHT_YES
             val colors = if (isDark) Palette.DARK else Palette.LIGHT
-            val blurred = blurEnabled && !reducedMotion()
+            val blurred = blurEnabled && !reduced
             palette.value = colors
             background.cornerRadius = 16 * density
             background.setColor(ColorUtils.setAlphaComponent(colors.tint, if (blurred) 191 else 255))
