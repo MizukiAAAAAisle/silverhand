@@ -124,7 +124,9 @@ class SilverhandClientPlugin : Plugin() {
             if (!canShowForegroundBanner() || host == null || id.isBlank() || title.isBlank()) {
                 bannerResult(call, "never-shown")
             } else {
-                val renderer = bannerRenderer ?: ForegroundBannerRenderer(host, bridge.webView).also { bannerRenderer = it }
+                val renderer = bannerRenderer ?: ForegroundBannerRenderer(host, bridge.webView) {
+                    themes.usesDarkBannerMaterial
+                }.also { bannerRenderer = it }
                 val content = ForegroundBannerContent(title, call.getString("subtitle"), call.getString("body"),
                     call.getBoolean("avatarPending", false) == true)
                 bannerOwner.enteredRenderer(id)
@@ -326,6 +328,7 @@ class SilverhandClientPlugin : Plugin() {
                     if (save) { themes.save(prefs, call.getString("theme")) { request.ensureActive() }; null }
                     else themes.read(prefs) { request.ensureActive() }
                 }
+                bannerRenderer?.appearanceChanged()
                 call.resolve(JSObject().put("theme", value ?: org.json.JSONObject.NULL))
             } catch (e: CancellationException) {
                 call.reject("Theme request canceled", "CANCELED")
@@ -476,12 +479,17 @@ class SilverhandClientPlugin : Plugin() {
 internal class ThemePreferences {
     private var writeUnconfirmed = false
     private val ids = setOf("glass", "studio-light", "poster", "iris", "slack-dark")
+    @Volatile private var confirmedTheme: String? = null
+
+    // The app's default studio-light and the other fixed skins use light material.
+    val usesDarkBannerMaterial: Boolean get() = confirmedTheme == "slack-dark"
 
     @Synchronized fun read(prefs: () -> SharedPreferences, checkActive: () -> Unit): String? {
         checkActive()
         check(!writeUnconfirmed) { "Previous theme save not confirmed" }
         val theme = prefs().getString("theme", null)
         check(theme == null || theme in ids) { "Invalid stored theme" }
+        confirmedTheme = theme
         return theme
     }
 
@@ -492,6 +500,7 @@ internal class ThemePreferences {
         require(theme in ids) { "Invalid theme" }
         writeUnconfirmed = true
         check(prefs().edit().putString("theme", theme).commit()) { "Theme save not confirmed" }
+        confirmedTheme = theme
         writeUnconfirmed = false
     }
 }

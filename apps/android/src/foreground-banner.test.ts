@@ -25,7 +25,93 @@ function setup() {
   return { banner, bridge, dom, open, emit: (sequence: number, id: string) => listener({ generation: 'page', sequence, id }) };
 }
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe('native foreground banner avatars', () => {
+  const image = 'blob:https://localhost/test-avatar';
+
+  function stubImage(decode: () => Promise<void>, width = 128, height = 64) {
+    const drawImage = vi.fn();
+    const canvas = {
+      width: 0, height: 0,
+      getContext: () => ({ drawImage }),
+      toDataURL: () => 'data:image/png;base64,cmFzdGVy',
+    };
+    vi.stubGlobal('location', { origin: 'https://localhost' });
+    vi.stubGlobal('Image', class {
+      src = '';
+      naturalWidth = width;
+      naturalHeight = height;
+      decode = decode;
+    });
+    vi.stubGlobal('document', { createElement: vi.fn(() => canvas) });
+    return { canvas, drawImage };
+  }
+
+  it('rasterizes the same-origin blob through an image when fetch is blocked', async () => {
+    vi.useFakeTimers();
+    const decode = vi.fn(async () => {});
+    const { canvas, drawImage } = stubImage(decode);
+    const fetch = vi.fn(async () => { throw new TypeError('blocked by connect-src'); });
+    vi.stubGlobal('fetch', fetch);
+    const { banner, bridge } = setup();
+    await banner.show({ id: 'avatar', title: 'Avatar', icon: { image } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(decode).toHaveBeenCalledOnce();
+    expect(canvas).toMatchObject({ width: 144, height: 144 });
+    expect(drawImage).toHaveBeenCalledOnce();
+    expect(bridge.foregroundBannerAvatar).toHaveBeenCalledWith({
+      generation: 'page', sequence: 1, id: 'avatar', imageBase64: 'cmFzdGVy',
+    });
+  });
+
+  it('releases the native pending avatar on a revoked blob', async () => {
+    vi.useFakeTimers();
+    const decode = vi.fn(async () => { throw new Error('revoked image'); });
+    const { drawImage } = stubImage(decode);
+    const { banner, bridge } = setup();
+    await banner.show({ id: 'revoked', title: 'Revoked', icon: { image } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(decode).toHaveBeenCalledOnce();
+    expect(drawImage).not.toHaveBeenCalled();
+    expect(bridge.foregroundBannerAvatar).toHaveBeenCalledWith({
+      generation: 'page', sequence: 1, id: 'revoked', imageBase64: undefined,
+    });
+  });
+
+  it('releases an oversized decoded image before drawing to the canvas', async () => {
+    vi.useFakeTimers();
+    const { drawImage } = stubImage(async () => {}, 2049, 64);
+    const { banner, bridge } = setup();
+    await banner.show({ id: 'oversized', title: 'Oversized', icon: { image } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(drawImage).not.toHaveBeenCalled();
+    expect(bridge.foregroundBannerAvatar).toHaveBeenCalledWith({
+      generation: 'page', sequence: 1, id: 'oversized', imageBase64: undefined,
+    });
+  });
+
+  it('times out a slow decode without a later avatar retry', async () => {
+    vi.useFakeTimers();
+    const decode = deferred<void>();
+    stubImage(() => decode.promise);
+    const { banner, bridge } = setup();
+    await banner.show({ id: 'slow', title: 'Slow', icon: { image } });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(bridge.foregroundBannerAvatar).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    decode.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bridge.foregroundBannerAvatar).toHaveBeenCalledTimes(1);
+    expect(bridge.foregroundBannerAvatar).toHaveBeenCalledWith({
+      generation: 'page', sequence: 1, id: 'slow', imageBase64: undefined,
+    });
+  });
+});
 
 describe('native foreground banner ownership', () => {
   it('ignores an older cancellation receipt when a replacement has taken ownership', async () => {

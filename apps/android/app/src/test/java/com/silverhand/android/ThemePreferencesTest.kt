@@ -53,8 +53,12 @@ object ThemePreferencesTest {
         run {
             val store = ThemePreferences(); val fake = Fake()
             check(store.read({ fake.prefs }) {} == null)
+            check(!store.usesDarkBannerMaterial)
             for (id in listOf("glass", "studio-light", "poster", "iris", "slack-dark")) {
-                store.save({ fake.prefs }, id) {}; check(store.read({ fake.prefs }) {} == id); check(fake.committed == id)
+                store.save({ fake.prefs }, id) {}
+                check(store.usesDarkBannerMaterial == (id == "slack-dark"))
+                check(store.read({ fake.prefs }) {} == id)
+                check(fake.committed == id)
             }
             val before = fake.commits
             store.save({ fake.prefs }, "slack-dark") {}
@@ -64,8 +68,9 @@ object ThemePreferencesTest {
         run {
             val store = ThemePreferences(); val fake = Fake()
             store.save({ fake.prefs }, "iris") {}; fake.result = false
-            rejected { store.save({ fake.prefs }, "glass") {} }
-            check(fake.memory == "glass" && fake.committed == "iris")
+            rejected { store.save({ fake.prefs }, "slack-dark") {} }
+            check(fake.memory == "slack-dark" && fake.committed == "iris")
+            check(!store.usesDarkBannerMaterial)
             rejected { store.read({ fake.prefs }) {} }
             fake.result = true; store.save({ fake.prefs }, "poster") {}
             check(store.read({ fake.prefs }) {} == "poster")
@@ -129,6 +134,17 @@ object ThemePreferencesTest {
             store.save({ fake.prefs }, "poster") { freshRequest.ensureActive() }
             check(fake.commits == 2 && store.read({ fake.prefs }) { freshRequest.ensureActive() } == "poster")
             freshRequest.cancel()
+            cases++
+        }
+        run {
+            val store = ThemePreferences(); val fake = Fake()
+            fake.memory = "slack-dark"
+            check(!store.usesDarkBannerMaterial)
+            check(store.read({ fake.prefs }) {} == "slack-dark")
+            check(store.usesDarkBannerMaterial)
+            fake.memory = null
+            check(store.read({ fake.prefs }) {} == null)
+            check(!store.usesDarkBannerMaterial)
             cases++
         }
         println("{\"cases\":$cases,\"failed\":0}")

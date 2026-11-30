@@ -32,35 +32,31 @@ function within<T>(operation: () => Promise<T>, milliseconds: number): Promise<T
 }
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_AVATAR_EDGE = 2048;
+const AVATAR_RASTER_EDGE = 144;
 
 async function avatarBytes(image: string): Promise<string | undefined> {
-  if (image.startsWith('data:image/svg+xml;charset=utf-8,') && image.length <= 48_000) {
-    // Shared agent icons are local SVG images. Render the source as an image,
-    // then send only the bounded raster through the bridge.
-    const element = new Image();
-    element.src = image;
-    await element.decode();
-    const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = 144;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return undefined;
-    ctx.drawImage(element, 0, 0, 144, 144);
-    return canvas.toDataURL('image/png').split(',')[1];
-  }
   const raster = /^data:image\/(?:png|jpeg|webp|gif);base64,(.+)$/s.exec(image);
   const encoded = raster?.[1];
   if (encoded) return encoded.length <= Math.ceil(MAX_IMAGE_BYTES / 3) * 4 ? encoded : undefined;
-  if (!image.startsWith(`blob:${location.origin}/`)) return undefined;
-  const response = await fetch(image);
-  if (!response.ok) return undefined;
-  const blob = await response.blob();
-  if (blob.size > MAX_IMAGE_BYTES) return undefined;
-  return new Promise(resolve => {
-    const reader = new FileReader();
-    reader.onerror = () => resolve(undefined);
-    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result.split(',')[1] : undefined);
-    reader.readAsDataURL(blob);
-  });
+  const localSvg = image.startsWith('data:image/svg+xml;charset=utf-8,') && image.length <= 48_000;
+  const localBlob = image.startsWith(`blob:${location.origin}/`);
+  if (!localSvg && !localBlob) return undefined;
+  // The WebView policy permits blob images, while connect-src blocks fetch(blob:).
+  // The size guard bounds canvas input after decode.
+  const element = new Image();
+  element.src = image;
+  await element.decode();
+  const { naturalWidth: width, naturalHeight: height } = element;
+  if (width <= 0 || height <= 0 || width > MAX_AVATAR_EDGE || height > MAX_AVATAR_EDGE) return undefined;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = AVATAR_RASTER_EDGE;
+  const context = canvas.getContext('2d');
+  if (!context) return undefined;
+  const crop = Math.min(width, height);
+  context.drawImage(element, (width - crop) / 2, (height - crop) / 2, crop, crop,
+    0, 0, AVATAR_RASTER_EDGE, AVATAR_RASTER_EDGE);
+  return canvas.toDataURL('image/png').split(',')[1];
 }
 
 /** The fallback renderer is only entered while native is known to own no window. */

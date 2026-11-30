@@ -1,7 +1,6 @@
 package com.silverhand.android.banner
 
 import android.animation.ValueAnimator
-import android.content.res.Configuration
 import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -54,7 +53,11 @@ import kotlin.math.roundToInt
 internal data class ForegroundBannerLayout(val bottomPx: Int, val viewportBottomPx: Int)
 
 /** A single non-modal window scoped to the Activity and the current accepted notice. */
-internal class ForegroundBannerRenderer(private val activity: ComponentActivity, private val webView: View) {
+internal class ForegroundBannerRenderer(
+    private val activity: ComponentActivity,
+    private val webView: View,
+    private val usesDarkMaterial: () -> Boolean,
+) {
     private data class Placement(val bounds: Rect, val frame: BannerPlacement.Frame, val visibleBottom: Int)
     private enum class Palette(val tint: Int, val text: Int, val secondary: Int, val stroke: Int, val avatar: Int) {
         LIGHT(0xfff7f9fc.toInt(), 0xff20242a.toInt(), 0xff343d4a.toInt(), 0xffb7c1ce.toInt(), 0xffe5e7eb.toInt()),
@@ -69,6 +72,10 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity,
 
     fun configurationChanged() {
         current?.refreshConfiguration()
+    }
+
+    fun appearanceChanged() {
+        current?.updateMaterial()
     }
 
     fun show(
@@ -409,9 +416,7 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity,
         }
 
         fun updateMaterial() {
-            val isDark = (activity.applicationContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-                Configuration.UI_MODE_NIGHT_YES
-            val colors = if (isDark) Palette.DARK else Palette.LIGHT
+            val colors = if (usesDarkMaterial()) Palette.DARK else Palette.LIGHT
             val blurred = blurEnabled && !reduced
             palette.value = colors
             background.cornerRadius = 16 * density
