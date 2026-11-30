@@ -154,6 +154,10 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
         private var lifetime: BannerLifetime? = null
         private var keyboardOwned = false
         private var keyboardOffered = false
+        private var keyboardHadFocus = false
+        private val keyboardHandoffTimeout = Runnable {
+            if (current === this && !keyboardHadFocus) clearKeyboardFocus()
+        }
         private var motion: BannerMotion? = null
         private var blurEnabled = Build.VERSION.SDK_INT >= 31 && manager.isCrossWindowBlurEnabled
         private var reduced = reducedMotion()
@@ -211,6 +215,18 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
             }
         }
         private val frame = object : FrameLayout(dialog.context) {
+            override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+                super.onWindowFocusChanged(hasWindowFocus)
+                if (current !== this@Presentation || !keyboardOwned) return
+                if (hasWindowFocus) {
+                    keyboardHadFocus = true
+                    main.removeCallbacks(keyboardHandoffTimeout)
+                    requestKeyboardFocus(keyboardOnClose)
+                } else if (keyboardHadFocus) {
+                    clearKeyboardFocus()
+                }
+            }
+
             override fun requestSendAccessibilityEvent(child: View, event: AccessibilityEvent): Boolean {
                 when (event.eventType) {
                     AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED -> pause(BannerLifetime.Pause.ACCESSIBILITY_FOCUS, true)
@@ -233,6 +249,10 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
                         true
                     }
                     KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_BACK -> { clearKeyboardFocus(); true }
+                    KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_DPAD_CENTER -> {
+                        dismissAnimated(!keyboardOnClose)
+                        true
+                    }
                     else -> false
                 }
             }
@@ -283,26 +303,33 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
             keyboardOffered = true
             keyboardOwned = true
             pause(BannerLifetime.Pause.KEYBOARD_FOCUS, true)
-            window.addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
-            window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
-            requestKeyboardFocus(shift)
+            keyboardOnClose = shift
+            keyboardHadFocus = false
+            window.attributes = window.attributes.apply {
+                flags = (flags or WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM) and
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+            }
+            main.postDelayed(keyboardHandoffTimeout, 1000)
             return true
         }
 
         private fun requestKeyboardFocus(close: Boolean) {
             keyboardOnClose = close
             content.post {
-                if (current === this && keyboardOwned && keyboardOnClose == close) {
-                    if (!(if (close) closeFocus else openFocus).requestFocus()) clearKeyboardFocus()
-                }
+                if (current === this && keyboardOwned && keyboardHadFocus && keyboardOnClose == close)
+                    (if (close) closeFocus else openFocus).requestFocus()
             }
         }
 
         private fun clearKeyboardFocus() {
             if (!keyboardOwned) return
             keyboardOwned = false
-            window.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
-            window.clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+            keyboardHadFocus = false
+            main.removeCallbacks(keyboardHandoffTimeout)
+            window.attributes = window.attributes.apply {
+                flags = (flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) and
+                    WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM.inv()
+            }
             pause(BannerLifetime.Pause.KEYBOARD_FOCUS, false)
         }
 
@@ -393,6 +420,7 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
 
         fun dispose() {
             main.removeCallbacks(expiration)
+            main.removeCallbacks(keyboardHandoffTimeout)
             avatarJob?.cancel()
             dialog.releaseTouch()
             motion?.dispose()
