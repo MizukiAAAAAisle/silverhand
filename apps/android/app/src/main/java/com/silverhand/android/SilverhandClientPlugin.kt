@@ -17,10 +17,12 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.view.KeyEvent
-import androidx.activity.ComponentActivity
 import com.silverhand.android.banner.BannerOwnership
 import com.silverhand.android.banner.ForegroundBannerContent
 import com.silverhand.android.banner.ForegroundBannerRenderer
+import com.silverhand.android.banner.ForegroundToastContent
+import com.silverhand.android.banner.ForegroundToastRenderer
+import com.silverhand.android.banner.ToastOwnership
 import android.util.Base64
 import androidx.activity.result.ActivityResult
 import com.getcapacitor.*
@@ -49,6 +51,11 @@ class SilverhandClientPlugin : Plugin() {
     private var resumed = false
     private val bannerOwner = BannerOwnership()
     private var bannerRenderer: ForegroundBannerRenderer? = null
+    private val toastOwner = ToastOwnership()
+    private var toastRenderer: ForegroundToastRenderer? = null
+    private val noticeHost get() = activity as? MainActivity
+    private val toastPreferences get() = context.getSharedPreferences("silverhand-notice-presentation-v1", Context.MODE_PRIVATE)
+    private val toastConfigured get() = toastPreferences.getBoolean("nativeToast", false)
     private val notificationPermissionCalls = mutableListOf<PluginCall>()
     private val notifications get() = SystemNotifications.get(context)
     private var exportPending = false
@@ -68,15 +75,27 @@ class SilverhandClientPlugin : Plugin() {
         pruneShareCache()
         activity.runOnUiThread { if (!destroyed) receiveNotificationIntent(activity.intent) }
     }
-    internal fun resetForegroundBanner() {
+    private fun resetForegroundBanner() {
         bannerOwner.invalidate()
         bannerRenderer?.hide()
     }
 
-    internal fun updateForegroundBannerConfiguration() { bannerRenderer?.configurationChanged() }
+    internal fun resetForegroundNotices() {
+        toastOwner.invalidate()
+        toastRenderer?.hide()
+        resetForegroundBanner()
+    }
 
-    internal fun giveForegroundBannerKeyboardFocus(event: KeyEvent): Boolean =
-        bannerRenderer?.startKeyboardFocus(event) == true
+    internal fun updateForegroundNoticeConfiguration() {
+        bannerRenderer?.configurationChanged()
+        toastRenderer?.configurationChanged()
+    }
+
+    internal fun giveForegroundNoticeKeyboardFocus(event: KeyEvent): Boolean {
+        val toast = toastRenderer
+        if (toast?.isReturningKeyboardToPage() == true) return toast.startKeyboardFocus(event)
+        return bannerRenderer?.startKeyboardFocus(event) == true || toast?.startKeyboardFocus(event) == true
+    }
 
     private fun canShowForegroundBanner(): Boolean {
         if (destroyed || stopped || !resumed || activity.isFinishing || activity.isDestroyed) return false
@@ -117,14 +136,17 @@ class SilverhandClientPlugin : Plugin() {
         } else if (!bannerOwner.reserve(generation, sequence)) {
             bannerResult(call, "superseded")
         } else {
-            bannerRenderer?.hide()
+            val placement = noticeHost?.noticePlacement
+            placement?.bannerPending()
+            bannerRenderer?.hide(keepPlacement = true)
             val id = call.getString("id").orEmpty()
             val title = call.getString("title").orEmpty()
-            val host = activity as? ComponentActivity
-            if (!canShowForegroundBanner() || host == null || id.isBlank() || title.isBlank()) {
+            val host = noticeHost
+            if (!canShowForegroundBanner() || host == null || placement == null || id.isBlank() || title.isBlank()) {
+                placement?.bannerClosed()
                 bannerResult(call, "never-shown")
             } else {
-                val renderer = bannerRenderer ?: ForegroundBannerRenderer(host, bridge.webView) {
+                val renderer = bannerRenderer ?: ForegroundBannerRenderer(host, bridge.webView, placement) {
                     themes.usesDarkBannerMaterial
                 }.also { bannerRenderer = it }
                 val content = ForegroundBannerContent(title, call.getString("subtitle"), call.getString("body"),
@@ -172,6 +194,75 @@ class SilverhandClientPlugin : Plugin() {
         if (bannerOwner.owns(call.getString("generation").orEmpty(), (call.getInt("sequence") ?: 0), call.getString("id").orEmpty()))
             bannerRenderer?.updateAvatar(call.getString("imageBase64"))
         call.resolve()
+    }
+
+    private fun toastTicket(call: PluginCall) = ToastOwnership.Ticket(
+        call.getString("generation").orEmpty(), call.getInt("sequence") ?: 0, call.getString("id").orEmpty(),
+    )
+
+    private fun toastReceipt(ticket: ToastOwnership.Ticket) =
+        JSObject().put("generation", ticket.generation()).put("sequence", ticket.sequence()).put("id", ticket.id())
+
+    @PluginMethod fun foregroundToastSession(call: PluginCall) = foregroundBannerAction(call) {
+        if (!canShowForegroundBanner() || noticeHost == null) {
+            call.resolve(JSObject().put("configured", toastConfigured))
+        } else {
+            toastOwner.invalidate()
+            toastRenderer?.hide()
+            call.resolve(JSObject().put("generation", toastOwner.connect(toastConfigured))
+                .put("configured", toastConfigured))
+        }
+    }
+
+    @PluginMethod fun foregroundToastMode(call: PluginCall) = foregroundBannerAction(call) {
+        val generation = call.getString("generation").orEmpty()
+        val round = call.getInt("round") ?: 0
+        val enabled = call.getBoolean("enabled") == true
+        val mode = toastOwner.change(generation, round, enabled) { toastRenderer?.hide() ?: 0 }
+        if (mode == null) {
+            bannerResult(call, "stale")
+        } else {
+            call.getBoolean("configured")?.let { value ->
+                if (toastConfigured != value)
+                    check(toastPreferences.edit().putBoolean("nativeToast", value).commit()) { "Toast preference write failed" }
+            }
+            val receipt = JSObject().put("status", "confirmed").put("round", round)
+                .put("enabled", mode.enabled()).put("remainingMs", mode.remaining())
+            mode.ticket()?.let { receipt.put("handoff", toastReceipt(it)) }
+            call.resolve(receipt)
+        }
+    }
+
+    @PluginMethod fun foregroundToastShow(call: PluginCall) = foregroundBannerAction(call) {
+        val host = noticeHost
+        val ticket = toastTicket(call)
+        val title = call.getString("title").orEmpty()
+        if (host == null || !canShowForegroundBanner() || ticket.id().isBlank() || title.isBlank() ||
+            !toastOwner.reserve(ticket)) {
+            bannerResult(call, "unavailable")
+        } else {
+            val renderer = toastRenderer ?: ForegroundToastRenderer(host, host.noticePlacement) {
+                themes.usesDarkBannerMaterial
+            }.also { toastRenderer = it }
+            val content = ForegroundToastContent(title, call.getString("description"), call.getString("tone").orEmpty(),
+                call.getString("glyph"), call.getString("action"), call.getBoolean("sticky") == true)
+            renderer.show(ticket, content, activate = {
+                if (toastOwner.owns(ticket) && canShowForegroundBanner())
+                    notifyListeners("foregroundToastAction", toastReceipt(ticket))
+            }, closed = {
+                if (toastOwner.finish(ticket)) notifyListeners("foregroundToastClosed", toastReceipt(ticket))
+            })
+            bannerResult(call, "shown")
+        }
+    }
+
+    @PluginMethod fun foregroundToastCancel(call: PluginCall) = foregroundBannerAction(call) {
+        val ticket = toastTicket(call)
+        if (toastOwner.cancel(ticket)) {
+            toastRenderer?.hide()
+            toastOwner.cleared()
+        }
+        bannerResult(call, "cleared")
     }
 
     private fun notificationResult(call: PluginCall, status: String) {
@@ -265,7 +356,7 @@ class SilverhandClientPlugin : Plugin() {
         it.active(!stopped)
         it.listen { event, payload -> if (!destroyed) {
             if (event == "sessionInvalidated") {
-                activity.runOnUiThread { if (!destroyed) resetForegroundBanner() }
+                activity.runOnUiThread { if (!destroyed) resetForegroundNotices() }
                 clearNotifications()
             }
             notifyListeners(event, JSObject(payload))
@@ -276,7 +367,7 @@ class SilverhandClientPlugin : Plugin() {
             try {
                 val bridge = client()
                 if (method == "logout") {
-                    resetForegroundBanner()
+                    resetForegroundNotices()
                     clearNotifications()
                 }
                 val id = UUID.randomUUID().toString()
@@ -293,7 +384,7 @@ class SilverhandClientPlugin : Plugin() {
                     val value = JSObject(result.getJSONObject("value").toString())
                     if (method in setOf("saveProfile", "clearProfile") ||
                         (method == "authenticate" && value.getBoolean("ok", false) == true)) {
-                        resetForegroundBanner()
+                        resetForegroundNotices()
                         clearNotifications()
                     }
                     call.resolve(value)
@@ -329,6 +420,7 @@ class SilverhandClientPlugin : Plugin() {
                     else themes.read(prefs) { request.ensureActive() }
                 }
                 bannerRenderer?.appearanceChanged()
+                toastRenderer?.appearanceChanged()
                 call.resolve(JSObject().put("theme", value ?: org.json.JSONObject.NULL))
             } catch (e: CancellationException) {
                 call.reject("Theme request canceled", "CANCELED")
@@ -454,13 +546,16 @@ class SilverhandClientPlugin : Plugin() {
     }
     override fun handleOnStop() {
         stopped = true
-        resetForegroundBanner()
+        resetForegroundNotices()
         core?.active(false)
     }
     override fun handleOnResume() { resumed = true }
     override fun handleOnPause() { resumed = false }
     override fun handleOnDestroy() {
         destroyed = true
+        toastOwner.invalidate()
+        toastRenderer?.hide()
+        toastRenderer = null
         bannerOwner.invalidate()
         bannerRenderer?.dispose()
         bannerRenderer = null

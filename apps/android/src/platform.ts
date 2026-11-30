@@ -9,7 +9,8 @@ import { createSystemBack } from './system-back';
 // presentation without advertising iOS navigation or changing shared UI policy.
 export function createAndroidPlatform(
   reset: () => void,
-  notices: Pick<ReturnType<typeof createAndroidNotices>, 'banner' | 'toast'>,
+  notices: Pick<ReturnType<typeof createAndroidNotices>, 'banner' | 'toast'> &
+    Partial<Pick<ReturnType<typeof createAndroidNotices>, 'toastPresentation'>>,
   notifications: Pick<ReturnType<typeof createAndroidNotifications>, 'capability' | 'refreshSession'>,
 ): ClientPlatform {
   const mobile = createIOSPlatform(nativeBridge, reset);
@@ -27,6 +28,7 @@ export function createAndroidPlatform(
     notifications: notifications.capability,
     banner: notices.banner,
     toast: notices.toast,
+    toastPresentation: notices.toastPresentation,
     files: {
       openExternal: mobile.files.openExternal,
       saveAttachment: mobile.files.saveAttachment,

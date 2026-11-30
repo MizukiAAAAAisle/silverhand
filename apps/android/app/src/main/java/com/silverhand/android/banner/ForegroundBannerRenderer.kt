@@ -4,7 +4,6 @@ import android.animation.ValueAnimator
 import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
@@ -56,9 +55,9 @@ internal data class ForegroundBannerLayout(val bottomPx: Int, val viewportBottom
 internal class ForegroundBannerRenderer(
     private val activity: ComponentActivity,
     private val webView: View,
+    private val placement: NoticePlacementCoordinator,
     private val usesDarkMaterial: () -> Boolean,
 ) {
-    private data class Placement(val bounds: Rect, val frame: BannerPlacement.Frame, val visibleBottom: Int)
     private enum class Palette(val tint: Int, val text: Int, val secondary: Int, val stroke: Int, val avatar: Int) {
         LIGHT(0xfff7f9fc.toInt(), 0xff20242a.toInt(), 0xff343d4a.toInt(), 0xffb7c1ce.toInt(), 0xffe5e7eb.toInt()),
         DARK(0xff1b212b.toInt(), 0xfff4f6fa.toInt(), 0xffcfd6e0.toInt(), 0xff596372.toInt(), 0xff333b47.toInt());
@@ -95,12 +94,13 @@ internal class ForegroundBannerRenderer(
         }
     }
 
-    fun hide() {
+    fun hide(keepPlacement: Boolean = false) {
         val card = current ?: return
         card.dialog.dismiss()
         check(!card.dialog.isShowing) { "Banner window remains visible" }
         current = null
         card.dispose()
+        if (!keepPlacement) placement.bannerClosed()
         card.layoutChanged(null)
     }
 
@@ -288,7 +288,7 @@ internal class ForegroundBannerRenderer(
                     else -> false
                 }
             }
-            window.setTitle("Silverhand notification banner")
+            window.attributes = window.attributes.apply { setTitle("Silverhand notification banner") }
             window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND or WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
             window.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
@@ -318,7 +318,7 @@ internal class ForegroundBannerRenderer(
                 observingPlatformScale = ValueAnimator.registerDurationScaleChangeListener(scaleListener)
             window.decorView.doOnPreDraw { view ->
                 if (current !== this || ending) return@doOnPreDraw
-                travel = (view.height + layout().frame.top + 24 * density).coerceAtLeast(1f)
+                travel = (view.height + placement.calculate().result.banner().top + 24 * density).coerceAtLeast(1f)
                 refreshScale()
                 motion = BannerMotion(WindowSpringDriver(), { px, _ ->
                     if (current === this) { offset = px; position(publishLayout = false) }
@@ -426,20 +426,9 @@ internal class ForegroundBannerRenderer(
             if (Build.VERSION.SDK_INT >= 31) window.setBackgroundBlurRadius(if (blurred) 32 else 0)
         }
 
-        private fun layout(): Placement {
-            val insets = ViewCompat.getRootWindowInsets(host)
-            val safe = insets?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            val ime = insets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
-            val bounds = if (Build.VERSION.SDK_INT >= 30) manager.currentWindowMetrics.bounds
-                else Rect(0, 0, host.width, host.height)
-            val bottomInset = max(ime, safe?.bottom ?: 0)
-            val frame = BannerPlacement.fit(bounds.width(), bounds.height(), safe?.left ?: 0, safe?.top ?: 0,
-                safe?.right ?: 0, bottomInset, density)
-            return Placement(bounds, frame, bounds.bottom - bottomInset)
-        }
-
         fun position(publishLayout: Boolean = true): Boolean {
-            val (bounds, frame, visibleBottom) = layout()
+            val (bounds, result, visibleBottom) = placement.calculate()
+            val frame = result.banner()
             if (frame.width <= 0 || frame.maxHeight <= 0) return false
             maxHeight.value = (frame.maxHeight / density).dp
             val x = frame.centerOffset
@@ -467,7 +456,9 @@ internal class ForegroundBannerRenderer(
 
         private fun publishToastPlacement(bannerTop: Int, visibleBottom: Int) {
             val decor = window.decorView
-            if (current !== this || !decor.isAttachedToWindow || decor.height <= 0 || !webView.isAttachedToWindow) return
+            if (current !== this || !decor.isAttachedToWindow || decor.height <= 0) return
+            placement.bannerMeasured(decor.height)
+            if (!webView.isAttachedToWindow) return
             webView.getLocationOnScreen(webLocation)
             val webTop = webLocation[1]
             // Reserve the settled card position throughout its motion, including the exit.

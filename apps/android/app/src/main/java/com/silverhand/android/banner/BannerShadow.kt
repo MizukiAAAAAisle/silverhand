@@ -12,7 +12,7 @@ import android.view.View
 import kotlin.math.ceil
 
 /** Draws the shadow behind the translucent probe dialog. */
-internal class BannerShadow(private val host: View, private val density: Float) {
+internal class BannerShadow(private val host: View, private val density: Float, private val cornerDp: Float = 16f) {
     private val pad = ceil(density * 12).toInt()
     private val origin = IntArray(2)
     private var width = 0
@@ -34,7 +34,7 @@ internal class BannerShadow(private val host: View, private val density: Float) 
             }
             val x = pad.toFloat()
             val y = pad.toFloat()
-            val radius = 16 * density
+            val radius = cornerDp * density
             val offset = 2 * density
             canvas.drawRoundRect(x, y + offset, x + width, y + height + offset, radius, radius, paint)
 

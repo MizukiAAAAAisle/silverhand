@@ -10,6 +10,7 @@ import { nativeBridge } from '../../ios/src/bridge';
 import { createAndroidPlatform } from './platform';
 import { createAndroidNotices } from './notices';
 import type { ForegroundBannerBridge } from './foreground-banner';
+import type { ForegroundToastBridge } from './foreground-toast';
 import { createAndroidNotifications, type AndroidNotificationBridge } from './notifications';
 import './notices.css';
 import '../../ios/src/mobile.css';
@@ -46,7 +47,8 @@ async function start() {
     void resumeApp();
   });
   const bannerBridge = Capacitor.getPlatform() === 'android' ? nativeBridge as unknown as ForegroundBannerBridge : undefined;
-  notices = createAndroidNotices(document, bannerBridge);
+  const toastBridge = Capacitor.getPlatform() === 'android' ? nativeBridge as unknown as ForegroundToastBridge : undefined;
+  notices = createAndroidNotices(document, bannerBridge, toastBridge);
   // Android-only methods on the existing plugin, not an addition to the iOS bridge contract.
   notifications = createAndroidNotifications(nativeBridge as unknown as AndroidNotificationBridge);
   window.addEventListener('pagehide', disposePresentation, { once: true });

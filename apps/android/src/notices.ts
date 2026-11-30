@@ -6,11 +6,17 @@ import type {
 } from '@silverhand/client';
 import { createForegroundBanner, type ForegroundBannerBridge, type NativeBannerLayout } from './foreground-banner';
 
+import { createForegroundToast, type ForegroundToastBridge } from './foreground-toast';
+
 type Notice = BannerNotice | ToastNotice;
 type Kind = 'banner' | 'toast';
 
 /** Android-local presentation. The shared caller still decides when and what to show. */
-export function createAndroidNotices(doc: Document = document, bridge?: ForegroundBannerBridge) {
+export function createAndroidNotices(
+  doc: Document = document,
+  bridge?: ForegroundBannerBridge,
+  toastBridge?: ForegroundToastBridge,
+) {
   const host = doc.createElement('aside');
   host.className = 'android-notices';
   const listeners = {
@@ -19,7 +25,7 @@ export function createAndroidNotices(doc: Document = document, bridge?: Foregrou
   };
   let disposed = false;
 
-  function slot(kind: Kind) {
+  function slot(kind: Kind, onDismiss?: () => void) {
     const card = doc.createElement('div');
     card.className = `android-notice android-notice-${kind}`;
     card.hidden = true;
@@ -58,6 +64,7 @@ export function createAndroidNotices(doc: Document = document, bridge?: Foregrou
     let timer: ReturnType<typeof setTimeout> | undefined;
     let lifetime = 0;
     let remaining = 0;
+    let transferred = false;
     let runningSince: number | undefined;
     let scheduledFor = 0;
     let deferredRemaining: number | undefined;
@@ -73,7 +80,7 @@ export function createAndroidNotices(doc: Document = document, bridge?: Foregrou
       runningSince = undefined;
     }
     function pauseTimer() {
-      if (kind === 'banner' && runningSince !== undefined)
+      if ((kind === 'banner' || transferred) && runningSince !== undefined)
         remaining = Math.max(0, remaining - (performance.now() - runningSince));
       cancelTimer();
     }
@@ -88,6 +95,7 @@ export function createAndroidNotices(doc: Document = document, bridge?: Foregrou
       card.hidden = true;
       card.style.transform = '';
       live.textContent = '';
+      onDismiss?.();
     }
     function schedule(toastBudget = lifetime) {
       pauseTimer();
@@ -95,7 +103,7 @@ export function createAndroidNotices(doc: Document = document, bridge?: Foregrou
         ? keyboardFocusTarget !== undefined && keyboardFocusTarget === doc.activeElement
         : card.contains(doc.activeElement);
       if (!current || !lifetime || deferredRemaining !== undefined || pointer || hover || focused) return;
-      scheduledFor = kind === 'banner' ? remaining : toastBudget;
+      scheduledFor = kind === 'banner' || transferred ? remaining : toastBudget;
       runningSince = performance.now();
       timer = setTimeout(() => dismiss(), scheduledFor);
     }
@@ -104,21 +112,23 @@ export function createAndroidNotices(doc: Document = document, bridge?: Foregrou
       if (live.textContent !== text) live.textContent = text;
     }
 
-    function fit(availableHeight?: number) {
+    function fit(availableHeight?: number, pageHeight?: number) {
       if (!current) return;
+      const limit = availableHeight ?? (transferred ? pageHeight : undefined);
       const wasHidden = card.hidden;
       // Measure the laid-out card even if the previous pass postponed it.
       card.hidden = false;
-      const mustWait = availableHeight !== undefined &&
-        (availableHeight <= 0 || card.offsetHeight > availableHeight);
+      const mustWait = limit !== undefined && (limit <= 0 || card.offsetHeight > limit);
       card.hidden = wasHidden;
       if (mustWait) {
         if (deferredRemaining === undefined) {
           // Only a layout deferral preserves elapsed toast time. The existing
           // hover/focus paths still restart the ordinary toast lifetime.
-          deferredRemaining = runningSince === undefined
-            ? lifetime : Math.max(0, scheduledFor - (performance.now() - runningSince));
-          cancelTimer();
+          deferredRemaining = transferred
+            ? remaining
+            : runningSince === undefined ? lifetime : Math.max(0, scheduledFor - (performance.now() - runningSince));
+          if (transferred) pauseTimer();
+          else cancelTimer();
           pointer = undefined;
           hover = false;
           card.style.transform = '';
@@ -236,12 +246,13 @@ export function createAndroidNotices(doc: Document = document, bridge?: Foregrou
       }
     });
 
-    function show(next: Notice) {
+    function show(next: Notice, budget?: number) {
       if (disposed || doc.visibilityState === 'hidden') return;
       if (!host.isConnected) doc.body.append(host);
       cancelTimer();
       deferredRemaining = undefined;
       current = next;
+      transferred = budget !== undefined;
       // A pointer already down belongs to the previous notice, not this id.
       suppressClick = !!pointer;
       pointer = undefined;
@@ -293,7 +304,7 @@ export function createAndroidNotices(doc: Document = document, bridge?: Foregrou
       icon.hidden = !icon.hasChildNodes();
       card.hidden = false;
       // Updating the same progress toast keeps its DOM and focus.
-      remaining = lifetime;
+      remaining = budget === undefined ? lifetime : Math.max(0, budget);
       if (kind === 'toast') arrangeToast();
       if (!card.hidden) {
         announce();
@@ -304,14 +315,19 @@ export function createAndroidNotices(doc: Document = document, bridge?: Foregrou
       if (kind === 'banner') doc.removeEventListener('keydown', onKeyboardNavigation, true);
     } };
   }
-  const bannerSlot = slot('banner');
+  const bannerSlot = slot('banner', () => {
+    void nativeToast?.setDomBanner(false).catch(() => {});
+    refreshToastBaseline();
+  });
   const toastSlot = slot('toast');
   let nativeLayout: NativeBannerLayout | null | undefined;
   let appliedOffset = 0;
+  let nativeToastOwnsSlot = false;
   let baselineTop: number | undefined;
   const view = doc.defaultView;
   const viewport = view?.visualViewport;
   const arrangeToast = () => {
+    if (nativeToastOwnsSlot) return;
     let offset = 0;
     let availableHeight: number | undefined = nativeLayout === null ? 0 : undefined;
     if (nativeLayout && view && host.isConnected) {
@@ -328,7 +344,13 @@ export function createAndroidNotices(doc: Document = document, bridge?: Foregrou
       if (offset) host.style.setProperty('--native-banner-offset', `${offset}px`);
       else host.style.removeProperty('--native-banner-offset');
     }
-    toastSlot.fit(availableHeight);
+    let pageHeight: number | undefined;
+    if (availableHeight === undefined && view && host.isConnected) {
+      const top = bannerSlot.card.hidden
+        ? host.getBoundingClientRect().top : bannerSlot.card.getBoundingClientRect().bottom + 8;
+      pageHeight = (viewport?.height ?? view.innerHeight) - (top - (viewport?.offsetTop ?? 0)) - 8;
+    }
+    toastSlot.fit(availableHeight, pageHeight);
   };
   const refreshToastBaseline = () => {
     baselineTop = undefined;
@@ -342,7 +364,35 @@ export function createAndroidNotices(doc: Document = document, bridge?: Foregrou
     viewport?.addEventListener('resize', refreshToastBaseline);
     viewport?.addEventListener('scroll', arrangeToast);
   }
-  const foreground = bridge && createForegroundBanner(bridge, bannerSlot, id => {
+  const nativeToast = toastBridge && createForegroundToast(toastBridge, toastSlot, owns => {
+    nativeToastOwnsSlot = owns;
+    if (owns) {
+      appliedOffset = 0;
+      host.style.removeProperty('--native-banner-offset');
+    }
+    refreshToastBaseline();
+  }, id => {
+    for (const handler of listeners.toast) handler({ kind: 'action', id });
+  }, () => !disposed && doc.visibilityState !== 'hidden');
+  let domBannerRequest = 0;
+  const foreground = bridge && createForegroundBanner(bridge, {
+    show(notice) {
+      if (!nativeToast) { bannerSlot.show(notice); return; }
+      const request = ++domBannerRequest;
+      void nativeToast.setDomBanner(true).then(() => {
+        if (request === domBannerRequest) {
+          bannerSlot.show(notice);
+          if (bannerSlot.card.hidden) void nativeToast.setDomBanner(false).catch(() => {});
+          refreshToastBaseline();
+        }
+      }).catch(() => {});
+    },
+    dismiss() {
+      ++domBannerRequest;
+      if (bannerSlot.card.hidden) void nativeToast?.setDomBanner(false).catch(() => {});
+      bannerSlot.dismiss();
+    },
+  }, id => {
     for (const handler of listeners.banner) handler({ kind: 'open', id });
   }, () => !disposed && doc.visibilityState !== 'hidden', layout => {
     nativeLayout = layout;
@@ -352,6 +402,7 @@ export function createAndroidNotices(doc: Document = document, bridge?: Foregrou
   const clear = () => {
     clearBanner();
     toastSlot.dismiss();
+    void nativeToast?.dismiss().catch(() => {});
   };
   const onVisibility = () => {
     if (doc.visibilityState === 'hidden') clear();
@@ -368,8 +419,8 @@ export function createAndroidNotices(doc: Document = document, bridge?: Foregrou
     },
   };
   const toast: ToastCapability = {
-    show: async (notice) => toastSlot.show(notice),
-    dismiss: async (id) => toastSlot.dismiss(id),
+    show: nativeToast?.show ?? (async (notice) => toastSlot.show(notice)),
+    dismiss: nativeToast?.dismiss ?? (async (id) => toastSlot.dismiss(id)),
     subscribe: async (handler) => {
       if (!disposed) listeners.toast.add(handler);
       return () => {
@@ -381,10 +432,15 @@ export function createAndroidNotices(doc: Document = document, bridge?: Foregrou
     banner,
     toast,
     clear,
-    resume: () => foreground?.resume(),
+    toastPresentation: nativeToast?.settings,
+    resume() {
+      foreground?.resume();
+      nativeToast?.resume();
+    },
     dispose() {
       disposed = true;
       foreground?.dispose();
+      nativeToast?.dispose();
       bannerSlot.dismiss();
       toastSlot.dismiss();
       bannerSlot.dispose();

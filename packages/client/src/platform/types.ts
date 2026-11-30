@@ -397,6 +397,8 @@ export interface ClientPlatform {
   selectionBar?: SelectionBarCapability;
   banner?: BannerCapability;
   toast?: ToastCapability;
+  /** Local opt-in on hosts that can switch between native and page toasts. */
+  toastPresentation?: { getEnabled(): Promise<boolean>; setEnabled(enabled: boolean): Promise<boolean> };
   avatarMaker?: AvatarMakerCapability;
   contextMenu?: ContextMenuCapability;
   authScreen?: AuthScreenCapability;

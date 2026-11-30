@@ -11,21 +11,23 @@ import androidx.activity.OnBackPressedCallback
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import com.silverhand.android.banner.NoticePlacementCoordinator
 import com.getcapacitor.BridgeActivity
 import com.getcapacitor.WebViewListener
 
 class MainActivity : BridgeActivity() {
+    internal val noticePlacement by lazy(LazyThreadSafetyMode.NONE) { NoticePlacementCoordinator(this) }
     private var backPending = false
     private val clientPlugin get() = bridge?.getPlugin("SilverhandClient")?.instance as? SilverhandClientPlugin
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        clientPlugin?.updateForegroundBannerConfiguration()
+        clientPlugin?.updateForegroundNoticeConfiguration()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val plugin = clientPlugin
-        val handled = plugin?.giveForegroundBannerKeyboardFocus(event) == true
+        val handled = plugin?.giveForegroundNoticeKeyboardFocus(event) == true
         if (BuildConfig.DEBUG && event.keyCode == KeyEvent.KEYCODE_TAB)
             Log.d("SilverhandBannerKeyboard", "Activity key=${event.keyCode} action=${event.action} plugin=${plugin != null} handled=$handled")
         return handled || super.dispatchKeyEvent(event)
@@ -34,10 +36,10 @@ class MainActivity : BridgeActivity() {
         registerPlugin(SilverhandClientPlugin::class.java)
         // The builder installs its own listener list after eagerly loading plugins.
         bridgeBuilder.addWebViewListener(object : WebViewListener() {
-            override fun onPageStarted(webView: WebView) { clientPlugin?.resetForegroundBanner() }
+            override fun onPageStarted(webView: WebView) { clientPlugin?.resetForegroundNotices() }
 
             override fun onRenderProcessGone(webView: WebView, detail: RenderProcessGoneDetail): Boolean {
-                clientPlugin?.resetForegroundBanner()
+                clientPlugin?.resetForegroundNotices()
                 return false
             }
         })

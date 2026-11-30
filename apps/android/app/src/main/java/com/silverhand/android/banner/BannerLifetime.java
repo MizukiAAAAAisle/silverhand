@@ -6,14 +6,19 @@ import java.util.EnumSet;
 final class BannerLifetime {
     static final long DURATION_MS = 8_000;
 
-    enum Pause { TOUCH, KEYBOARD_FOCUS, ACCESSIBILITY_FOCUS, POINTER_HOVER }
+    enum Pause { TOUCH, KEYBOARD_FOCUS, ACCESSIBILITY_FOCUS, POINTER_HOVER, TOAST_HIDDEN }
 
     private final EnumSet<Pause> pauses = EnumSet.noneOf(Pause.class);
-    private long remaining = DURATION_MS;
+    private long remaining;
     private long runningSince;
 
     BannerLifetime(long now) {
+        this(now, DURATION_MS);
+    }
+
+    BannerLifetime(long now, long duration) {
         runningSince = now;
+        remaining = duration;
     }
 
     void setPaused(Pause owner, boolean paused, long now) {

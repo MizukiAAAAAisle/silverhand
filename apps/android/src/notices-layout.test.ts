@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ForegroundBannerBridge, NativeBannerLayoutEvent } from './foreground-banner';
+import type { ForegroundToastBridge } from './foreground-toast';
 import { createAndroidNotices } from './notices';
 
 const originalViewport = Object.getOwnPropertyDescriptor(window, 'visualViewport');
@@ -15,7 +16,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function setup() {
+function setup(toastBridge?: ForegroundToastBridge) {
   vi.useFakeTimers();
   const viewport = Object.assign(new EventTarget(), { offsetTop: 40, height: 550, scale: 2 });
   Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport });
@@ -33,13 +34,13 @@ function setup() {
     foregroundBannerAvatar: async () => {},
     foregroundBannerCancel: async () => ({ status: 'may-have-shown' }),
   };
-  notices = createAndroidNotices(document, bridge);
+  notices = createAndroidNotices(document, bridge, toastBridge);
   const show = (id: string) => notices.banner.show({ id, title: id });
   const layout = (sequence: number, bottomPx: number | null, viewportBottomPx = 2200) => onLayout({
     generation: 'page', sequence, layout: bottomPx === null ? null : { bottomPx, viewportBottomPx },
   });
   const toast = () => document.querySelector<HTMLElement>('.android-notice-toast')!;
-  const offset = () => document.querySelector<HTMLElement>('.android-notices')!.style.getPropertyValue('--native-banner-offset');
+  const offset = () => document.querySelector<HTMLElement>('.android-notices')?.style.getPropertyValue('--native-banner-offset') ?? '';
   return { show, layout, toast, offset, viewport };
 }
 
@@ -121,6 +122,45 @@ it('resumes with the actual budget left across repeated short viewport changes',
   expect(toast().hidden).toBe(true);
   vi.advanceTimersByTime(1500);
   layout(1, null);
+  vi.advanceTimersByTime(1499);
+  expect(toast().hidden).toBe(false);
+  vi.advanceTimersByTime(1);
+  expect(toast().hidden).toBe(true);
+});
+
+it('hands a short-window toast to DOM once and ignores a replaced banner layout across a rapid reopen', async () => {
+  const nativeShow = vi.fn<ForegroundToastBridge['foregroundToastShow']>().mockResolvedValue({ status: 'shown' });
+  const bridge: ForegroundToastBridge = {
+    addListener: async () => ({ remove: async () => {} }),
+    foregroundToastSession: async () => ({ generation: 'toast-owner', configured: true }),
+    foregroundToastShow: nativeShow,
+    foregroundToastCancel: async () => ({ status: 'cleared' }),
+    foregroundToastMode: async ({ round, enabled }) => ({ status: 'confirmed', round, enabled,
+      ...(enabled ? {} : { handoff: { generation: 'toast-owner', sequence: 1, id: 'waiting' }, remainingMs: 2000 }),
+    }),
+  };
+  const { show, layout, toast, offset } = setup(bridge);
+  await show('A');
+  layout(1, 400);
+  await show('B');
+  layout(2, 520, 500);
+  await notices.toast.show({ id: 'waiting', title: 'Waiting for room', tone: 'neutral' });
+  expect(offset()).toBe('');
+  await Promise.all([notices.toastPresentation!.setEnabled(false), notices.toastPresentation!.setEnabled(true)]);
+  expect(toast().dataset.noticeId).toBe('waiting');
+  expect(toast().hidden).toBe(true);
+  layout(1, null);
+  layout(1, 400);
+  vi.advanceTimersByTime(5000);
+  expect(toast().hidden).toBe(true);
+  expect(nativeShow).toHaveBeenCalledTimes(1);
+  layout(2, 520, 2200);
+  expect(toast().hidden).toBe(false);
+  expect(offset()).toBe('118px');
+  vi.advanceTimersByTime(500);
+  layout(2, 520, 500);
+  vi.advanceTimersByTime(1500);
+  layout(2, null);
   vi.advanceTimersByTime(1499);
   expect(toast().hidden).toBe(false);
   vi.advanceTimersByTime(1);

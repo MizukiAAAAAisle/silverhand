@@ -9,6 +9,7 @@ import { AccountSkeleton } from "./components/account-skeleton";
 import { ChangePasswordForm } from "./components/change-password-form";
 import { DeleteAccountSection } from "./components/delete-account-section";
 import { LanguagePane } from "./components/language-pane";
+import { SettingToggle } from "@/components/ui/setting-toggle";
 import { RangeInput } from "@/components/ui/range-input";
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import {
@@ -326,6 +327,44 @@ function SettingsRailNav({
   );
 }
 
+function NativeToastSetting(): JSX.Element | null {
+  const setting = getPlatform().toastPresentation;
+  const [enabled, setEnabled] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    if (!setting) return;
+    let alive = true;
+    void setting.getEnabled().then(
+      (value) => { if (alive) { setEnabled(value); setLoading(false); } },
+      () => { if (alive) { setLoading(false); setError(true); } },
+    );
+    return () => { alive = false; };
+  }, [setting]);
+  if (!setting) return null;
+  const label = t("settings.appearance.nativeToast");
+  const toggle = async () => {
+    setSaving(true);
+    setError(false);
+    try { setEnabled(await setting.setEnabled(!enabled)); }
+    catch { setError(true); }
+    finally { setSaving(false); }
+  };
+  return (
+    <SettingsSection label={label} footer={error
+      ? <p role="status" className="text-xs text-text-muted">{t("settings.appearance.nativeToastUnconfirmed")}</p>
+      : null}>
+      <SettingsGroup>
+        <SettingsRow
+          label={t("settings.appearance.nativeToastDescription")}
+          control={<SettingToggle label={label} checked={enabled} disabled={loading || saving} onChange={() => void toggle()} />}
+        />
+      </SettingsGroup>
+    </SettingsSection>
+  );
+}
+
 /** Theme selection saves through the platform's appearance store. Markdown
  * settings retain their localStorage contract; no separate Save button. */
 function AppearancePane({
@@ -436,6 +475,8 @@ function AppearancePane({
           <SidebarStyleRow />
         </SettingsGroup>
       </SettingsSection>
+
+      <NativeToastSetting />
 
       <SettingsSection id="settings-markdown-text" label={t("settings.appearance.markdownText")}>
         <SettingsGroup>
