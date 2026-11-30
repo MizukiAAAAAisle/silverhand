@@ -253,7 +253,7 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
                 observingPlatformScale = ValueAnimator.registerDurationScaleChangeListener(scaleListener)
             window.decorView.doOnPreDraw { view ->
                 if (current !== this || ending) return@doOnPreDraw
-                travel = (view.height + layout().second.top() + 24 * density).coerceAtLeast(1f)
+                travel = (view.height + layout().second.top + 24 * density).coerceAtLeast(1f)
                 motion = BannerMotion(WindowSpringDriver(), { px, _ ->
                     if (current === this) { offset = px; position() }
                 }, density, travel, max(24 * density, view.height * .25f), reducedMotion())
@@ -354,27 +354,27 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
 
         fun position(): Boolean {
             val (bounds, frame) = layout()
-            if (frame.width() <= 0 || frame.maxHeight() <= 0) return false
-            maxHeight.value = (frame.maxHeight() / density).dp
-            val x = frame.centerOffset()
-            val y = frame.top() + offset.roundToInt()
+            if (frame.width <= 0 || frame.maxHeight <= 0) return false
+            maxHeight.value = (frame.maxHeight / density).dp
+            val x = frame.centerOffset
+            val y = frame.top + offset.roundToInt()
             val phase = motion?.phase() ?: "entry"
             val opacity = if (phase == "entry" || phase == "exit") (1 - abs(offset) / travel).coerceIn(0f, 1f) else 1f
             val settings = window.attributes
             val gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             if (settings.gravity != gravity || settings.x != x || settings.y != y || settings.alpha != opacity ||
-                settings.width != frame.width() || settings.height != WindowManager.LayoutParams.WRAP_CONTENT) {
+                settings.width != frame.width || settings.height != WindowManager.LayoutParams.WRAP_CONTENT) {
                 window.attributes = settings.apply {
                     this.gravity = gravity
                     this.x = x
                     this.y = y
                     alpha = opacity
-                    width = frame.width()
+                    width = frame.width
                     height = WindowManager.LayoutParams.WRAP_CONTENT
                 }
             }
-            shadow.move(bounds.left + (bounds.width() - frame.width()) / 2 + x, bounds.top + y,
-                frame.width(), window.decorView.height)
+            shadow.move(bounds.left + (bounds.width() - frame.width) / 2 + x, bounds.top + y,
+                frame.width, window.decorView.height)
             return true
         }
 

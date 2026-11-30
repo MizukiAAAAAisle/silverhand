@@ -1,7 +1,19 @@
 package com.silverhand.android.banner;
 
 final class BannerPlacement {
-    record Frame(int width, int maxHeight, int centerOffset, int top) {}
+    static final class Frame {
+        final int width;
+        final int maxHeight;
+        final int centerOffset;
+        final int top;
+
+        Frame(int width, int maxHeight, int centerOffset, int top) {
+            this.width = width;
+            this.maxHeight = maxHeight;
+            this.centerOffset = centerOffset;
+            this.top = top;
+        }
+    }
 
     static Frame fit(int width, int height, int left, int top, int right, int bottom, float density) {
         int available = width - left - right;

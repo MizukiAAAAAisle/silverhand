@@ -79,7 +79,13 @@ export function createForegroundBanner(
   }
 
   async function connect() {
-    listener ??= Promise.resolve().then(() => bridge.addListener('foregroundBannerOpened', onOpened));
+    if (!listener) {
+      const registration = Promise.resolve().then(() => bridge.addListener('foregroundBannerOpened', onOpened));
+      listener = registration;
+      void registration.catch(() => {
+        if (listener === registration) listener = undefined;
+      });
+    }
     // Until the listener is live, no show request may enter the native renderer.
     if (!await within(() => listener!, 500) || lifetimeEnded) return undefined;
     // Share one pending handshake across a burst. Its result never sends a show by itself.

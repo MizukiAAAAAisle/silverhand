@@ -76,6 +76,37 @@ describe('native foreground banner ownership', () => {
     expect(bridge.foregroundBannerShow).not.toHaveBeenCalled();
   });
 
+  it('retries an explicitly rejected registration for the next notice', async () => {
+    const { banner, bridge, open, emit, dom } = setup();
+    vi.mocked(bridge.addListener).mockRejectedValueOnce(new Error('registration failed'));
+    await banner.show({ id: 'A', title: 'first' });
+    banner.resume();
+    await banner.show({ id: 'B', title: 'second' });
+    expect(bridge.addListener).toHaveBeenCalledTimes(2);
+    expect(bridge.foregroundBannerShow).toHaveBeenCalledTimes(1);
+    expect(bridge.foregroundBannerShow).toHaveBeenCalledWith(expect.objectContaining({ id: 'B' }));
+    expect(dom.show).not.toHaveBeenCalled();
+    emit(2, 'B');
+    emit(2, 'B');
+    expect(open.mock.calls).toEqual([['B']]);
+  });
+
+  it('does not start a duplicate registration while the first one is pending', async () => {
+    vi.useFakeTimers();
+    const { banner, bridge } = setup();
+    const registered = deferred<{ remove(): Promise<void> }>();
+    vi.mocked(bridge.addListener).mockImplementationOnce(() => registered.promise);
+    const first = banner.show({ id: 'A', title: 'first' });
+    await vi.advanceTimersByTimeAsync(500);
+    await first;
+    banner.resume();
+    const second = banner.show({ id: 'B', title: 'second' });
+    registered.resolve({ remove: async () => {} });
+    await second;
+    expect(bridge.addListener).toHaveBeenCalledTimes(1);
+    expect(bridge.foregroundBannerShow).toHaveBeenCalledTimes(1);
+  });
+
   it('invalidates in-flight receipts when its page is destroyed', async () => {
     const { banner, bridge, dom, open, emit } = setup();
     await banner.show({ id: 'A', title: 'first' });
