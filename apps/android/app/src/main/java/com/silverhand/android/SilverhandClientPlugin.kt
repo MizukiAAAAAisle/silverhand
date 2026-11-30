@@ -124,7 +124,7 @@ class SilverhandClientPlugin : Plugin() {
             if (!canShowForegroundBanner() || host == null || id.isBlank() || title.isBlank()) {
                 bannerResult(call, "never-shown")
             } else {
-                val renderer = bannerRenderer ?: ForegroundBannerRenderer(host).also { bannerRenderer = it }
+                val renderer = bannerRenderer ?: ForegroundBannerRenderer(host, bridge.webView).also { bannerRenderer = it }
                 val content = ForegroundBannerContent(title, call.getString("subtitle"), call.getString("body"),
                     call.getBoolean("avatarPending", false) == true)
                 bannerOwner.enteredRenderer(id)
@@ -135,7 +135,16 @@ class SilverhandClientPlugin : Plugin() {
                                 .put("sequence", sequence).put("id", id))
                         }
                     },
-                    dismissed = { bannerOwner.dismiss(generation, sequence, id) })
+                    dismissed = { bannerOwner.dismiss(generation, sequence, id) },
+                    layoutChanged = { layout ->
+                        if (layout == null || (bannerOwner.owns(generation, sequence, id) && canShowForegroundBanner())) {
+                            val bounds = layout?.let {
+                                JSObject().put("bottomPx", it.bottomPx).put("viewportBottomPx", it.viewportBottomPx)
+                            }
+                            notifyListeners("foregroundBannerLayout", JSObject().put("generation", generation)
+                                .put("sequence", sequence).put("layout", bounds ?: org.json.JSONObject.NULL))
+                        }
+                    })
                 bannerResult(call, "shown")
             }
         }

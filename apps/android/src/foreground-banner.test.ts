@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createForegroundBanner, type ForegroundBannerBridge } from './foreground-banner';
+import { createForegroundBanner, type BannerOpen, type ForegroundBannerBridge } from './foreground-banner';
 
 function deferred<T>() {
   let resolve!: (result: T) => void;
@@ -10,10 +10,10 @@ function deferred<T>() {
 function setup() {
   const dom = { show: vi.fn(), dismiss: vi.fn() };
   const open = vi.fn();
-  let listener: Parameters<ForegroundBannerBridge['addListener']>[1];
+  let listener: (event: BannerOpen) => void;
   const bridge: ForegroundBannerBridge = {
     addListener: vi.fn(async (_event, callback) => {
-      listener = callback;
+      if (_event === 'foregroundBannerOpened') listener = callback as typeof listener;
       return { remove: vi.fn(async () => {}) };
     }),
     foregroundBannerSession: vi.fn(async () => ({ generation: 'page' })),

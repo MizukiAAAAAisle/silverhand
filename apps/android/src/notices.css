@@ -35,6 +35,9 @@
   overflow-wrap: anywhere;
   animation: android-notice-arrive 180ms ease-out;
 }
+.android-notice-toast {
+  margin-block-start: var(--native-banner-offset, 0px);
+}
 .android-notice[hidden],
 .android-notice [hidden] {
   display: none;

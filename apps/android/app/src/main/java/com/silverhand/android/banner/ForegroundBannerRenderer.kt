@@ -50,8 +50,12 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
+/** Both edges use physical pixels relative to the WebView's screen origin. */
+internal data class ForegroundBannerLayout(val bottomPx: Int, val viewportBottomPx: Int)
+
 /** A single non-modal window scoped to the Activity and the current accepted notice. */
-internal class ForegroundBannerRenderer(private val activity: ComponentActivity) {
+internal class ForegroundBannerRenderer(private val activity: ComponentActivity, private val webView: View) {
+    private data class Placement(val bounds: Rect, val frame: BannerPlacement.Frame, val visibleBottom: Int)
     private enum class Palette(val tint: Int, val text: Int, val secondary: Int, val stroke: Int, val avatar: Int) {
         LIGHT(0xfff7f9fc.toInt(), 0xff20242a.toInt(), 0xff343d4a.toInt(), 0xffb7c1ce.toInt(), 0xffe5e7eb.toInt()),
         DARK(0xff1b212b.toInt(), 0xfff4f6fa.toInt(), 0xffcfd6e0.toInt(), 0xff596372.toInt(), 0xff333b47.toInt());
@@ -64,12 +68,17 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
     private var current: Presentation? = null
 
     fun configurationChanged() {
-        current?.let { it.updateMaterial(); it.position() }
+        current?.refreshConfiguration()
     }
 
-    fun show(notice: ForegroundBannerContent, opened: () -> Unit, dismissed: () -> Unit) {
+    fun show(
+        notice: ForegroundBannerContent,
+        opened: () -> Unit,
+        dismissed: () -> Unit,
+        layoutChanged: (ForegroundBannerLayout?) -> Unit,
+    ) {
         check(current == null)
-        val card = Presentation(notice, opened, dismissed)
+        val card = Presentation(notice, opened, dismissed, layoutChanged)
         current = card
         try {
             card.show()
@@ -85,6 +94,7 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
         check(!card.dialog.isShowing) { "Banner window remains visible" }
         current = null
         card.dispose()
+        card.layoutChanged(null)
     }
 
     fun dispose() {
@@ -148,6 +158,7 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
         private val notice: ForegroundBannerContent,
         private val opened: () -> Unit,
         private val dismissed: () -> Unit,
+        val layoutChanged: (ForegroundBannerLayout?) -> Unit,
     ) {
         private val density get() = activity.resources.displayMetrics.density
         private val shadow = BannerShadow(host, density)
@@ -182,6 +193,11 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
         private var observingScale = false
         private var observingPlatformScale = false
         private var observingBlur = false
+        private var lastLayout: ForegroundBannerLayout? = null
+        private val webLocation = IntArray(2)
+        private val cardLayoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            if (current === this) position()
+        }
         private val layoutListener = ViewTreeObserver.OnGlobalLayoutListener { if (current === this) position() }
         private val hostObserver = host.viewTreeObserver
 
@@ -282,6 +298,7 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
             check(position()) { "No visible space for banner" }
             dialog.show()
             window.decorView.setPadding(0, 0, 0, 0)
+            window.decorView.addOnLayoutChangeListener(cardLayoutListener)
             hostObserver.addOnGlobalLayoutListener(layoutListener)
             if (Build.VERSION.SDK_INT >= 31) {
                 manager.addCrossWindowBlurEnabledListener(activity.mainExecutor, blurListener)
@@ -294,10 +311,10 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
                 observingPlatformScale = ValueAnimator.registerDurationScaleChangeListener(scaleListener)
             window.decorView.doOnPreDraw { view ->
                 if (current !== this || ending) return@doOnPreDraw
-                travel = (view.height + layout().second.top + 24 * density).coerceAtLeast(1f)
+                travel = (view.height + layout().frame.top + 24 * density).coerceAtLeast(1f)
                 refreshScale()
                 motion = BannerMotion(WindowSpringDriver(), { px, _ ->
-                    if (current === this) { offset = px; position() }
+                    if (current === this) { offset = px; position(publishLayout = false) }
                 }, density, travel, max(24 * density, view.height * .25f), reduced)
                 lifetime = BannerLifetime(SystemClock.uptimeMillis())
                 scheduleTimeout()
@@ -385,6 +402,12 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
             motion?.setReduced(reduced)
         }
 
+        fun refreshConfiguration() {
+            lastLayout = null
+            updateMaterial()
+            position()
+        }
+
         fun updateMaterial() {
             val isDark = (activity.applicationContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
                 Configuration.UI_MODE_NIGHT_YES
@@ -398,18 +421,20 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
             if (Build.VERSION.SDK_INT >= 31) window.setBackgroundBlurRadius(if (blurred) 32 else 0)
         }
 
-        private fun layout(): Pair<Rect, BannerPlacement.Frame> {
+        private fun layout(): Placement {
             val insets = ViewCompat.getRootWindowInsets(host)
             val safe = insets?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val ime = insets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
             val bounds = if (Build.VERSION.SDK_INT >= 30) manager.currentWindowMetrics.bounds
                 else Rect(0, 0, host.width, host.height)
-            return bounds to BannerPlacement.fit(bounds.width(), bounds.height(), safe?.left ?: 0, safe?.top ?: 0,
-                safe?.right ?: 0, max(ime, safe?.bottom ?: 0), density)
+            val bottomInset = max(ime, safe?.bottom ?: 0)
+            val frame = BannerPlacement.fit(bounds.width(), bounds.height(), safe?.left ?: 0, safe?.top ?: 0,
+                safe?.right ?: 0, bottomInset, density)
+            return Placement(bounds, frame, bounds.bottom - bottomInset)
         }
 
-        fun position(): Boolean {
-            val (bounds, frame) = layout()
+        fun position(publishLayout: Boolean = true): Boolean {
+            val (bounds, frame, visibleBottom) = layout()
             if (frame.width <= 0 || frame.maxHeight <= 0) return false
             maxHeight.value = (frame.maxHeight / density).dp
             val x = frame.centerOffset
@@ -431,7 +456,24 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
             }
             shadow.move(bounds.left + (bounds.width() - frame.width) / 2 + x, bounds.top + y,
                 frame.width, window.decorView.height)
+            if (publishLayout) publishToastPlacement(bounds.top + frame.top, visibleBottom)
             return true
+        }
+
+        private fun publishToastPlacement(bannerTop: Int, visibleBottom: Int) {
+            val decor = window.decorView
+            if (current !== this || !decor.isAttachedToWindow || decor.height <= 0 || !webView.isAttachedToWindow) return
+            webView.getLocationOnScreen(webLocation)
+            val webTop = webLocation[1]
+            // Reserve the settled card position throughout its motion, including the exit.
+            val next = ForegroundBannerLayout(
+                bannerTop + decor.height - webTop,
+                minOf(visibleBottom - webTop, webView.height),
+            )
+            if (next != lastLayout) {
+                lastLayout = next
+                layoutChanged(next)
+            }
         }
 
         fun dispose() {
@@ -442,6 +484,7 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
             motion?.dispose()
             shadow.remove()
             content.disposeComposition()
+            window.decorView.removeOnLayoutChangeListener(cardLayoutListener)
             if (hostObserver.isAlive) hostObserver.removeOnGlobalLayoutListener(layoutListener)
             if (Build.VERSION.SDK_INT >= 31 && observingBlur) manager.removeCrossWindowBlurEnabledListener(blurListener)
             if (observingScale) activity.contentResolver.unregisterContentObserver(scaleObserver)
