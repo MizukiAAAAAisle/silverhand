@@ -1,13 +1,13 @@
 import type { MeResponse, RegistrationRequired, UserDto } from "@silverhand/shared";
+import type { SetupRequired, ViewerState } from "./hooks";
 
-/**
- * Local copy of the `isRegistrationRequired` type guard. Inlined so
- * `permissions.ts` stays free of React-Query imports — `./hooks` pulls
- * in `useQuery` etc. and we don't want to drag that into a tiny pure
- * predicate. The check matches the canonical one verbatim; if the
- * shape ever changes, both copies must move together.
- */
-function isRegistrationRequiredLocal(body: MeResponse): body is RegistrationRequired {
+/** Type guard for the setup-required auth state. Lives here, free of React
+ *  Query, so pure modules can use it; `./hooks` re-exports it. */
+export function isRegistrationRequired(body: ViewerState): body is SetupRequired;
+export function isRegistrationRequired(body: MeResponse): body is RegistrationRequired;
+export function isRegistrationRequired(
+  body: MeResponse | ViewerState,
+): body is RegistrationRequired | SetupRequired {
   return (
     typeof body === "object" &&
     body !== null &&
@@ -42,6 +42,6 @@ export function canEditUserProfile(
   user: Pick<UserDto, "id">,
 ): boolean {
   if (!viewer) return false;
-  if (isRegistrationRequiredLocal(viewer)) return false;
+  if (isRegistrationRequired(viewer)) return false;
   return viewer.id === user.id;
 }

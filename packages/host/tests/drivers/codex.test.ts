@@ -49,7 +49,7 @@ function makeSpawnCtx(overrides: Partial<DriverSpawnContext> = {}): {
     cliSessionId: null,
     model: null,
     reasoningEffort: null,
-    fastMode: null,
+    serviceTier: null,
     systemPromptPath,
     initialPrompt: '',
     ...overrides,
@@ -83,6 +83,44 @@ async function bindThread(driver: CodexDriver, threadId: string): Promise<void> 
     built.cleanup();
   }
 }
+
+describe('CodexDriver thread title', () => {
+  async function open(thread: Record<string, unknown>, agentName = 'tester') {
+    const built = makeSpawnCtx({ agentName });
+    const io = makeIO(built.ctx);
+    const driver = new CodexDriver();
+    driver.bindIO(io);
+    await tick();
+    driver.parseLine(JSON.stringify({ id: JSON.parse(io.lines[0]!).id, result: {} }));
+    const events = driver.parseLine(
+      JSON.stringify({ id: JSON.parse(io.lines[2]!).id, result: { thread } }),
+    );
+    built.cleanup();
+    const titles = io.lines
+      .map((line) => JSON.parse(line))
+      .filter((frame) => frame.method === 'thread/name/set');
+    return { driver, events, titles };
+  }
+
+  it('names an untitled thread after the agent', async () => {
+    const { events, titles } = await open({ id: 't1', name: null });
+    expect(titles.map((frame) => frame.params)).toEqual([
+      { threadId: 't1', name: 'Silverhand - tester' },
+    ]);
+    expect(events).toEqual([{ kind: 'session_init', sessionId: 't1' }]);
+  });
+
+  it('keeps a title the thread already has', async () => {
+    expect((await open({ id: 't1', name: 'Renamed by user' })).titles).toEqual([]);
+  });
+
+  it('ignores the reply, including an error', async () => {
+    const { driver, titles } = await open({ id: 't1' });
+    expect(
+      driver.parseLine(JSON.stringify({ id: titles[0].id, error: { code: -32601, message: 'x' } })),
+    ).toEqual([]);
+  });
+});
 
 describe('CodexDriver static config', () => {
   it('exposes the expected runtime metadata', () => {
@@ -190,38 +228,12 @@ describe('CodexDriver.buildArgs', () => {
     }
   });
 
-  it('omits fast_mode flags when fastMode is null', () => {
-    const { ctx, cleanup } = makeSpawnCtx();
+  it('carries no fast_mode feature flags', () => {
+    const { ctx, cleanup } = makeSpawnCtx({ serviceTier: 'ultrafast' });
     try {
       const args = new CodexDriver().buildArgs(ctx);
       expect(args).not.toContain('--enable');
       expect(args).not.toContain('--disable');
-    } finally {
-      cleanup();
-    }
-  });
-
-  it('passes --enable fast_mode when fastMode is true', () => {
-    const { ctx, cleanup } = makeSpawnCtx({ fastMode: true });
-    try {
-      const args = new CodexDriver().buildArgs(ctx);
-      const enableIdx = args.indexOf('--enable');
-      expect(enableIdx).toBeGreaterThan(-1);
-      expect(args[enableIdx + 1]).toBe('fast_mode');
-      expect(args).not.toContain('--disable');
-    } finally {
-      cleanup();
-    }
-  });
-
-  it('passes --disable fast_mode when fastMode is false', () => {
-    const { ctx, cleanup } = makeSpawnCtx({ fastMode: false });
-    try {
-      const args = new CodexDriver().buildArgs(ctx);
-      const disableIdx = args.indexOf('--disable');
-      expect(disableIdx).toBeGreaterThan(-1);
-      expect(args[disableIdx + 1]).toBe('fast_mode');
-      expect(args).not.toContain('--enable');
     } finally {
       cleanup();
     }
@@ -649,6 +661,22 @@ describe('CodexDriver JSON-RPC handshake', () => {
     });
   });
 
+  it('passes the service tier on thread/start and omits it when unset', async () => {
+    for (const serviceTier of ['ultrafast', null]) {
+      const built = makeSpawnCtx({ serviceTier });
+      const io = makeIO(built.ctx);
+      const driver = new CodexDriver();
+      driver.bindIO(io);
+      await tick();
+      const init = JSON.parse(io.lines[0]!);
+      driver.parseLine(JSON.stringify({ jsonrpc: '2.0', id: init.id, result: {} }));
+      const threadCall = JSON.parse(io.lines[2]!);
+      if (serviceTier) expect(threadCall.params.serviceTier).toBe(serviceTier);
+      else expect(threadCall.params).not.toHaveProperty('serviceTier');
+      built.cleanup();
+    }
+  });
+
   it('does not send turn/start to a resume target before thread/resume is ready', async () => {
     const built = makeSpawnCtx({ cliSessionId: 'thread-resumed' });
     cleanup = built.cleanup;
@@ -852,6 +880,7 @@ describe('CodexDriver.parseLine event mapping', () => {
         kind: 'tool_call',
         name: 'mcp_chat_send_message',
         input: { text: 'hi' },
+        tool: { type: 'mcp', server: 'chat', tool: 'send_message' },
       },
     ]);
 
@@ -882,7 +911,14 @@ describe('CodexDriver.parseLine event mapping', () => {
         params: { item: { type: 'commandExecution', command: 'ls -al' } },
       }),
     );
-    expect(start).toEqual([{ kind: 'tool_call', name: 'shell', input: { command: 'ls -al' } }]);
+    expect(start).toEqual([
+      {
+        kind: 'tool_call',
+        name: 'shell',
+        input: { command: 'ls -al' },
+        tool: { type: 'command', command: 'ls -al' },
+      },
+    ]);
     const end = driver.parseLine(
       JSON.stringify({
         jsonrpc: '2.0',
@@ -955,7 +991,13 @@ describe('CodexDriver.parseLine event mapping', () => {
       }),
     );
     expect(start).toEqual([
-      { kind: 'tool_call', name: 'web_search', input: { query: 'silverhand' }, toolCallId: 'ws-1' },
+      {
+        kind: 'tool_call',
+        name: 'web_search',
+        input: { query: 'silverhand' },
+        tool: { type: 'web_search', query: 'silverhand' },
+        toolCallId: 'ws-1',
+      },
     ]);
 
     const end = driver.parseLine(

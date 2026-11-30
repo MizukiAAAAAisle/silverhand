@@ -1,239 +1,268 @@
-import { selectSecondarySurface } from "./model/secondary-surface";
+import { hostsViewTabs } from "./model/view-tabs";
+import { openConversationTab } from "@/features/conversations/use-conversation-tabs";
+import { mountsMemberOnlyPanel } from "@/features/channels/membership";
+import type { AttachmentSnapshot } from "@silverhand/shared";
 import { directPairSenderSeed } from "@/features/search/advanced-search-seed";
-import type { ConversationPanesModel, SecondaryPaneModel } from "./pane-render-models";
+import { paneKey, paneOwner, type Pane } from "@/navigation/panes";
+import type {
+  AttachedPaneModel,
+  AttachmentPaneProps,
+  PrimaryPaneModel,
+  ThreadDetailModel,
+} from "./pane-render-models";
+import type { ConversationColumn } from "./conversation-column";
 import type {
   PaneContentRoute,
   PaneContentRead,
   PaneContentState,
   PaneContentCommands,
 } from "./pane-content-inputs";
-import { t } from "@/lib/i18n";
 
-export function buildConversationPanes(
-  route: PaneContentRoute,
-  read: PaneContentRead,
-  state: PaneContentState,
-  commands: PaneContentCommands,
-): ConversationPanesModel {
+export interface PaneContext {
+  route: PaneContentRoute;
+  read: PaneContentRead;
+  state: PaneContentState;
+  commands: PaneContentCommands;
+}
+
+/** The route's own conversation, first on the stage. */
+export function buildPrimaryPane(ctx: PaneContext): PrimaryPaneModel {
+  const { route, read, state, commands } = ctx;
+  if (route.directDraftTarget) {
+    return {
+      kind: "draft",
+      props: { target: route.directDraftTarget, onOpenPair: commands.handleDraftOpenedPair },
+    };
+  }
+  const id = route.channelId;
+  const indexes = state.channelIndexesAvailable && read.primaryPaneDescriptor != null && id;
   return {
-    primary: route.directDraftTarget
-      ? {
-          kind: "draft",
-          props: {
-            target: route.directDraftTarget,
-            onOpenPair: commands.handleDraftOpenedPair,
-          },
-        }
-      : {
-          kind: "conversation",
-          props: {
-            hasChannelNamespace: read.primaryPaneHasChannelNamespace,
-            workspaceName: read.workspaceNameById(read.primaryPaneDescriptor?.workspace_id ?? null),
-            conversation: read.primaryPaneDescriptor,
-            resolving: read.parentChannelResolving,
-            loadFailed: read.directPairLoadFailed,
-            notFound: read.directPairNotFound,
-            parentTitle: null,
-            jumpTarget: state.parentJumpTarget,
-            jumpPrimePending: state.parentJumpPrimePending,
-            onJumped: commands.handleJumped,
-            onOpenThread: commands.handleOpenThreadFromChannel,
-            onToggleThreadsList:
-              state.channelIndexesAvailable && read.primaryPaneDescriptor != null
-                ? commands.toggleThreadsList
-                : undefined,
-            threadsListActive: state.threadsListMounted,
-            onToggleFilesList:
-              state.channelIndexesAvailable && read.primaryPaneDescriptor != null
-                ? commands.toggleFilesList
-                : undefined,
-            filesListActive: state.filesListMounted,
-            conversationRefsById: read.conversationRefsById,
-            onOpenConversationRef: commands.openSide,
-            onOpenChannelRef: commands.handleOpenChannelByName,
-            onOpenTask: commands.openTaskInPane,
-            onJumpToMessage: commands.handleJumpToMessage,
-            onOpenAdvancedSearch: commands.handleOpenAdvancedSearch,
-            viewTabsEnabled: true,
-            openAttachmentRequest: state.paneAttachmentRequest,
-            onAttachmentRequestConsumed: () => commands.setPaneAttachmentRequest(null),
-          },
-        },
-    secondary: resolveSecondaryPane(route, read, state, commands),
+    kind: "conversation",
+    props: {
+      ...conversationViewProps(id ?? "", ctx),
+      hasChannelNamespace: read.primary?.hasChannelNamespace ?? false,
+      workspaceName: read.workspaceNameById(read.primaryPaneDescriptor?.workspace_id ?? null),
+      conversation: read.primaryPaneDescriptor,
+      resolving: read.parentChannelResolving,
+      loadFailed: read.directPairLoadFailed,
+      notFound: read.directPairNotFound,
+      jumpTarget: state.parentJumpTarget,
+      jumpPrimePending: state.parentJumpPrimePending,
+      onToggleThreadsList: indexes ? () => commands.toggleThreadsList(id) : undefined,
+      onToggleFilesList: indexes ? () => commands.toggleFilesList(id) : undefined,
+    },
   };
 }
 
-/** Overlay precedence is decided here; renderers consume only the selected branch. */
-export function resolveSecondaryPane(
-  route: PaneContentRoute,
-  read: PaneContentRead,
-  state: PaneContentState,
-  commands: PaneContentCommands,
-): SecondaryPaneModel {
-  const surface = selectSecondarySurface({
-    agent: Boolean(route.agentPanelId),
-    human: Boolean(route.humanPanelId),
-    settings: Boolean(route.channelSettingsId && route.channelId),
-    files: Boolean(state.filesListMounted && route.channelId),
-    task: Boolean(state.taskPaneId && route.channelId),
-    conversation: Boolean(state.secondaryDescriptor),
-    thread: Boolean(route.threadRootId && route.channelId),
-    threads: Boolean(state.threadsListMounted && route.channelId),
-  });
-  if (surface === "agent" && route.agentPanelId) {
-    return {
-      kind: "agent",
-      props: {
-        agentId: route.agentPanelId,
-        contextConversationId: route.channelId,
-        contextWorkspaceId: route.workspaceId ?? null,
-        onClose: commands.closeAgentPanel,
-        onDeleted: commands.closeAgentPanel,
-        onMessageAgent: commands.handleMessageAgent,
-      },
-    };
-  }
+/** What a conversation's view takes the same way wherever it stands: where its
+ *  threads and attachments open, and whether its Threads or Files pane is open. */
+function conversationViewProps(id: string, ctx: PaneContext) {
+  const { route, read, commands } = ctx;
+  const open = (kind: "threads" | "files") =>
+    route.panes.some((p) => p.kind === kind && p.of === id);
+  return {
+    parentTitle: null,
+    onJumped: commands.handleJumped,
+    onOpenThread: (rootId: string, jumpTo?: string) =>
+      commands.handleOpenThreadFromChannel(rootId, jumpTo, id),
+    threadsListActive: open("threads"),
+    filesListActive: open("files"),
+    conversationRefsById: read.conversationRefsById,
+    onOpenConversationRef: commands.openConversationRef,
+    onOpenChannelRef: commands.handleOpenChannelByName,
+    onOpenTask: commands.openTaskInPane,
+    onJumpToMessage: commands.handleJumpToMessage,
+    onOpenAdvancedSearch: commands.handleOpenAdvancedSearch,
+    viewTabsEnabled: true,
+    onOpenAttachmentPanel: (attachmentId: string) => commands.openAttachmentPanel(attachmentId, id),
+  };
+}
 
-  if (surface === "human" && route.humanPanelId) {
-    return {
-      kind: "human",
-      props: { userId: route.humanPanelId, onClose: commands.closeHumanPanel },
-    };
+/** The main-stream jump aimed at conversation `id`, if any. */
+function streamJump(id: string, state: PaneContentState) {
+  const target = state.jump.jumpTarget;
+  if (!target || target.threadRootId || target.channelId !== id) {
+    return { jumpTarget: null, jumpPrimePending: false };
   }
+  return {
+    jumpTarget: { channelId: target.channelId, messageId: target.messageId },
+    jumpPrimePending: state.jump.isPrimePendingFor(target.channelId, target.messageId),
+  };
+}
 
-  if (surface === "settings" && route.channelSettingsId && route.channelId) {
-    return {
-      kind: "settings",
-      channelId: route.channelSettingsId,
-      onDepartChannel: commands.departPrimaryPane,
-    };
-  }
+/**
+ * One attached pane. `owner` is the conversation the pane belongs to,
+ * resolved by the caller; null for a pane that belongs to none.
+ */
+export function buildAttachedPane(
+  pane: Pane,
+  owner: ConversationColumn | null,
+  ctx: PaneContext,
+): AttachedPaneModel {
+  const { route, read, state, commands } = ctx;
+  const key = paneKey(pane);
+  const close = () => commands.closePane(key);
+  const back = () => commands.backPane(key);
+  if (paneOwner(pane) !== undefined && !owner) return { kind: "none" };
 
-  if (surface === "files" && state.filesListMounted && route.channelId) {
-    const channelId = route.channelId;
-    return {
-      kind: "files",
-      props: {
-        channelId: route.channelId,
-        workspaceId: route.workspaceId ?? null,
-        parentTitle: read.selectedChannel?.title ?? null,
-        onClose: commands.closeFilesList,
-        onJumpToMessage: commands.handleJumpToMessage,
-        onOpenAttachment: (attachment) =>
-          commands.setPaneAttachmentRequest({
-            conversationId: channelId,
-            attachment,
-          }),
-      },
-    };
-  }
-
-  if (surface === "task" && state.taskPaneId && route.channelId) {
-    return {
-      kind: "task",
-      props: {
-        taskId: state.taskPaneId,
-        onClose: commands.requestCloseTaskPane,
-        onEditingChange: commands.setTaskPaneEditing,
-      },
-    };
-  }
-
-  if (surface === "conversation" && state.secondaryDescriptor) {
-    if (state.secondaryDescriptor.status !== "resolved") {
+  switch (pane.kind) {
+    case "agent":
       return {
-        kind: "conversation",
-        status: "unresolved",
+        kind: "agent",
         props: {
-          conversationId: state.secondaryDescriptor.id,
-          status: state.secondaryDescriptor.status,
-          onClose: commands.closeSecondary,
+          agentId: pane.id,
+          contextConversationId: route.channelId,
+          contextWorkspaceId: route.workspaceId ?? null,
+          onClose: close,
+          onDeleted: close,
+          onMessageAgent: commands.handleMessageAgent,
         },
       };
-    }
-    if (state.secondaryConversationDescriptor) {
+    case "human":
+      return { kind: "human", props: { userId: pane.id, onClose: close } };
+    case "task":
+      if (state.taskPaneId !== pane.id) return { kind: "none" };
       return {
-        kind: "conversation",
-        status: "resolved",
+        kind: "task",
         props: {
-          hasChannelNamespace: state.secondaryViewInputs.hasChannelNamespace,
-          workspaceName: read.workspaceNameById(state.secondaryConversationDescriptor.workspace_id),
-          conversation: state.secondaryConversationDescriptor,
-          parentTitle: null,
-          jumpTarget: state.secondaryJumpTarget,
-          jumpPrimePending: state.secondaryJumpPrimePending,
-          onJumped: commands.handleJumped,
-          onCloseChild: commands.closeSecondary,
-          closeLabel: t("conversationShell.closeSidePane"),
-          isFullscreen: false,
-          conversationRefsById: read.conversationRefsById,
-          onOpenConversationRef: commands.openSide,
-          onOpenChannelRef: commands.handleOpenChannelByName,
-          onOpenTask: commands.openTaskInPane,
+          taskId: pane.id,
+          onClose: commands.requestCloseTaskPane,
+          onEditingChange: commands.setTaskPaneEditing,
         },
       };
-    }
+    case "settings":
+      return {
+        kind: "settings",
+        props: {
+          channelId: pane.of,
+          page: pane.page,
+          onDepartChannel: commands.departPrimaryPane,
+          onClose: close,
+          onBack: pane.page ? back : undefined,
+          onOpenMembers: (add) => commands.openChannelMembers(pane.of, add),
+        },
+      };
+  }
+
+  // Threads and Files are member panels of their conversation.
+  if (!owner || !mountsMemberOnlyPanel(true, owner.membership.membership)) {
     return { kind: "none" };
   }
 
-  if (surface === "thread" && route.threadRootId && route.channelId) {
-    const threadChannelId = route.channelId;
-    const threadWorkspaceId = route.workspaceId ?? null;
-    const threadRoot = route.threadRootId;
+  if (pane.kind === "files") {
     return {
-      kind: "thread",
-      capabilities: read.primaryPaneCapabilities,
+      kind: "files",
       props: {
-        channelId: threadChannelId,
-        workspaceId: threadWorkspaceId,
-        directory: read.primaryThreadComposerDirectory,
-        rootMessageId: threadRoot,
-        onOpenAttachment: (attachment) =>
-          commands.setPaneAttachmentRequest({
-            conversationId: threadChannelId,
-            attachment,
-          }),
-        parentTitle: read.selectedChannel?.title ?? null,
-        parentCounterpart: read.primaryPaneDescriptor?.counterpart ?? null,
-        closed: read.selectedChannelDescriptor?.closed_at != null,
-        archived: read.selectedChannelDescriptor?.archived_at != null,
-        gate: read.parentMembership.gate,
-        onClose: commands.closeThread,
-        onViewInChannel: () => {
-          // Scroll-locate + flash the root in the main channel stream,
-          // then drop the thread pane so the channel is unobstructed.
-          commands.requestJump({
-            workspaceId: threadWorkspaceId ?? undefined,
-            channelId: threadChannelId,
-            messageId: threadRoot,
-          });
-          commands.closeThread();
-        },
-        conversationRefsById: read.conversationRefsById,
-        onOpenConversationRef: commands.openSide,
-        onOpenChannelRef: commands.handleOpenChannelByName,
-        onOpenTask: commands.openTaskInPane,
-        jumpMessageId: state.threadJumpMessageId,
-        jumpPhase: state.threadJumpPhase,
-        onJumped: commands.handleJumped,
+        channelId: owner.id,
+        workspaceId: owner.workspaceId,
+        parentTitle: owner.paneTitle,
+        onClose: close,
         onJumpToMessage: commands.handleJumpToMessage,
-        onOpenAdvancedSearch: commands.handleOpenAdvancedSearch,
-        advancedSearchSender: directPairSenderSeed(read.directPair?.counterpart),
+        onOpenAttachment: (attachment) => commands.openAttachmentPanel(attachment.id, owner.id),
       },
+      preview: pane.attachment
+        ? attachmentPaneProps(pane.attachment, owner, { onClose: close, onBack: back })
+        : null,
     };
   }
 
-  if (surface === "threads" && state.threadsListMounted && route.channelId) {
-    return {
-      kind: "threads",
-      props: {
-        channelId: route.channelId,
-        parentTitle: read.selectedChannel?.title ?? null,
-        onClose: commands.closeThreadsList,
-        onOpenThread: commands.openThread,
-      },
-    };
-  }
+  return {
+    kind: "threads",
+    props: {
+      channelId: owner.id,
+      parentTitle: owner.paneTitle,
+      onClose: close,
+      onOpenThread: (rootId) => commands.openThread(rootId, owner.id),
+    },
+    thread: pane.thread ? threadDetail(pane.thread, owner, ctx, { close, back }) : null,
+  };
+}
 
-  return { kind: "none" };
+function threadDetail(
+  threadRoot: string,
+  owner: ConversationColumn,
+  { read, state, commands }: PaneContext,
+  { close, back }: { close: () => void; back: () => void },
+): ThreadDetailModel {
+  const target = state.jump.jumpTarget;
+  const jumpMessageId =
+    target && target.threadRootId === threadRoot && target.channelId === owner.id
+      ? target.messageId
+      : null;
+  return {
+    capabilities: owner.capabilities,
+    props: {
+      channelId: owner.id,
+      workspaceId: owner.workspaceId,
+      directory: owner.threadComposerDirectory,
+      rootMessageId: threadRoot,
+      onOpenAttachment: (attachment) => commands.openAttachmentPanel(attachment.id, owner.id),
+      onExpandAttachment: expandIntoConversation(owner),
+      parentTitle: owner.paneTitle,
+      parentCounterpart: owner.descriptor?.counterpart ?? null,
+      closed: owner.descriptor?.closed_at != null,
+      archived: owner.descriptor?.archived_at != null,
+      gate: owner.membership.gate,
+      onClose: close,
+      onBack: back,
+      onViewInChannel: () => {
+        // Scroll-locate + flash the root in its conversation's stream, then
+        // step the pane back to the list so the stream is unobstructed.
+        commands.requestJump({
+          workspaceId: owner.workspaceId ?? undefined,
+          channelId: owner.id,
+          messageId: threadRoot,
+        });
+        back();
+      },
+      conversationRefsById: read.conversationRefsById,
+      onOpenConversationRef: commands.openConversationRef,
+      onOpenChannelRef: commands.handleOpenChannelByName,
+      onOpenTask: commands.openTaskInPane,
+      jumpMessageId,
+      jumpPhase: jumpMessageId ? state.jump.primePhaseFor(owner.id, jumpMessageId) : null,
+      onJumped: commands.handleJumped,
+      onJumpToMessage: commands.handleJumpToMessage,
+      onOpenAdvancedSearch: commands.handleOpenAdvancedSearch,
+      advancedSearchSender: directPairSenderSeed(owner.pair?.counterpart),
+    },
+  };
+}
+
+/** Expanding hands the preview to its conversation's tab and closes it here,
+ * so one attachment is never open in both places. */
+function attachmentPaneProps(
+  attachmentId: string,
+  owner: ConversationColumn,
+  exits: Pick<AttachmentPaneProps, "onClose" | "onBack">,
+): AttachmentPaneProps {
+  const expand = expandIntoConversation(owner);
+  return {
+    attachmentId,
+    ...exits,
+    onExpand: expand
+      ? (attachment) => {
+          expand(attachment);
+          exits.onBack?.();
+        }
+      : undefined,
+  };
+}
+
+/** Opens the attachment as a tab of `owner`, offered only while that
+ * conversation has its tab strip. */
+function expandIntoConversation(
+  owner: ConversationColumn,
+): ((attachment: AttachmentSnapshot) => void) | undefined {
+  if (!owner.descriptor) return undefined;
+  if (!hostsViewTabs(owner.descriptor, owner.membership.gate.allowMemberEffects)) {
+    return undefined;
+  }
+  return (attachment) =>
+    openConversationTab(owner.id, {
+      kind: "attachment",
+      attachmentId: attachment.id,
+      filename: attachment.filename,
+      contentType: attachment.content_type,
+    });
 }

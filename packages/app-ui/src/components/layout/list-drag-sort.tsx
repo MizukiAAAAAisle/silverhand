@@ -25,6 +25,18 @@ export function sortableItemStyle(args: {
   };
 }
 
+/** A sortable row's motion and drag state. */
+export function useSortableRowChrome(args: {
+  transform: { y: number } | null;
+  transition: string | undefined;
+  isDragging: boolean;
+}): { style: CSSProperties; "data-sidebar-sort-dragging": true | undefined } {
+  return {
+    style: sortableItemStyle(args),
+    "data-sidebar-sort-dragging": args.isDragging || undefined,
+  };
+}
+
 /** Settle guard: animate sibling rows WHILE sorting (the smooth "make way"
  *  slide), but skip dnd-kit's post-drop settle animation. We reorder the data
  *  synchronously on drop (INVARIANT #1), so the row is already in its final DOM

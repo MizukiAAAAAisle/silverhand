@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { RUNTIME_CATALOG } from '@silverhand/shared';
+import { RUNTIME_CATALOG, runtimeSupportsReasoningEffort } from '@silverhand/shared';
 import { describe, expect, it } from 'vitest';
 
 import { getDriver, hasDriver } from '../src/drivers/index.js';
@@ -40,7 +40,7 @@ function makeCtx(overrides: Partial<DriverSpawnContext> = {}): {
       cliSessionId: null,
       model: null,
       reasoningEffort: null,
-      fastMode: null,
+      serviceTier: null,
       systemPromptPath,
       initialPrompt: '',
       ...overrides,
@@ -58,7 +58,7 @@ describe('runtime catalog ⟺ host invariants', () => {
     }
   });
 
-  it('reasoningEffortOptions non-empty ⟺ the driver forwards the value', async () => {
+  it('runtimeSupportsReasoningEffort ⟺ the driver forwards the value', async () => {
     // Only exercise runtimes with a driver that accepts stdin-style
     // buildArgs (skip cursor's one-shot argv kickoff / gemini's absence).
     for (const entry of RUNTIME_CATALOG) {
@@ -68,7 +68,7 @@ describe('runtime catalog ⟺ host invariants', () => {
         const driver = getDriver(entry.kind);
         const args = driver.buildArgs(built.ctx);
         const requests: any[] = [];
-        if (entry.kind === 'grok') {
+        if (entry.kind === 'grok' || entry.kind === 'antigravity') {
           driver.bindIO!({
             spawnCtx: built.ctx,
             writeLine: async (line) => {
@@ -81,7 +81,10 @@ describe('runtime catalog ⟺ host invariants', () => {
               id: requests[0].id,
               result: {
                 protocolVersion: 1,
-                agentCapabilities: { sessionCapabilities: { resume: {} } },
+                agentCapabilities: {
+                  sessionCapabilities: { resume: {} },
+                  _meta: { antigravity: { systemPrompt: { append: true } } },
+                },
               },
             }),
           );
@@ -94,23 +97,10 @@ describe('runtime catalog ⟺ host invariants', () => {
           requests.some(
             (r) =>
               r.method === 'session/set_config_option' &&
-              r.params.configId === 'reasoning_effort' &&
+              ['reasoning_effort', 'thought_level'].includes(r.params.configId) &&
               r.params.value === 'high',
           );
-        expect(forwardsReasoning).toBe(entry.reasoningEffortOptions.length > 0);
-      } finally {
-        built.cleanup();
-      }
-    }
-  });
-
-  it('supportsFastMode ⟺ the driver forwards the fast-mode flag', () => {
-    for (const entry of RUNTIME_CATALOG) {
-      if (entry.kind === 'cursor' || entry.kind === 'gemini') continue;
-      const built = makeCtx({ fastMode: true });
-      try {
-        const args = getDriver(entry.kind).buildArgs(built.ctx);
-        expect(args.includes('fast_mode')).toBe(entry.supportsFastMode);
+        expect(forwardsReasoning).toBe(runtimeSupportsReasoningEffort(entry.kind));
       } finally {
         built.cleanup();
       }
@@ -139,13 +129,13 @@ describe('runtime catalog ⟺ host invariants', () => {
           agentId: 'a1',
           logger: NOOP_LOGGER,
         });
-        // The MCP layer is argv (claude/codex), `profileMcp` (grok/qoder) or the
+        // The MCP layer is argv (claude/codex), `profileMcp` (ACP runtimes, qoder) or the
         // opencode config env, where the standing prompt is ALWAYS present so
         // the MCP layer is specifically the presence of an `mcp` section.
         const hasMcpLayer =
           entry.kind === 'opencode'
             ? Boolean(JSON.parse(result.env?.OPENCODE_CONFIG_CONTENT ?? '{}').mcp)
-            : entry.kind === 'grok' || entry.kind === 'qoder'
+            : entry.kind === 'grok' || entry.kind === 'antigravity' || entry.kind === 'qoder'
               ? Boolean(result.profileMcp)
               : (result.args?.length ?? 0) > 0;
         expect(hasMcpLayer).toBe(entry.supportsProfileMcp);

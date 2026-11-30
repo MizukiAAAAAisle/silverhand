@@ -21,6 +21,7 @@ import type {
 } from "@silverhand/shared";
 import { ChannelMessageItem } from "@/features/messages/components/channel-message-item";
 import { useMessageRenderContext } from "@/features/messages/hooks/use-message-render-context";
+import { ComposerTarget } from "@/features/messages/mention-to-composer";
 import { useAuthorAvatarObjectUrls } from "@/features/messages/hooks/author-avatar-hooks";
 import { SystemMessage } from "@/features/messages/components/system-message";
 import { SystemActivityCluster } from "@/features/messages/components/system-activity-cluster";
@@ -75,6 +76,7 @@ export function MessageList({
   jumpAttemptId,
   jumpPrimePending = false,
   onJumped,
+  onLocateOffWindow,
   isAtTail = true,
   hasNewerLiveGap = false,
   onResetToLatest,
@@ -86,6 +88,7 @@ export function MessageList({
   conversationRefsById,
   onOpenConversationRef,
   onOpenAttachment,
+  onExpandAttachment,
   onOpenChannelRef,
   canReact,
   canSave = true,
@@ -135,6 +138,8 @@ export function MessageList({
    *  branch instead of giving up. */
   jumpPrimePending?: boolean;
   onJumped?: () => void;
+  /** Loads and jumps to a message outside the loaded window. */
+  onLocateOffWindow?: (messageId: string) => void;
   /** True when the cached window reaches the conversation tail.
    *  Around-message jumps can leave the list in a valid mid-history
    *  window before any live message arrives; the center bottom button
@@ -147,7 +152,7 @@ export function MessageList({
   hasNewerLiveGap?: boolean;
   onResetToLatest?: () => void;
   /** Opens a main-line message's thread (reply cluster) in the right
-   *  pane. Receives the root message id. Undefined on secondary panes
+   *  pane. Receives the root message id. Undefined in a thread view
    *  (no nested threads), which hides the reply affordance. */
   onOpenThread?: (rootMessageId: string, jumpToMessageId?: string) => void;
   /** Per-root reply counts from the message window's cut3-6 sidecar
@@ -174,9 +179,11 @@ export function MessageList({
   replyPreviewsByRoot?: Record<string, ThreadReplyPreviewRow[]>;
   conversationRefsById?: Map<string, WorkspaceChannelReference>;
   onOpenConversationRef?: (id: string) => void;
-  /** Open a `.md` / `.html` attachment in its previewer tab (#task:2122).
-   *  Threaded to each row's attachment card; absent → md/html keep open-with-OS. */
+  /** Preview a `.md` / `.html` attachment beside the conversation. Threaded to
+   *  each row's attachment card; absent → md/html keep open-with-OS. */
   onOpenAttachment?: (attachment: AttachmentSnapshot) => void;
+  /** Preview a `.md` / `.html` attachment in a main-pane tab. */
+  onExpandAttachment?: (attachment: AttachmentSnapshot) => void;
   /** Pre-bound (workspace already resolved) click handler for inline
    *  `#<channel_name>` chips. */
   onOpenChannelRef?: (channelId: string) => void;
@@ -276,7 +283,11 @@ export function MessageList({
   );
   const rowOpenConversationRef = onOpenConversationRef ? openConversationRef : undefined;
   const rowOpenChannelRef = onOpenChannelRef ? openChannelRef : undefined;
+  const expandAttachment = useEventCallback((attachment: AttachmentSnapshot) =>
+    onExpandAttachment?.(attachment),
+  );
   const rowOpenAttachment = onOpenAttachment ? openAttachment : undefined;
+  const rowExpandAttachment = onExpandAttachment ? expandAttachment : undefined;
   const rowStartThread = onOpenThread ? handleOpenThread : undefined;
 
   const items = useMemo(() => groupMessages(messages), [messages]);
@@ -804,12 +815,25 @@ export function MessageList({
     scrollerRef.current?.scrollToKey(itemKey(item), "center");
   }, [searchActiveMessageId, items, itemKey, jumpToMessageId]);
 
+  // In-window targets scroll and flash in place; anything else goes through
+  // the owner's prime-and-jump path.
+  const rowLocateMessage = useEventCallback((messageId: string) => {
+    const item = items.find((it) => it.kind === "message" && it.message.id === messageId);
+    if (!item) {
+      onLocateOffWindow?.(messageId);
+      return;
+    }
+    scrollerRef.current?.scrollToKey(itemKey(item), "center");
+    setFlashedMessageId(messageId);
+  });
+
   const renderItem = useCallback(
     (item: StreamItem) => {
       if (item.kind === "cluster") {
         return (
           <SystemActivityCluster
             messages={item.messages}
+            locateMessageId={surfaceActive ? jumpToMessageId : null}
             jumpMessageId={surfaceActive ? flashedMessageId : null}
             conversationRefsById={conversationRefsById}
             onOpenConversationRef={rowOpenConversationRef}
@@ -833,6 +857,7 @@ export function MessageList({
             channelsByName={channelsByName}
             onOpenChannelRef={rowOpenChannelRef}
             humansByName={humansByName}
+            onLocateMessage={rowLocateMessage}
           />
         );
       }
@@ -852,6 +877,7 @@ export function MessageList({
           conversationRefsById={conversationRefsById}
           onOpenConversationRef={rowOpenConversationRef}
           onOpenAttachment={rowOpenAttachment}
+          onExpandAttachment={rowExpandAttachment}
           {...actions.rowActionProps(m)}
           onStartThread={rowStartThread}
           threadReplyCount={
@@ -882,9 +908,11 @@ export function MessageList({
       humansByName,
       channelsByName,
       rowOpenChannelRef,
+      rowLocateMessage,
       conversationRefsById,
       rowOpenConversationRef,
       rowOpenAttachment,
+      rowExpandAttachment,
       actions.rowActionProps,
       rowStartThread,
       replyCountsByRoot,
@@ -897,6 +925,7 @@ export function MessageList({
       authorUserAvatarUrls,
       agentAvatarUrls,
       highlightedMessageId,
+      jumpToMessageId,
       flashedMessageId,
       surfaceActive,
       authorContinuations,
@@ -912,7 +941,7 @@ export function MessageList({
       const dayLabel = dayLabels.get(key);
 
       return (
-        <div className="mx-auto max-w-300 px-(--message-list-gutter) py-0.5">
+        <div className="mx-auto w-full max-w-300 px-(--message-list-gutter) py-0.5">
           {dayLabel ? <DaySeparator label={dayLabel} /> : null}
           {renderItem(item)}
         </div>
@@ -922,145 +951,147 @@ export function MessageList({
   );
 
   return (
-    <div
-      data-message-list
-      className="relative min-h-0 min-w-0 flex-1 flex flex-col"
-      data-message-jump-error={
-        ordinaryJumpError?.channelId === channelId ? ordinaryJumpError.error : undefined
-      }
-      data-message-jump-error-owner={
-        ordinaryJumpError?.channelId === channelId ? ordinaryJumpError.owner : undefined
-      }
-      data-system-jump-state={systemLocate?.status}
-      data-system-jump-message-id={systemLocate?.messageId}
-      data-system-jump-owner={systemLocate?.owner}
-      data-system-jump-error={systemLocate?.firstError}
-      data-system-jump-secondary={
-        systemLocate?.secondaryErrors ? JSON.stringify(systemLocate.secondaryErrors) : undefined
-      }
-    >
-      <MessageActionChrome
-        surface={actions}
-        renderCtx={{
-          agentsByName,
-          humansByName,
-          channelsByName,
-          conversationRefsById,
-          agentAvatarUrls,
-          viewer,
-          viewerAvatarObjectUrl,
-        }}
-        workspaceId={workspaceId}
-        conversationId={channelId}
-        selectionKey={streamKey}
-        header={exportHeader}
-      />
-      <div ref={viewportRef} className="relative min-h-0 min-w-0 flex-1">
-        {isLoading ? (
-          // Initial window fetch: the message skeleton (shared with the full-view
-          // skeleton), so entering a channel reads the same as every other
-          // conversation-loading surface. `absolute inset-0` fills this box.
-          <MessageRowsSkeleton className="absolute inset-0" />
-        ) : items.length === 0 && !leadingSlot && !leadingMessage ? (
-          (emptyState ?? <EmptyConversation />)
-        ) : (
-          <MessageScroller<StreamItem>
-            // Remount on channel switches and disjoint window replacements so
-            // the new window opens at its own anchor.
-            key={`${channelId}:${windowResetVersion}`}
-            controlRef={scrollerRef}
-            items={items}
-            itemKey={itemKey}
-            renderItem={renderRow}
-            header={
-              <>
-                {/* Reserves the floating compact header's height inside the
+    <ComposerTarget.Provider value={streamKey}>
+      <div
+        data-message-list
+        className="relative min-h-0 min-w-0 flex-1 flex flex-col"
+        data-message-jump-error={
+          ordinaryJumpError?.channelId === channelId ? ordinaryJumpError.error : undefined
+        }
+        data-message-jump-error-owner={
+          ordinaryJumpError?.channelId === channelId ? ordinaryJumpError.owner : undefined
+        }
+        data-system-jump-state={systemLocate?.status}
+        data-system-jump-message-id={systemLocate?.messageId}
+        data-system-jump-owner={systemLocate?.owner}
+        data-system-jump-error={systemLocate?.firstError}
+        data-system-jump-secondary={
+          systemLocate?.secondaryErrors ? JSON.stringify(systemLocate.secondaryErrors) : undefined
+        }
+      >
+        <MessageActionChrome
+          surface={actions}
+          renderCtx={{
+            agentsByName,
+            humansByName,
+            channelsByName,
+            conversationRefsById,
+            agentAvatarUrls,
+            viewer,
+            viewerAvatarObjectUrl,
+          }}
+          workspaceId={workspaceId}
+          conversationId={channelId}
+          selectionKey={streamKey}
+          header={exportHeader}
+        />
+        <div ref={viewportRef} className="relative min-h-0 min-w-0 flex-1">
+          {isLoading ? (
+            // Initial window fetch: the message skeleton (shared with the full-view
+            // skeleton), so entering a channel reads the same as every other
+            // conversation-loading surface. `absolute inset-0` fills this box.
+            <MessageRowsSkeleton className="absolute inset-0" />
+          ) : items.length === 0 && !leadingSlot && !leadingMessage ? (
+            (emptyState ?? <EmptyConversation />)
+          ) : (
+            <MessageScroller<StreamItem>
+              // Remount on channel switches and disjoint window replacements so
+              // the new window opens at its own anchor.
+              key={`${channelId}:${windowResetVersion}`}
+              controlRef={scrollerRef}
+              items={items}
+              itemKey={itemKey}
+              renderItem={renderRow}
+              header={
+                <>
+                  {/* Reserves the floating compact header's height inside the
                 scroller, so rows scroll beneath it. */}
-                <div aria-hidden data-pane-chrome-spacer />
-                {leadingSlot ? (
-                  <div className="mx-auto mb-1 max-w-300 px-(--message-list-gutter)">
-                    {leadingSlot}
-                  </div>
-                ) : null}
-                {leadingMessage ? (
-                  <>
-                    <div className="mx-auto max-w-300 px-(--message-list-gutter) py-0.5">
-                      {renderItem({ kind: "message", message: leadingMessage })}
+                  <div aria-hidden data-pane-chrome-spacer />
+                  {leadingSlot ? (
+                    <div className="mx-auto mb-1 w-full max-w-300 px-(--message-list-gutter)">
+                      {leadingSlot}
                     </div>
-                    <div className="my-2 shrink-0 border-t border-border-subtle" />
-                    {items.length === 0 ? emptyState : null}
-                  </>
-                ) : null}
-              </>
-            }
-            footer={
-              <>
-                <div className="h-3" data-composer-activity-room />
-                <NativeComposerRoom />
-              </>
-            }
-            initialAnchor={initialAnchor}
-            // Follow new rows only at the real conversation tail: during a jump,
-            // or in an around-message window, the bottom is just the last row
-            // currently held.
-            follow={shouldFollowBottom({ hasJumpTarget: jumpToMessageId != null, isAtTail })}
-            atBottomThreshold={20}
-            reachEdgeDistance={preloadDistance}
-            onReachTop={handleStartReached}
-            onReachBottom={handleEndReached}
-            onAtBottomChange={handleAtBottomChange}
-            onTopItemChange={handleTopItemChange}
-            restAt={leadingMessage ? "top" : "bottom"}
-            className="h-full min-w-0"
-          />
-        )}
-
-        {isFetchingEarlier ? (
-          // Loading must not change the measured list header height: doing so
-          // moves every message while the reader is waiting at the top.
-          <div className="pointer-events-none absolute inset-x-0 top-[calc(var(--pane-chrome-height,0px)+12px)] flex justify-center motion-safe:animate-in motion-safe:fade-in-0">
-            <div role="status" className="flex items-center gap-1.5 text-xs text-text-muted">
-              <GridLoaderIcon className="size-3.5" />
-              {t("conversationShell.loadingEarlierMessages")}
-            </div>
-          </div>
-        ) : null}
-
-        {surfaceActive && (showScrollBottom || shouldResetToLatest) ? (
-          <button
-            type="button"
-            data-scroll-bottom
-            data-sticker
-            data-sticker-size="lg"
-            data-sticker-tone="neutral"
-            aria-label={
-              shouldResetToLatest
-                ? t("conversationShell.jumpToLatest")
-                : t("conversationShell.scrollToBottom")
-            }
-            title={
-              shouldResetToLatest
-                ? t("conversationShell.jumpToLatest")
-                : t("conversationShell.scrollToBottom")
-            }
-            onClick={() => {
-              cancelJumpForBottom();
-              if (shouldResetToLatest && onResetToLatest) {
-                // The window is behind the tail: reset the query to the latest
-                // window, which mounts at its bottom (the armed intent).
-                dispatchBottomAnchor({ type: "arm-reset" });
-                onResetToLatest();
-              } else {
-                scrollerRef.current?.scrollToBottom();
+                  ) : null}
+                  {leadingMessage ? (
+                    <>
+                      <div className="mx-auto w-full max-w-300 px-(--message-list-gutter) py-0.5">
+                        {renderItem({ kind: "message", message: leadingMessage })}
+                      </div>
+                      <div className="my-2 shrink-0 border-t border-border-subtle" />
+                      {items.length === 0 ? emptyState : null}
+                    </>
+                  ) : null}
+                </>
               }
-            }}
-            className="absolute bottom-4 left-1/2 z-(--z-sticky) flex size-9 -translate-x-1/2 items-center justify-center rounded-(--pill-radius) bg-accent text-text-on-accent shadow-lg transition-all hover:opacity-90 active:opacity-75"
-          >
-            <ArrowDownIcon className="size-4" />
-          </button>
-        ) : null}
+              footer={
+                <>
+                  <div className="h-3" data-composer-activity-room />
+                  <NativeComposerRoom />
+                </>
+              }
+              initialAnchor={initialAnchor}
+              // Follow new rows only at the real conversation tail: during a jump,
+              // or in an around-message window, the bottom is just the last row
+              // currently held.
+              follow={shouldFollowBottom({ hasJumpTarget: jumpToMessageId != null, isAtTail })}
+              atBottomThreshold={20}
+              reachEdgeDistance={preloadDistance}
+              onReachTop={handleStartReached}
+              onReachBottom={handleEndReached}
+              onAtBottomChange={handleAtBottomChange}
+              onTopItemChange={handleTopItemChange}
+              restAt={leadingMessage ? "top" : "bottom"}
+              className="h-full min-w-0"
+            />
+          )}
+
+          {isFetchingEarlier ? (
+            // Loading must not change the measured list header height: doing so
+            // moves every message while the reader is waiting at the top.
+            <div className="pointer-events-none absolute inset-x-0 top-[calc(var(--pane-chrome-height,0px)+12px)] flex justify-center motion-safe:animate-in motion-safe:fade-in-0">
+              <div role="status" className="flex items-center gap-1.5 text-xs text-text-muted">
+                <GridLoaderIcon className="size-3.5" />
+                {t("conversationShell.loadingEarlierMessages")}
+              </div>
+            </div>
+          ) : null}
+
+          {surfaceActive && (showScrollBottom || shouldResetToLatest) ? (
+            <button
+              type="button"
+              data-scroll-bottom
+              data-sticker
+              data-sticker-size="lg"
+              data-sticker-tone="neutral"
+              aria-label={
+                shouldResetToLatest
+                  ? t("conversationShell.jumpToLatest")
+                  : t("conversationShell.scrollToBottom")
+              }
+              title={
+                shouldResetToLatest
+                  ? t("conversationShell.jumpToLatest")
+                  : t("conversationShell.scrollToBottom")
+              }
+              onClick={() => {
+                cancelJumpForBottom();
+                if (shouldResetToLatest && onResetToLatest) {
+                  // The window is behind the tail: reset the query to the latest
+                  // window, which mounts at its bottom (the armed intent).
+                  dispatchBottomAnchor({ type: "arm-reset" });
+                  onResetToLatest();
+                } else {
+                  scrollerRef.current?.scrollToBottom();
+                }
+              }}
+              className="absolute bottom-4 left-1/2 z-(--z-sticky) flex size-9 -translate-x-1/2 items-center justify-center rounded-(--pill-radius) bg-accent text-text-on-accent shadow-lg transition-all hover:opacity-90 active:opacity-75"
+            >
+              <ArrowDownIcon className="size-4" />
+            </button>
+          ) : null}
+        </div>
       </div>
-    </div>
+    </ComposerTarget.Provider>
   );
 }
 

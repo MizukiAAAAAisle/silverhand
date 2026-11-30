@@ -16,7 +16,7 @@ import { projectMemberRuntimeStatus } from "@/features/agents/model/member-runti
 import { PRESENCE_TONE_DOT, projectPresence } from "@/features/agents/model/presence-projection";
 import { useUserAvatarObjectUrls } from "@/features/users/avatar-hooks";
 import { useUsersById } from "@/features/users/hooks";
-import { usePresenceById, presenceDotStatus } from "@/features/users/presence";
+import { usePresenceOf, presenceDotStatus } from "@/features/users/presence";
 import {
   isBackendUnreachable,
   isRegistrationRequired,
@@ -143,7 +143,7 @@ export function MemberStrip({
                 type="button"
                 // Same destination an agent's avatar/name in the stream and an
                 // inline `@agent` mention already go to: the compact side panel
-                // (`?agent=`, #task:1189), so the channel stays put and the
+                // (an agent pane, #task:1189), so the channel stays put and the
                 // agent's page reads beside it (shiki #task:2117「点击每个应该可以以
                 // sidepanel 打开该 agent page」). One entity, one click answer —
                 // this strip was the last identity surface where a click did
@@ -218,7 +218,7 @@ function HumanMemberChip({
   avatarObjectUrl: string | null;
 }): JSX.Element {
   const nav = useNav();
-  const presence = usePresenceById().get(human.user_id);
+  const presence = usePresenceOf(human.user_id);
   const dot = presenceDotStatus(presence?.presence);
   return (
     <HumanInfoPopover
@@ -246,7 +246,6 @@ function HumanMemberChip({
         className="relative inline-flex size-6 shrink-0 items-center justify-center rounded-(--avatar-radius) border border-border-subtle p-0 transition-transform hover:scale-105 focus-outline"
       >
         {avatarObjectUrl ? (
-          // eslint-disable-next-line jsx-a11y/img-redundant-alt
           <img src={avatarObjectUrl} alt="" className="size-full object-cover" draggable={false} />
         ) : (
           // Neutral person glyph, never the display-name initial: a letter is a

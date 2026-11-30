@@ -6,12 +6,9 @@ interface SplitterTrackProps {
   onPointerUp?: (e: ReactPointerEvent) => void;
   onPointerCancel?: (e: ReactPointerEvent) => void;
   /**
-   * Active-drag paint, driven declaratively. `VerticalSplitter` passes this
-   * from its `active` prop (the resize consumers re-render on drag anyway).
-   * `SplitPane` OMITS it and instead toggles `data-active` imperatively on the
-   * forwarded ref during its rAF drag, so a re-render never fires mid-drag and
-   * the divider tracks the cursor 1:1. Both paths land on the same
-   * `data-[active=true]:` paint variant below.
+   * Active-drag paint (`data-[active=true]:` below). Omit it to toggle
+   * `data-active` imperatively on the forwarded ref instead, so a rAF drag
+   * never re-renders mid-drag.
    */
   active?: boolean;
 }
@@ -19,13 +16,13 @@ interface SplitterTrackProps {
 /**
  * 4px-wide draggable column divider — the shared paint + geometry for every
  * resizable seam (sidebar↔conversation and activity-list↔channel via
- * `VerticalSplitter`; conversation↔thread/side-pane via `SplitPane`). Owns the
+ * `VerticalSplitter`; between stage panes in `ConversationStage`). Owns the
  * track's LOOK and PLACEMENT only; each parent wires its own drag mechanism and
  * passes pointer handlers (+ optionally `active` / a ref) through.
  *
  * PAINT. Transparent by default (`--splitter-bg`, neutral fallback
- * `--border-subtle`); hover or active drag tints with `--splitter-hover-bg` — a
- * neutral ink every theme sets (fence-enforced in appearance.test.ts, since
+ * `--border-subtle`); hover or active drag shows a short grip at its
+ * middle in `--splitter-hover-bg` — a neutral ink every theme sets (fence-enforced in appearance.test.ts, since
  * poster declares it). The `var(--border)` fallback is a neutral safety net: a
  * divider is a utility signal, so it must never fall back to `--accent` — a
  * saturated accent on a 4px separator reads as "look at this!" and steals the
@@ -66,13 +63,16 @@ export const SplitterTrack = forwardRef<HTMLDivElement, SplitterTrackProps>(func
       // A touch drag would otherwise scroll the page, or a held press select
       // the track as text instead of resizing.
       className={
-        "relative w-1 shrink-0 cursor-col-resize touch-none select-none [-webkit-touch-callout:none] bg-(--splitter-bg,var(--border-subtle)) " +
-        "transition-colors hover:bg-(--splitter-hover-bg,var(--border)) " +
-        "data-[active=true]:bg-(--splitter-hover-bg,var(--border))"
+        "group relative w-1 shrink-0 cursor-col-resize touch-none select-none [-webkit-touch-callout:none] bg-(--splitter-bg,var(--border-subtle))"
       }
     >
       {/* Wider invisible hit-target so users don't need pixel-perfect aim. */}
       <div className="absolute -inset-x-1.5 inset-y-0" />
+      {/* Hover and drag show a short grip, vertically centred, not a full-height bar. */}
+      <div
+        aria-hidden
+        className="pointer-events-none absolute top-1/2 left-1/2 h-8 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-(--splitter-hover-bg,var(--border)) opacity-0 transition-opacity group-hover:opacity-100 group-data-[active=true]:opacity-100"
+      />
     </div>
   );
 });

@@ -82,7 +82,10 @@ it.each([
     const host = document.createElement("div");
     const root = createRoot(host);
     function Consumer() {
-      useNotificationToasts({ conversationId: conversation, threadRootId: null });
+      useNotificationToasts({
+        conversations: conversation ? [conversation] : [],
+        threads: [],
+      });
       return null;
     }
     const settle = async () => {
@@ -133,7 +136,7 @@ it("notifies once through message_alert while the unread mention row remains an 
   const host = document.createElement("div");
   const root = createRoot(host);
   function Consumer() {
-    useNotificationToasts({ conversationId: null, threadRootId: null });
+    useNotificationToasts({ conversations: [], threads: [] });
     return null;
   }
   const settle = async () => {

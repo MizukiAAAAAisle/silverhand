@@ -9,6 +9,7 @@ import { partitionRoster } from "./agent-activity-pane";
 import { mergeActivityById } from "./agent-activity-timeline";
 import {
   coalesceActivity,
+  presentActivityToolCall,
   presentToolCall,
   taskNumberFromCommand,
 } from "../model/activity-presentation";
@@ -109,6 +110,44 @@ describe("mergeActivityById", () => {
     const short = ev(5, { kind: "thinking", payload: { text: "abc" } });
     expect(mergeActivityById([long], [short])[0]!.payload).toEqual({ text: "abcdef" });
     expect(mergeActivityById([short], [long])[0]!.payload).toEqual({ text: "abcdef" });
+  });
+});
+
+describe("presentActivityToolCall", () => {
+  it("renders payload.tool regardless of the native tool name", () => {
+    expect(
+      presentActivityToolCall({
+        name: "edit",
+        input: { path: "/Users/shiki/a.ts", edits: [{ oldText: "a", newText: "b" }] },
+        tool: { type: "edit", path: "/Users/shiki/a.ts", edits: [{ old: "a", new: "b" }] },
+      }),
+    ).toEqual({ verb: "Edit", arg: "~/a.ts", detail: { kind: "diff", removed: "a", added: "b" } });
+    expect(
+      presentActivityToolCall({
+        name: "echo hi",
+        input: { CommandLine: "silverhand task claim 42" },
+        tool: { type: "command", command: "silverhand task claim 42" },
+      }).arg,
+    ).toBe("#42");
+  });
+
+  it("falls back to the name table without a valid tool", () => {
+    expect(presentActivityToolCall({ name: "Bash", input: { command: "ls" } })).toEqual({
+      verb: "Bash",
+      arg: "ls",
+      detail: null,
+    });
+    expect(
+      presentActivityToolCall({ name: "Bash", input: { command: "ls" }, tool: { type: "future" } })
+        .arg,
+    ).toBe("ls");
+  });
+
+  it("keeps the native name and input for other tools", () => {
+    expect(
+      presentActivityToolCall({ name: "todowrite", input: { todos: [1] }, tool: { type: "other" } })
+        .verb,
+    ).toBe("todowrite");
   });
 });
 
@@ -353,6 +392,14 @@ describe("coalesceActivity", () => {
     const items = coalesceActivity([tev(1, "thinking", "fin"), tev(2, "thinking", "ding")]);
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ type: "group", kind: "thinking", text: "finding", count: 2 });
+  });
+
+  it("trims a thinking group's outer whitespace but keeps its paragraph breaks", () => {
+    const items = coalesceActivity([
+      tev(1, "thinking", "\nfirst\n\nsec"),
+      tev(2, "thinking", "ond\n\n"),
+    ]);
+    expect(items[0]).toMatchObject({ kind: "thinking", text: "first\n\nsecond" });
   });
 
   it("breaks a run on a non-fragment event and on a thinking↔text switch", () => {

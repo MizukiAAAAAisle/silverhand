@@ -22,6 +22,24 @@ and Cargo lockfiles are enforced. Actions are SHA-pinned. Rust compilation is
 cached for embedded builds; target/config/toolchain changes invalidate its key.
 Each build job has a 60-minute timeout, adjustable after hosted-runner evidence.
 
+## Preparing a Desktop release
+
+1. Find the previous published Desktop release in GitHub Releases. Review
+   `git log --oneline desktop-vPREVIOUS..HEAD` and check the diffs for changes
+   that affect Desktop users, including changes in shared code.
+2. Commit `changelog/desktop/X.Y.Z.md` alongside the Desktop version bump.
+   Lead with any required upgrade steps, then describe the features and fixes
+   users will notice. Call out remote server or daemon dependencies when they
+   matter. Mention platform support, packaging or signing only when it changes
+   in this release. Finish with a GitHub comparison link between the two
+   Desktop tags. See [0.5.3](../changelog/desktop/0.5.3.md).
+3. Run `pnpm lint:frontend` locally from the repository root. Resolve any new
+   findings before tagging the release.
+4. Tag that commit and push the Desktop tag using the established release
+   script. Tag builds check that the matching notes contain text before
+   packaging. The release job uses the file from the tagged commit verbatim
+   as the GitHub Release body. Manual artifact builds do not require notes.
+
 ## Outputs and recovery
 
 Builds are Developer ID signed (hardened runtime) and notarized by

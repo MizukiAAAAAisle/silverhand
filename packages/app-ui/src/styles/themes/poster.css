@@ -32,13 +32,14 @@
   --card-shadow: 0 1px 2px rgba(var(--shadow-base), 0.06);
   --frame-padding: 8px;
   --pane-gap: 6px;
-  --splitter-hover-bg: #5c5c5c;
+  /* Drawn on the dark wall between panes, so it needs a light ink. */
+  --splitter-hover-bg: #d4d4d4;
 
   /* Surface, text and border foundations */
   --bg-base: #ffffff;
-  --bg-elevated: #f2efe8;
-  --bg-hover: #f4f2ec;
-  --bg-primary: #eceae2;
+  --bg-elevated: #f1f1f0;
+  --bg-hover: #f3f3f2;
+  --bg-primary: #ebebea;
   --bg-selected: var(--brand-primary);
   --bg-structure-dark: var(--poster-ink);
   --border: rgba(13, 12, 11, 0.14);
@@ -203,45 +204,22 @@
   --search-hit-bg-active: var(--poster-yellow);
   --search-hit-text: var(--poster-ink);
   --task-num: var(--brand-primary);
-  --task-ref-activity-color: var(--text-muted);
-  --task-ref-activity-hover-bg: transparent;
-  --task-ref-activity-hover-color: var(--poster-ink);
-  --task-ref-activity-margin: 0;
-  --task-ref-activity-marker: var(--poster-yellow);
-  --task-ref-activity-padding: 0;
-  --task-ref-color: var(--poster-ink);
+  --task-ref-cube-radius: 0;
   --task-ref-font: var(--appearance-prose-font, var(--font-sans));
-  --task-ref-hover-decoration: none;
-  --task-ref-line-height: 1.24;
-  --task-ref-marker: color-mix(in srgb, var(--poster-yellow) 66%, transparent);
-  --task-ref-marker-hover: var(--poster-yellow);
+  --task-ref-hover-mix: 12%;
+  --task-ref-mix: 7%;
   --task-ref-number-font: var(--font-display);
   --task-ref-number-tracking: 0.01em;
   --task-ref-number-weight: 700;
+  --task-ref-radius: 0;
   --task-ref-weight: 400;
 
   /* Task status */
-  --task-status-closed-bg: var(--poster-ink);
-  --task-status-closed-border: none;
-  --task-status-closed-solid: var(--task-status-closed-bg);
-  --task-status-closed-text: var(--poster-paper);
-  --task-status-done-bg: var(--poster-green);
-  --task-status-done-border: none;
-  --task-status-done-solid: var(--task-status-done-bg);
-  --task-status-done-text: var(--text-inverse);
-  --task-status-in-progress-bg: var(--poster-blue);
-  --task-status-in-progress-border: none;
-  --task-status-in-progress-solid: var(--task-status-in-progress-bg);
-  --task-status-in-progress-text: var(--poster-paper);
-  --task-status-in-review-bg: var(--poster-orange);
-  --task-status-in-review-border: none;
-  --task-status-in-review-solid: var(--task-status-in-review-bg);
-  --task-status-in-review-text: var(--poster-ink);
-  --task-status-radius: 0;
-  --task-status-todo-bg: #736c62;
-  --task-status-todo-border: none;
-  --task-status-todo-solid: var(--task-status-todo-bg);
-  --task-status-todo-text: var(--text-inverse);
+  --task-status-closed-solid: var(--poster-ink);
+  --task-status-done-solid: var(--poster-green);
+  --task-status-in-progress-solid: var(--poster-blue);
+  --task-status-in-review-solid: var(--poster-orange);
+  --task-status-todo-solid: #736c62;
 
   /* Panel geometry */
   --panel-border-width: 2px;
@@ -249,7 +227,7 @@
 
 [data-theme="poster"] {
   --bg-nav-rail: transparent;
-  --pane-bg: var(--poster-paper);
+  --pane-bg: var(--bg-base);
 
   /* Primary CTA is poster-only avocado green; kept out of `:root` so other
    *  themes' CTA falls back to their own `--accent`. */

@@ -82,19 +82,15 @@ export function ChatBrowseSidebar({
       workspaces={rows}
       agentsById={agentsById}
       selectedWorkspaceId={selectedWorkspaceId}
-      // The tree's ONE selection object. Carries forward the
-      // secondary-pane preference the retired channel column owned;
-      // `selectSidebarSelectedConversationId` holds the rule (a
-      // resolved secondary owns the highlight only when its row is
+      // The tree's ONE selection object (a
+      // resolved conversation pane owns the highlight only when its row is
       // in this sidebar — always true for a private line, which
       // lives in the workspace-independent DIRECT MESSAGES list).
       selectedChannelId={sidebarSelectedConversationId}
       onSelectChannel={selectChannel}
       // A pair has no workspace to open it in, so it takes the
-      // workspace-less route directly. No remembered-layout
-      // restore: the panes that memory replays (thread /
-      // threads-list / side) are channel-scoped, so there is
-      // nothing recorded for a pair to restore (#task:2035).
+      // workspace-less route directly. Pane memory is recorded per
+      // workspace channel only, so a pair opens bare (#task:2035).
       onSelectDirectPair={selectDirectPair}
       // The transient draft row (#task:2039) re-opens THE DRAFT,
       // never the pair: while the draft route is open that row is

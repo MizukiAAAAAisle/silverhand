@@ -53,6 +53,7 @@ use thiserror::Error;
 pub(crate) mod author;
 pub(crate) mod authorities;
 pub mod collaboration;
+pub(crate) mod mention_self;
 /// INTEGRATION SEAM, not owned canonical: the schedule fire-path adapter is a
 /// bounded context of its own, owned under `messaging/schedule/**`. This
 /// declaration only wires that subtree into the crate — it defines nothing.
@@ -124,7 +125,7 @@ pub(crate) const SELECT_AGENT_PARTICIPATING_SET: &str = concat!(
 /// agent three times; the trailing `WHERE a.id = ?` re-binds the agent. A non-participant
 /// matches no row → `None` → zero wire.
 pub(crate) const SELECT_START_DISPATCH_SPEC: &str = concat!(
-    "SELECT a.name, a.runtime, a.model, a.reasoning_effort, a.fast_mode, \
+    "SELECT a.name, a.runtime, a.model, a.reasoning_effort, a.service_tier, \
      a.host_id, a.session_scope, s.cli_session_id, c.id AS origin \
        FROM agents a \
        JOIN conversations c ON c.id = ? AND ",
@@ -199,12 +200,6 @@ const SELECT_ENTITLED_VIEWERS: &str = entitled_viewers_sql!();
 /// against a paraphrase.
 #[cfg(test)]
 const EXPLAIN_ENTITLED_VIEWERS: &str = concat!("EXPLAIN QUERY PLAN ", entitled_viewers_sql!());
-
-/// The durable record that a person was named in a conversation they can read. Its
-/// coordinates are the source's, because that is what the reader can open.
-const INSERT_MENTION_SELF: &str = "INSERT INTO notifications (id, kind, user_id, workspace_id, \
-     conversation_id, message_id, source_workspace_id, source_conversation_id, source_message_id, \
-     payload, created_at) VALUES (?, 'mention_self', ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
 /// The conversation's agent participants, as the placement names them, conjoined
 /// with a live principal row: a delivery row for an agent that no longer exists
@@ -311,7 +306,7 @@ macro_rules! freshness_relevant_inbox {
          SELECT 1 FROM messages m WHERE m.id=i.message_id AND m.from_kind='system' \
          AND CASE WHEN json_valid(m.metadata) THEN \
              json_extract(m.metadata,'$.subtype') IN \
-                 ('task_create','task_edit','task_status','task_claim','task_unclaim') \
+                 ('task_create','task_edit','task_status','task_claim','task_assign','task_unclaim') \
              AND json_type(m.metadata,'$.actor')='object' \
              AND json_extract(m.metadata,'$.actor.kind')='agent' \
              AND json_type(m.metadata,'$.actor.id')='text' \

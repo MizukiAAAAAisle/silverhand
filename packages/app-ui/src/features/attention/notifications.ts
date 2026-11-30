@@ -1,3 +1,4 @@
+import type { OnScreen } from "@/navigation/panes";
 import type { NotificationClickTarget } from "@silverhand/client";
 import { getPlatform } from "@/platform";
 import { useCallback, useEffect, useRef } from "react";
@@ -96,16 +97,6 @@ export function useUnreadCounts() {
   });
 }
 
-/** Full notification list — currently unused, but in place for the
- *  upcoming notifications panel. */
-export function useNotifications(unread = false) {
-  return useQuery<{ notifications: NotificationDto[] }>({
-    queryKey: [...listKey, { unread }],
-    queryFn: () =>
-      api<{ notifications: NotificationDto[] }>(`/api/notifications${unread ? "?unread=1" : ""}`),
-  });
-}
-
 export function useMarkNotificationsRead() {
   const qc = useQueryClient();
   return useMutation({
@@ -141,7 +132,7 @@ export function useMarkNotificationsRead() {
  * `onJump`. When omitted, notifications still show but are inert.
  */
 export function useNotificationToasts(
-  viewing: { conversationId: string | null; threadRootId: string | null },
+  viewing: NotificationViewing,
   onJump?: (target: MessageJumpTarget) => void,
 ) {
   const qc = useQueryClient();
@@ -235,12 +226,13 @@ export function useNotificationToasts(
   }, [qc, forgetClick]);
 
   useEffect(() => {
+    const pending = pendingClicks.current;
     clicksMounted.current = true;
-    clickOwner.current++;
+    clickOwner.current = clickOwner.current + 1;
     return () => {
       clicksMounted.current = false;
-      clickOwner.current++;
-      for (const id of pendingClicks.current.keys()) forgetClick(id);
+      clickOwner.current = clickOwner.current + 1;
+      for (const id of pending.keys()) forgetClick(id);
     };
   }, [forgetClick]);
   useEffect(() => {
@@ -372,11 +364,11 @@ export function useNotificationToasts(
   }, [qc, dismissAlerts, flushClicks]);
 
   // Opening a conversation in a focused window takes its alerts down.
+  const shownKey = viewing.conversations.join(" ");
   useEffect(() => {
-    if (viewing.conversationId && document.hasFocus()) {
-      dismissAlerts(viewing.conversationId);
-    }
-  }, [viewing.conversationId, dismissAlerts]);
+    if (!document.hasFocus()) return;
+    for (const id of viewingRef.current.conversations) dismissAlerts(id);
+  }, [shownKey, dismissAlerts]);
 
   // Native-notification click bridge. Main process forwards the
   // `notificationId` originally passed to `showSystemNotification`
@@ -487,16 +479,18 @@ export function useNotificationToasts(
   }, [data, qc, handleClickById, markRead, flushClicks]);
 }
 
-/** Whether the alert's message is on screen: its conversation is the focused
- *  one and, for a reply, that reply's thread is open. */
-function isOnScreen(
-  alert: MessageAlert,
-  viewing: { conversationId: string | null; threadRootId: string | null },
-): boolean {
-  if (alert.conversation_id !== viewing.conversationId) {
-    return false;
-  }
-  return !alert.thread_root_id || alert.thread_root_id === viewing.threadRootId;
+/** What the window shows: the conversations whose main stream is on screen,
+ *  and the open threads. */
+export type NotificationViewing = OnScreen;
+
+/** Whether the alert's message is on screen: a main-stream message of a shown
+ *  conversation, or a reply in an open thread. */
+function isOnScreen(alert: MessageAlert, viewing: NotificationViewing): boolean {
+  if (!alert.thread_root_id) return viewing.conversations.includes(alert.conversation_id);
+  return viewing.threads.some(
+    (thread) =>
+      thread.conversationId === alert.conversation_id && thread.rootId === alert.thread_root_id,
+  );
 }
 
 /** Where an alert's click lands: the message itself, inside its thread for a reply. */
@@ -631,7 +625,7 @@ async function resolveTargetFromConversationId(
     };
   }
   // THE shared conversation-ref read point — same key and same fetcher as
-  // `useConversationById`, so a recently-resolved cross-workspace `?side` ref is
+  // `useConversationById`, so a recently-resolved cross-workspace conversation pane is
   // reused for free AND the attribution write-through happens exactly once,
   // wherever the fetch originates.
   const data = await qc.fetchQuery(conversationRefQueryOptions(conversationId)).catch(() => null);

@@ -41,7 +41,7 @@ export function directPairsQueryOptions() {
  * subscription, because the invalidation obligation belongs to the viewer's
  * session and not to whichever surface happens to be reading the list
  * ({@link useDirectPairsSync}). MANY surfaces read it (the sidebar section, App's
- * pane resolution, and — since #task:2038 — every `#conv:` chip and the `?side`
+ * pane resolution, and — since #task:2038 — every `#conv:` chip and the conversation
  * pane), which is why mounting one must be free: {@link DIRECT_PAIRS_QUERY_POLICY}.
  */
 export function useDirectPairsList() {
@@ -207,12 +207,14 @@ export function useDirectPairPane(conversationId: string | null): DirectPairPane
   });
 }
 
-/** One agent the DM task-assignee picker can offer. `isCurrent` marks the
+/** One participant the DM task-assignee picker can offer. `isCurrent` marks the
  *  counterpart when it is ALREADY this task's assignee: it stays in the domain
- *  (so the picker always shows the DM's agent — shiki 2026-08-17) and is rendered
- *  selected / no-op, rather than being dropped, which was the empty-dropdown bug
- *  (a DM assigned to its one counterpart had its only candidate filtered out). */
+ *  (so the picker always shows the DM's counterpart — shiki 2026-08-17) and is
+ *  rendered selected / no-op, rather than being dropped, which was the
+ *  empty-dropdown bug (a DM assigned to its one counterpart had its only candidate
+ *  filtered out). */
 export interface DirectPairAssigneeCandidate {
+  type: "agent" | "user";
   id: string;
   /** The `@`-handle shown on the row. */
   name: string;
@@ -230,9 +232,17 @@ export type DirectPairAssigneeView =
   | { status: "error"; candidates: readonly DirectPairAssigneeCandidate[] }
   | { status: "ready"; candidates: readonly DirectPairAssigneeCandidate[] };
 
+/** The viewer as a DM assignee candidate — the pair's other endpoint. */
+export interface DirectPairViewer {
+  id: string;
+  name: string;
+  displayName: string;
+}
+
 export function projectDirectPairAssignee(
   pane: DirectPairPaneState,
-  currentAgentId: string | null,
+  current: { type: "agent" | "user"; id: string } | null,
+  viewer: DirectPairViewer | null = null,
 ): DirectPairAssigneeView {
   switch (pane.kind) {
     case "idle":
@@ -243,22 +253,29 @@ export function projectDirectPairAssignee(
     case "absent":
       return { status: "ready", candidates: [] };
     case "ready": {
+      const candidates: DirectPairAssigneeCandidate[] = [];
       const cp = pane.pair.counterpart;
-      if (cp.status !== "active" || cp.kind !== "agent") {
-        // A human counterpart is never assignable; a `deleted` one is gone.
-        return { status: "ready", candidates: [] };
+      // A `deleted` counterpart is gone.
+      if (cp.status === "active") {
+        const type = cp.kind === "agent" ? "agent" : "user";
+        candidates.push({
+          type,
+          id: cp.id,
+          name: cp.name,
+          displayName: cp.display_name || cp.name,
+          isCurrent: current?.type === type && current.id === cp.id,
+        });
       }
-      return {
-        status: "ready",
-        candidates: [
-          {
-            id: cp.id,
-            name: cp.name,
-            displayName: cp.display_name || cp.name,
-            isCurrent: cp.id === currentAgentId,
-          },
-        ],
-      };
+      if (viewer) {
+        candidates.push({
+          type: "user",
+          id: viewer.id,
+          name: viewer.name,
+          displayName: viewer.displayName || viewer.name,
+          isCurrent: current?.type === "user" && current.id === viewer.id,
+        });
+      }
+      return { status: "ready", candidates };
     }
   }
 }

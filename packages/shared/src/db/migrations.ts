@@ -4395,6 +4395,76 @@ export const migrations: Migration[] = [
       CREATE INDEX idx_agent_runtime_credentials_slot ON agent_runtime_credentials(slot_id);
     `,
   },
+  {
+    version: 105,
+    name: 'agent_service_tier',
+    // Codex speed is a service tier id; the old fast_mode flag maps onto it.
+    up: `
+      ALTER TABLE agents ADD COLUMN service_tier TEXT;
+      UPDATE agents SET service_tier = CASE fast_mode WHEN 1 THEN 'priority' ELSE 'default' END
+        WHERE fast_mode IS NOT NULL;
+      ALTER TABLE agents DROP COLUMN fast_mode;
+    `,
+  },
+  {
+    version: 106,
+    name: 'antigravity_runtime_transition_target',
+    up: `
+      DROP TRIGGER agents_runtime_transition_pair_insert;
+      DROP TRIGGER agents_runtime_transition_pair_update;
+      CREATE TRIGGER agents_runtime_transition_pair_insert BEFORE INSERT ON agents
+      WHEN (NEW.runtime_transition_target IS NULL) != (NEW.runtime_transition_started_at IS NULL)
+        OR (NEW.runtime_transition_target IS NOT NULL AND NEW.runtime_transition_target NOT IN
+          ('claude','codex','cursor','gemini','qoder','opencode','pi','grok','antigravity'))
+      BEGIN SELECT RAISE(ABORT, 'invalid agents runtime transition lock'); END;
+      CREATE TRIGGER agents_runtime_transition_pair_update
+      BEFORE UPDATE OF runtime_transition_target, runtime_transition_started_at ON agents
+      WHEN (NEW.runtime_transition_target IS NULL) != (NEW.runtime_transition_started_at IS NULL)
+        OR (NEW.runtime_transition_target IS NOT NULL AND NEW.runtime_transition_target NOT IN
+          ('claude','codex','cursor','gemini','qoder','opencode','pi','grok','antigravity'))
+      BEGIN SELECT RAISE(ABORT, 'invalid agents runtime transition lock'); END;
+    `,
+  },
+  {
+    version: 107,
+    name: 'message_options',
+    // Answer options on a message plus its one current answer (last write wins).
+    // The answerer name is a snapshot so the answer stays labelled after deletion.
+    up: `
+      CREATE TABLE message_options (
+        message_id            TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+        mode                  TEXT NOT NULL CHECK (mode IN ('single', 'multi')),
+        items                 TEXT NOT NULL,
+        answer_by_kind        TEXT CHECK (answer_by_kind IN ('user', 'agent')),
+        answer_by_id          TEXT,
+        answer_by_name        TEXT,
+        answer_by_display     TEXT,
+        answer_option_ids     TEXT,
+        answer_other          TEXT,
+        answered_at           INTEGER,
+        CHECK ((answered_at IS NULL) = (answer_by_kind IS NULL)),
+        CHECK ((answered_at IS NULL) = (answer_by_id IS NULL)),
+        CHECK ((answered_at IS NULL) = (answer_by_name IS NULL)),
+        CHECK ((answered_at IS NULL) = (answer_by_display IS NULL)),
+        CHECK ((answered_at IS NULL) = (answer_option_ids IS NULL)),
+        CHECK (answered_at IS NOT NULL OR answer_other IS NULL)
+      );
+    `,
+  },
+  {
+    version: 108,
+    name: 'agent_env_vars',
+    up: `
+      CREATE TABLE agent_env_vars (
+        agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        name     TEXT NOT NULL,
+        value    TEXT NOT NULL,
+        PRIMARY KEY (agent_id, name),
+        UNIQUE (agent_id, position)
+      );
+    `,
+  },
 ];
 
 /**

@@ -21,7 +21,7 @@ function makeSpawnCtx(overrides: Partial<DriverSpawnContext> = {}): {
     cliSessionId: null,
     model: null,
     reasoningEffort: null,
-    fastMode: null,
+    serviceTier: null,
     systemPromptPath,
     initialPrompt: '',
     ...overrides,
@@ -363,6 +363,7 @@ describe('QoderDriver.parseLine', () => {
         kind: 'tool_call',
         name: 'Bash',
         input: { command: 'echo hi' },
+        tool: { type: 'command', command: 'echo hi' },
         toolCallId: 'call_1',
       },
     ]);

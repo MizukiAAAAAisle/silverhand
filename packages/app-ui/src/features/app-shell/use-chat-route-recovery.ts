@@ -3,26 +3,14 @@ import { useEffect, useRef } from "react";
 import { useSelectionPersistenceEffects } from "@/features/app-shell/selection-persistence";
 import { type ChannelListItem } from "@/features/workspaces/hooks";
 
-import { useMessageUnreadCounts } from "@/features/channels/hooks";
-
 import { type MessageJumpTarget } from "@/features/channels/use-message-jump-controller";
 
+import { useNav, useRouteState } from "@/router";
+import { rememberPanes } from "@/navigation/pane-memory";
 import {
-  buildChannelLayoutUrl,
-  layoutMemoryFromRoute,
-  routes,
-  useNav,
-  useRouteState,
-  type ChannelLayout,
-} from "@/router";
-import {
-  getChannelLayout,
-  getCloseWatermark,
   getLastChatPlace,
   getLastWorkspaceId,
   lastChannelByWorkspace,
-  recordChannelLayout,
-  recordCloseWatermark,
 } from "@/features/app-shell/place-memory";
 import {
   resolveChatPlaceRestore,
@@ -39,20 +27,16 @@ export function useChatRouteRecovery({
   workspaces,
   channels,
   memberActiveChannels,
-  messageUnreadData,
   directPairAuthority,
   jumpTarget,
-  onJump,
   recentlyRemovedPrimaryRef,
   compact,
 }: {
   workspaces: WorkspaceListItem[];
   channels: ChannelListItem[];
   memberActiveChannels: ChannelListItem[];
-  messageUnreadData: ReturnType<typeof useMessageUnreadCounts>["data"];
   directPairAuthority: DirectPairAuthority;
   jumpTarget: MessageJumpTarget | null;
-  onJump: (target: MessageJumpTarget) => boolean;
   recentlyRemovedPrimaryRef: RefObject<RemovedPrimary | null>;
   /** Compact keeps the conversation list as the Chats root, so no selection is restored. */
   compact: boolean;
@@ -66,11 +50,8 @@ export function useChatRouteRecovery({
     channelId: selectedChannelId,
     directConversationId,
     directDraftTarget,
-    sideConversationId,
-    threadRootId,
-    threadsListOpen,
+    panes,
   } = route;
-  const handleJumpToMessage = onJump;
   const lastSelectedWorkspaceId = useRef<string | null>(getLastWorkspaceId());
   useEffect(() => {
     if (compact || appSection !== "chat" || view !== "channel") {
@@ -103,7 +84,10 @@ export function useChatRouteRecovery({
       return;
     }
     if (restore.kind === "open-direct") {
-      nav.go(routes.chatDirect(restore.conversationId), { replace: true });
+      nav.navigate(
+        { kind: "conversation", conversationId: restore.conversationId },
+        { replace: true },
+      );
       return;
     }
     if (workspaces.length === 0) {
@@ -123,6 +107,7 @@ export function useChatRouteRecovery({
     directPairAuthority,
     workspaces,
     nav.go,
+    nav.navigate,
   ]);
 
   useEffect(() => {
@@ -158,9 +143,6 @@ export function useChatRouteRecovery({
       recentlyRemovedPrimaryRef.current?.workspaceId === selectedWorkspaceId
         ? recentlyRemovedPrimaryRef.current.channelId
         : null;
-    // On the restore path the remembered channel's unread pointer is consulted
-    // best-effort — if the workspace's unread data hasn't loaded yet it
-    // degrades to layout memory rather than waiting (#task:1082).
     const rememberedChannelId = lastChannelByWorkspace.get(selectedWorkspaceId) ?? null;
     const action = resolveRestoreNavigation({
       workspaceId: selectedWorkspaceId,
@@ -170,34 +152,14 @@ export function useChatRouteRecovery({
       jumpTargetChannelId: jumpTarget?.channelId ?? null,
       excludeId,
       rememberedChannelId,
-      rememberedUnreadPointer: rememberedChannelId
-        ? messageUnreadData?.latest_by_conversation?.[rememberedChannelId]
-        : undefined,
-      rememberedCloseWatermark: rememberedChannelId ? getCloseWatermark(rememberedChannelId) : null,
-      rememberedLayout: rememberedChannelId ? getChannelLayout(rememberedChannelId) : null,
     });
-    switch (action.kind) {
-      case "none":
-        return;
-      case "open-channel":
-        nav.go(`/chat/w/${selectedWorkspaceId}/c/${action.channelId}`, {
-          replace: true,
-        });
-        return;
-      case "open-remembered":
-        nav.go(buildChannelLayoutUrl(selectedWorkspaceId, action.channelId, action.layout), {
-          replace: true,
-        });
-        return;
-      case "jump-unread":
-        handleJumpToMessage({
-          channelId: action.channelId,
-          messageId: action.messageId,
-          threadRootId: action.threadRootId,
-          workspaceId: selectedWorkspaceId,
-        });
-        return;
+    if (action.kind === "none") {
+      return;
     }
+    nav.navigate(
+      { kind: "conversation", workspaceId: selectedWorkspaceId, conversationId: action.channelId },
+      { replace: true },
+    );
   }, [
     compact,
     appSection,
@@ -206,7 +168,7 @@ export function useChatRouteRecovery({
     channels,
     memberActiveChannels,
     jumpTarget,
-    nav.go,
+    nav.navigate,
   ]);
 
   useSelectionPersistenceEffects({
@@ -220,41 +182,8 @@ export function useChatRouteRecovery({
     lastSelectedWorkspaceId,
   });
 
-  const prevLayoutRef = useRef<{
-    channelId: string;
-    kind: ChannelLayout["kind"];
-  } | null>(null);
-
   useEffect(() => {
-    if (!selectedChannelId || directConversationId !== null) {
-      prevLayoutRef.current = null;
-      return;
-    }
-    const layout = layoutMemoryFromRoute({
-      sideConversationId,
-      threadRootId,
-      threadsListOpen,
-    });
-    recordChannelLayout(selectedChannelId, layout);
-    const prev = prevLayoutRef.current;
-    if (
-      prev &&
-      prev.channelId === selectedChannelId &&
-      prev.kind !== "none" &&
-      layout.kind === "none"
-    ) {
-      const seq = messageUnreadData?.latest_by_conversation?.[selectedChannelId]?.seq;
-      if (seq != null) {
-        recordCloseWatermark(selectedChannelId, seq);
-      }
-    }
-    prevLayoutRef.current = { channelId: selectedChannelId, kind: layout.kind };
-  }, [
-    selectedChannelId,
-    directConversationId,
-    sideConversationId,
-    threadRootId,
-    threadsListOpen,
-    messageUnreadData,
-  ]);
+    if (!selectedChannelId) return;
+    rememberPanes(selectedChannelId, panes);
+  }, [selectedChannelId, panes]);
 }

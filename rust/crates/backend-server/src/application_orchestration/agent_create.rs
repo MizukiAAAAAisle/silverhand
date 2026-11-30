@@ -12,7 +12,7 @@
 //!     #2234 CP6 mount. Framework body extraction precedes this composition check.
 //!  2. WIRE ADMISSION (body) — parse against `CreateAgentInputSchema`: the handle
 //!     grammar, the runtime enum, the reasoning-effort token shape AND its
-//!     runtime/model allowlist, the fast-mode runtime allowlist, and the session-scope
+//!     runtime tuning policy, the service-tier runtime allowlist, and the session-scope
 //!     enum. Structural failures keep native JSON `400/422/415`; semantic rule
 //!     failures return `422 {"error":"invalid input"}` without an issues array.
 //!     `host_id: ""` is FALSY in the TS
@@ -111,7 +111,10 @@ use silverhand_backend_core::{
     identity_access::agent_profile_write::AgentChangedSink,
     identity_access::agents::{
         runtime::RuntimeKind,
-        runtime_capability::{reasoning_effort_valid_for_runtime, runtime_supports_fast_mode},
+        runtime_capability::{
+            is_reasoning_effort_token, reasoning_effort_valid_for_runtime,
+            service_tier_valid_for_runtime,
+        },
         session_scope::AgentSessionScope,
     },
     identity_access::user_identity::ParticipantHandle,
@@ -332,7 +335,7 @@ where
     };
 
     // SEMANTIC ADMISSION — the cross-field `TryFrom` settles handle grammar, the runtime
-    // enum, reasoning shape+allowlist, fast-mode capability, session-scope enum, and
+    // enum, reasoning shape+runtime policy, service-tier capability, session-scope enum, and
     // host_id normalization; any fault is the one terminal `422 {"error":"invalid input"}`.
     let input = match CreateAgentInput::try_from(raw) {
         Ok(input) => input,
@@ -656,8 +659,8 @@ fn materialize_failure_message(code: MaterializeFailureCode) -> &'static str {
 /// (no `deny_unknown_fields`).
 ///
 /// Every rule create needs is cross-field or normalization (the handle grammar, the
-/// runtime enum, the reasoning-token shape AND its runtime/model allowlist, the
-/// fast-mode runtime allowlist, the session-scope enum, the `host_id` empty→default
+/// runtime enum, the reasoning-token shape AND its runtime tuning policy, the
+/// service-tier runtime allowlist, the session-scope enum, the `host_id` empty→default
 /// normalization), so all of it lives in `TryFrom<RawCreateBody>`; there is no stateless
 /// single-field garde rule to run, hence every field is `#[garde(skip)]`.
 #[derive(Debug, Deserialize, Validate)]
@@ -674,7 +677,7 @@ struct RawCreateBody {
     reasoning_effort: RequiredPatchField<String>,
     #[serde(default)]
     #[garde(skip)]
-    fast_mode: RequiredPatchField<bool>,
+    service_tier: RequiredPatchField<String>,
     #[serde(default)]
     #[garde(skip)]
     description: RequiredPatchField<String>,
@@ -707,7 +710,7 @@ impl TryFrom<RawCreateBody> for CreateAgentInput {
     fn try_from(raw: RawCreateBody) -> Result<Self, Self::Error> {
         let model = present(raw.model);
         let reasoning_effort = present(raw.reasoning_effort);
-        let fast_mode = present(raw.fast_mode);
+        let service_tier = present(raw.service_tier);
         let description = present(raw.description);
         let host_id = present(raw.host_id);
         let session_scope = present(raw.session_scope);
@@ -718,22 +721,17 @@ impl TryFrom<RawCreateBody> for CreateAgentInput {
         let runtime = RuntimeKind::parse(&raw.runtime).ok_or(())?;
 
         // `reasoning_effort`: the token SHAPE (ReasoningEffortTokenSchema) then the
-        // runtime/model allowlist (the superRefine). A present token must clear both.
+        // runtime tuning policy (the superRefine). A present token must clear both.
         if let Some(token) = reasoning_effort.as_deref()
-            && !is_reasoning_token(token)
+            && !is_reasoning_effort_token(token)
         {
             return Err(());
         }
-        if !reasoning_effort_valid_for_runtime(
-            runtime,
-            reasoning_effort.as_deref(),
-            model.as_deref(),
-        ) {
+        if !reasoning_effort_valid_for_runtime(runtime, reasoning_effort.as_deref()) {
             return Err(());
         }
 
-        // `fast_mode`: only a fast-mode-capable runtime may carry the tri-state at all.
-        if fast_mode.is_some() && !runtime_supports_fast_mode(runtime) {
+        if !service_tier_valid_for_runtime(runtime, service_tier.as_deref()) {
             return Err(());
         }
 
@@ -756,33 +754,13 @@ impl TryFrom<RawCreateBody> for CreateAgentInput {
             runtime,
             model,
             reasoning_effort,
-            fast_mode,
+            service_tier,
             description,
             host_id,
             session_scope,
         })
     }
 }
-
-/// `ReasoningEffortTokenSchema`: `.min(1).max(32)` code units, `/^[a-z][a-z0-9_-]*$/`.
-/// Every legal token is ASCII, so byte length equals code-unit length.
-fn is_reasoning_token(token: &str) -> bool {
-    let length = token.chars().count();
-    if !(REASONING_TOKEN_MIN..=REASONING_TOKEN_MAX).contains(&length) {
-        return false;
-    }
-    let mut chars = token.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !first.is_ascii_lowercase() {
-        return false;
-    }
-    chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
-}
-
-const REASONING_TOKEN_MIN: usize = 1;
-const REASONING_TOKEN_MAX: usize = 32;
 
 /// Parse the `Idempotency-Key` header (design §14 Q1). Absent or empty → the `missing`
 /// refusal (TS `!raw` treats an empty string as absent); present but not matching
@@ -1000,7 +978,7 @@ mod tests {
             runtime: RuntimeKind::Codex,
             model: Some("gpt-5.6-sol".to_owned()),
             reasoning_effort: Some("high".to_owned()),
-            fast_mode: Some(false),
+            service_tier: Some("default".into()),
             host_id: "h1".to_owned(),
             host_display_label: Some("Host One".to_owned()),
             host_name: Some("host-one".to_owned()),
@@ -1753,10 +1731,10 @@ mod tests {
             r#"{"runtime":"codex"}"#,
             r#"{"name":"a"}"#,
             r#"{"name":123,"runtime":"codex"}"#,
-            r#"{"name":"a","runtime":"codex","fast_mode":"yes"}"#,
+            r#"{"name":"a","runtime":"codex","service_tier":true}"#,
             r#"{"name":"a","runtime":"codex","model":null}"#,
             r#"{"name":"a","runtime":"codex","reasoning_effort":null}"#,
-            r#"{"name":"a","runtime":"codex","fast_mode":null}"#,
+            r#"{"name":"a","runtime":"codex","service_tier":null}"#,
             r#"{"name":"a","runtime":"codex","description":null}"#,
             r#"{"name":"a","runtime":"codex","host_id":null}"#,
             r#"{"name":"a","runtime":"codex","session_scope":null}"#,
@@ -1779,14 +1757,15 @@ mod tests {
     #[tokio::test]
     async fn a_semantic_rule_fault_is_the_minimal_422_invalid_input() {
         // Structurally valid bodies that fail the cross-field `TryFrom`: bad handle
-        // grammar, bad runtime enum, bad reasoning shape, fast-mode on a non-capable
+        // grammar, bad runtime enum, bad reasoning shape, service-tier on a non-capable
         // runtime, bad session-scope enum. Each is the ONE terminal semantic 422.
         for body in [
             r#"{"name":"has space","runtime":"codex"}"#,
             r#"{"name":"a","runtime":"nope"}"#,
             r#"{"name":"a","runtime":"codex","reasoning_effort":"HIGH"}"#,
-            r#"{"name":"a","runtime":"claude","reasoning_effort":"high"}"#,
-            r#"{"name":"a","runtime":"claude","fast_mode":false}"#,
+            r#"{"name":"a","runtime":"opencode","reasoning_effort":"high"}"#,
+            r#"{"name":"a","runtime":"claude","service_tier":"default"}"#,
+            r#"{"name":"a","runtime":"codex","service_tier":"Bad Tier"}"#,
             r#"{"name":"a","runtime":"codex","session_scope":"team"}"#,
         ] {
             let (status, resp) = oneshot(create_request(body, true)).await;

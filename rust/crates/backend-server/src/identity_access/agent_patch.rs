@@ -1,5 +1,5 @@
 //! Authenticated write face for `PATCH /api/agents/{id}`: the public agent-tuning
-//! edit — profile text plus model/reasoning/fast-mode — behind the visibility and
+//! edit — profile text plus model/reasoning/service-tier — behind the visibility and
 //! authority ladder.
 //!
 //! The route is a public MANAGEMENT-plane surface (creator-or-system on the human
@@ -85,6 +85,7 @@ use silverhand_backend_core::{
         AgentProfileWriteUnitOfWork, AgentTuningEdit, FieldEdit, RequiredEdit, TuningRejection,
         update_agent_profile_and_announce,
     },
+    identity_access::agents::runtime_capability::is_reasoning_effort_token,
     identity_access::capability::{
         agent_authority::{AgentAuthority, can_edit_agent},
         agent_view::{VisibleStages, can_view_agent},
@@ -114,9 +115,6 @@ const INTERNAL_ERROR_BODY: &str = "Internal Server Error";
 /// `.length`).
 const DESCRIPTION_MAX_UTF16: usize = 2000;
 /// `ReasoningEffortTokenSchema` bounds: `.min(1).max(32)` code units.
-const REASONING_TOKEN_MIN: usize = 1;
-const REASONING_TOKEN_MAX: usize = 32;
-
 #[derive(Clone)]
 struct PatchState<R, W, S, C> {
     reads: R,
@@ -330,10 +328,10 @@ struct AgentPatchRaw {
     #[garde(custom(reasoning_token))]
     reasoning_effort: PatchField<String>,
 
-    /// `fast_mode: z.boolean().nullable().optional()`.
+    /// `service_tier: ServiceTierSchema.nullable().optional()`.
     #[serde(default)]
-    #[garde(skip)]
-    fast_mode: PatchField<bool>,
+    #[garde(custom(reasoning_token))]
+    service_tier: PatchField<String>,
 
     /// `runtime: z.never().optional()` — a present key (any value, `null` included) is a
     /// decode error, so this never carries a value past admission.
@@ -346,7 +344,7 @@ struct AgentPatchRaw {
 /// [`is_reasoning_token`]. The value-less arms carry no token and pass.
 fn reasoning_token(field: &PatchField<String>, _: &()) -> garde::Result {
     match field {
-        PatchField::Value(value) if !is_reasoning_token(value) => {
+        PatchField::Value(value) if !is_reasoning_effort_token(value) => {
             Err(garde::Error::new("not a reasoning-effort token"))
         }
         _ => Ok(()),
@@ -363,7 +361,7 @@ impl TryFrom<AgentPatchRaw> for AgentTuningEdit {
             description,
             model,
             reasoning_effort,
-            fast_mode,
+            service_tier,
             // A present `runtime` key was already rejected at decode; matched here to
             // prove the field is consumed.
             runtime: Forbidden,
@@ -380,7 +378,7 @@ impl TryFrom<AgentPatchRaw> for AgentTuningEdit {
         let description = field_edit(description);
         let model = field_edit(model);
         let reasoning_effort = field_edit(reasoning_effort);
-        let fast_mode = field_edit(fast_mode);
+        let service_tier = field_edit(service_tier);
 
         // `.refine(Object.keys(v).length > 0)` on the STRIPPED object: at least one KNOWN
         // field must be named (a null clear counts as named); unknown-only bodies, whose
@@ -389,7 +387,7 @@ impl TryFrom<AgentPatchRaw> for AgentTuningEdit {
             || description.is_present()
             || model.is_present()
             || reasoning_effort.is_present()
-            || fast_mode.is_present();
+            || service_tier.is_present();
         if !names_a_field {
             return Err(());
         }
@@ -399,7 +397,7 @@ impl TryFrom<AgentPatchRaw> for AgentTuningEdit {
             description,
             model,
             reasoning_effort,
-            fast_mode,
+            service_tier,
         })
     }
 }
@@ -412,24 +410,6 @@ fn field_edit<T>(field: PatchField<T>) -> FieldEdit<T> {
         PatchField::Null => FieldEdit::Clear,
         PatchField::Value(value) => FieldEdit::Set(value),
     }
-}
-
-/// `ReasoningEffortTokenSchema`: `.min(1).max(32).regex(/^[a-z][a-z0-9_-]*$/)`. The
-/// regex admits only ASCII `[a-z0-9_-]`, so a code-unit count equals the char count;
-/// the first char must be `[a-z]`, the rest `[a-z0-9_-]`.
-fn is_reasoning_token(value: &str) -> bool {
-    let length = value.chars().count();
-    if !(REASONING_TOKEN_MIN..=REASONING_TOKEN_MAX).contains(&length) {
-        return false;
-    }
-    let mut chars = value.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !first.is_ascii_lowercase() {
-        return false;
-    }
-    chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
 // ===========================================================================
@@ -618,7 +598,7 @@ mod tests {
         }
 
         /// Set the locked current context the fake decides against — e.g. a claude agent
-        /// so a `fast_mode` edit is re-rejected under the lock.
+        /// so a `service_tier` edit is re-rejected under the lock.
         fn with_context(mut self, context: AgentTuningContext) -> Self {
             self.context = context;
             self
@@ -651,7 +631,7 @@ mod tests {
                         agent_id: agent.clone(),
                         display_name: "Base Name".to_owned(),
                         description: Some("base desc".to_owned()),
-                        fast_mode: Some(true),
+                        service_tier: Some("priority".into()),
                         avatar: AgentAvatarRow::Absent,
                         context: self.context.clone(),
                     };
@@ -668,7 +648,7 @@ mod tests {
                                 description: apply_str(edit.description(), Some("base desc")),
                                 model: apply_str(edit.model(), Some("gpt-5.6-sol")),
                                 reasoning_effort: apply_str(edit.reasoning_effort(), Some("ultra")),
-                                fast_mode: apply_bool(edit.fast_mode(), Some(true)),
+                                service_tier: apply_str(edit.service_tier(), Some("priority")),
                                 avatar: AgentAvatarRow::Absent,
                                 updated_at: now_ms,
                             };
@@ -701,14 +681,6 @@ mod tests {
             FieldEdit::Leave => base.map(str::to_owned),
             FieldEdit::Clear => None,
             FieldEdit::Set(value) => Some(value.clone()),
-        }
-    }
-
-    fn apply_bool(edit: &FieldEdit<bool>, base: Option<bool>) -> Option<bool> {
-        match edit {
-            FieldEdit::Leave => base,
-            FieldEdit::Clear => None,
-            FieldEdit::Set(value) => Some(*value),
         }
     }
 
@@ -748,7 +720,7 @@ mod tests {
 
     // ---- fixtures ----
 
-    /// A codex projection: model gpt-5.6-sol, reasoning ultra, fast_mode true — a full
+    /// A codex projection: model gpt-5.6-sol, reasoning ultra, service tier priority — a full
     /// tuning state the edits below stay legal against.
     fn codex_projection() -> AgentDetailProjection {
         AgentDetailProjection {
@@ -757,7 +729,7 @@ mod tests {
             runtime: RuntimeKind::Codex,
             model: Some("gpt-5.6-sol".to_owned()),
             reasoning_effort: Some("ultra".to_owned()),
-            fast_mode: Some(true),
+            service_tier: Some("priority".into()),
             host_id: "h1".to_owned(),
             host_display_label: Some("Host One".to_owned()),
             host_name: Some("host-one".to_owned()),
@@ -1042,7 +1014,7 @@ mod tests {
             r#"{"display_name":123}"#,  // not a string
             r#"{"description":5}"#,     // not a string
             r#"{"model":5}"#,           // not a string
-            r#"{"fast_mode":"yes"}"#,   // not a boolean
+            r#"{"service_tier":true}"#, // not a string
         ] {
             let reply = ok_run(body).await;
             assert_eq!(
@@ -1110,34 +1082,23 @@ mod tests {
     // ---- tuning legality (typed 400) ----
 
     #[tokio::test]
-    async fn an_illegal_reasoning_effort_is_the_typed_tuning_400() {
-        // `none` is qoder's token; against the write's locked codex/sol context it is
-        // out of range, so the UoW re-admits and returns a typed rejection.
-        let reply = ok_run(r#"{"reasoning_effort":"none"}"#).await;
-        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-        assert_eq!(
-            parsed(&reply.body),
-            json!({
-                "error": "reasoning_effort 'none' is not valid for runtime 'codex' and model 'gpt-5.6-sol'",
-                "code": "reasoning_effort_invalid_for_runtime"
-            })
-        );
-        // The UoW WAS consulted (that is where legality is now judged), but it committed
-        // nothing: no `agent_changed` announce fired.
+    async fn native_effort_tokens_are_committed_without_a_static_model_allowlist() {
+        let reply = ok_run(r#"{"reasoning_effort":"future-tier"}"#).await;
+        assert_eq!(reply.status, StatusCode::OK);
         assert_eq!(reply.writes, 1);
-        assert_eq!(reply.announces, 0);
+        assert_eq!(reply.announces, 1);
     }
 
     #[tokio::test]
-    async fn a_fast_mode_set_on_a_claude_agent_is_the_typed_tuning_400() {
-        // The write's locked context is a claude agent, which does not support fast
-        // mode, so the raw `fast_mode: true` request is re-rejected under the lock.
+    async fn a_service_tier_set_on_a_claude_agent_is_the_typed_tuning_400() {
+        // A claude agent has no service tier, so the request is re-rejected under the
+        // lock.
         let reply = patch_with(
             FakeReads::new(present(creator_facts()), present(committed_facts())),
             SealingWrites::new(WriteOutcome::Commits).with_context(claude_context()),
             FakeSink::new(false),
             "a1",
-            r#"{"fast_mode":true}"#,
+            r#"{"service_tier":"priority"}"#,
             true,
         )
         .await;
@@ -1145,8 +1106,8 @@ mod tests {
         assert_eq!(
             parsed(&reply.body),
             json!({
-                "error": "fast_mode is not valid for runtime 'claude'",
-                "code": "fast_mode_invalid_for_runtime"
+                "error": "service_tier is not valid for runtime 'claude'",
+                "code": "service_tier_invalid_for_runtime"
             })
         );
         assert_eq!(reply.writes, 1);
@@ -1269,7 +1230,8 @@ mod corpus {
     use serde_json::{Value, json};
     use silverhand_backend_core::identity_access::agent_profile_write::{FieldEdit, RequiredEdit};
 
-    use super::{AgentPatchRaw, AgentTuningEdit, DESCRIPTION_MAX_UTF16, REASONING_TOKEN_MAX};
+    use super::{AgentPatchRaw, AgentTuningEdit, DESCRIPTION_MAX_UTF16};
+    use silverhand_backend_core::identity_access::agents::runtime_capability::REASONING_EFFORT_TOKEN_MAX;
 
     /// The shared fixture, embedded at compile time. The path climbs five levels from
     /// this source file (`rust/crates/backend-server/src/identity_access/agent_patch.rs`) to
@@ -1351,7 +1313,7 @@ mod corpus {
             "description": nullable(&edit.description),
             "model": nullable(&edit.model),
             "reasoning_effort": nullable(&edit.reasoning_effort),
-            "fast_mode": nullable(&edit.fast_mode),
+            "service_tier": nullable(&edit.service_tier),
         })
     }
 
@@ -1369,7 +1331,7 @@ mod corpus {
         );
         assert_eq!(
             corpus["reasoningTokenMax"].as_u64(),
-            Some(REASONING_TOKEN_MAX as u64)
+            Some(REASONING_EFFORT_TOKEN_MAX as u64)
         );
 
         let cases = corpus["cases"].as_array().expect("cases is an array");

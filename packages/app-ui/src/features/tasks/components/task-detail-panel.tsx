@@ -15,6 +15,7 @@ import {
   type EditingField,
 } from "@/features/tasks/components/task-detail-shared";
 import { useTaskDetail } from "@/features/tasks/hooks/hooks";
+import { TaskHistorySection } from "@/features/tasks/components/task-history-section";
 import {
   classifyTaskDetailFailure,
   resolveTaskDetailView,
@@ -119,7 +120,7 @@ export function TaskDetailPanel({
 
   return (
     // `.task-pane` names the container query the metadata grid reads. `w-full`
-    // makes it fill the SplitPane's right wrapper — without it the pane is a flex
+    // makes it fill its pane slot — without it the pane is a flex
     // row child that shrinks to its intrinsic content width (a thin strip); the
     // inner body's `flex-1` can only fill this root, not widen it (#task:1721).
     <div
@@ -381,6 +382,8 @@ function PaneBody({
           </Fragment>
         ))}
       </div>
+
+      <TaskHistorySection taskId={detail.id} />
 
       <section className="flex min-w-0 flex-col gap-2">
         <div className="flex items-center gap-2">

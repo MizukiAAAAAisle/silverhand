@@ -29,6 +29,8 @@ import { useMessageLayoutMode } from "../hooks/use-message-layout-mode";
 import { useCoarsePointer } from "@/navigation/layout";
 import { MessageTaskTag } from "./message-task-tag";
 import { AttachmentList } from "./message-attachments";
+import { MessageOptions } from "./message-options";
+import { useAnswerMessage, useWithdrawAnswer } from "../hooks/use-answer-message";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 
@@ -59,11 +61,11 @@ export interface MessageItemProps {
   /** Lookup by conversation id for inline `#conv:<id>` references. */
   conversationRefsById?: Map<string, WorkspaceChannelReference>;
   onOpenConversationRef?: (id: string) => void;
-  /** Open a `.md` / `.html` attachment in its in-app previewer tab (#task:2122),
-   *  open-or-focus on the attachment id. Wired by the parent to the
-   *  conversation's tab controller. Absent (e.g. thread pane, or view tabs
-   *  disabled) → md/html keep the open-with-OS behaviour of every other type. */
+  /** Preview a `.md` / `.html` attachment beside the conversation. Absent →
+   *  md/html keep the open-with-OS behaviour of every other type. */
   onOpenAttachment?: (attachment: AttachmentSnapshot) => void;
+  /** Open a `.md` / `.html` attachment in a main-pane tab. */
+  onExpandAttachment?: (attachment: AttachmentSnapshot) => void;
   onStartThread?: (msg: CachedMessage, jumpToMessageId?: string) => void;
   /** When this message has an open thread anchored to it, the count of
    *  non-system replies in that thread. Drives the button label
@@ -286,6 +288,7 @@ function ActorMessageItem({
   conversationRefsById,
   onOpenConversationRef,
   onOpenAttachment,
+  onExpandAttachment,
   onStartThread,
   threadReplyCount,
   threadReplySummary,
@@ -384,6 +387,9 @@ function ActorMessageItem({
   // out, so the row would otherwise collapse from under it.
   const [reactionPickerOpen, setReactionPickerOpen] = useState(false);
   const toggleReaction = useToggleReaction();
+  const answerTarget = { channelId: message.conversation_id, messageId: message.id };
+  const answerMessage = useAnswerMessage(answerTarget);
+  const withdrawAnswer = useWithdrawAnswer(answerTarget);
   // The reaction delta's routing identity, read off this row (#task:1753) — the
   // ACK's authoritative recovery needs the channel + thread context, not just the
   // message id, to reach every projection that displays the row.
@@ -421,15 +427,7 @@ function ActorMessageItem({
   // static export path (see MessageRowContent). `taskTag`/`trailing` are
   // live-only adornments; the export passes `null` for them explicitly.
   const authorNode = (
-    <MessageAuthorLabel
-      presentation={presentation}
-      conversationId={conversationId}
-      liveAgent={liveAgent}
-      liveHuman={liveHuman}
-      avatarObjectUrl={bylineAvatarUrl}
-      onNavigateAgent={navigateToAgent}
-      onNavigateHuman={navigateToHuman}
-    />
+    <MessageAuthorLabel presentation={presentation} liveAgent={liveAgent} liveHuman={liveHuman} />
   );
   const timestampNode = (
     <time
@@ -490,15 +488,50 @@ function ActorMessageItem({
     </time>
   );
 
-  const attachmentsNode =
+  const attachmentList =
     message.attachments && message.attachments.length > 0 ? (
       <AttachmentList
         attachments={message.attachments}
         lead={alignRight && !bodyNode ? hoverTime : null}
         canExport={canParticipate}
         onOpenAttachment={onOpenAttachment}
+        onExpandAttachment={onExpandAttachment}
       />
     ) : null;
+  const optionsNode =
+    committed && message.options ? (
+      <MessageOptions
+        options={message.options}
+        answer={
+          message.answer
+            ? {
+                optionIds: message.answer.option_ids,
+                other: message.answer.other,
+                answererName: message.answer.by.display_name || message.answer.by.name,
+                mine: message.answer.by.kind === "user" && isCurrentUserId(message.answer.by.id),
+              }
+            : null
+        }
+        canAnswer={canParticipate && !isCurrentUser}
+        busy={answerMessage.isPending || withdrawAnswer.isPending}
+        onAnswer={(pick) =>
+          answerMessage.mutate({
+            ...(pick.optionIds.length > 0 ? { option_ids: pick.optionIds } : {}),
+            ...(pick.other !== null ? { other: pick.other } : {}),
+          })
+        }
+        onWithdraw={() => withdrawAnswer.mutate()}
+      />
+    ) : null;
+  const attachmentsNode =
+    attachmentList && optionsNode ? (
+      <>
+        {attachmentList}
+        {optionsNode}
+      </>
+    ) : (
+      (attachmentList ?? optionsNode)
+    );
   // Null when the message has no reactions — keeps the shared bottom row
   // (task tag · replies · reactions) from rendering an empty slot.
   const reactionsNode =

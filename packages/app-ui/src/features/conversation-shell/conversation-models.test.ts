@@ -1,28 +1,17 @@
+import { channelGateFor } from "@/features/channels/membership";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DirectPairListItem } from "@silverhand/shared";
 import type { ChannelListItem, WorkspaceListItem } from "@/features/workspaces/hooks";
 import type { ConversationIdentityResolution } from "@/features/conversations/conversation-identity";
 import type { PaneJumpModel, PaneReadModel } from "./conversation-shell-models";
+import type { RouteState } from "@/router";
+import { makeRouteState } from "@/test-support/route-state";
 
 const h = vi.hoisted(() => ({
   compact: false,
   leaveGuard: undefined as (() => boolean) | undefined,
-  route: {
-    section: "chat",
-    chatView: "channel",
-    workspaceId: "w" as string | null,
-    channelId: "c" as string | null,
-    directConversationId: null as string | null,
-    sideConversationId: null as string | null,
-    fullscreen: false,
-    filesListOpen: false,
-    threadsListOpen: false,
-    taskDetailId: null as string | null,
-    threadRootId: null as string | null,
-    humanPanelId: null as string | null,
-    agentPanelId: null as string | null,
-    channelSettingsId: null as string | null,
-  },
+  route: {} as RouteState,
+
   workspaces: [] as WorkspaceListItem[],
   active: [] as ChannelListItem[],
   archived: [] as ChannelListItem[],
@@ -138,7 +127,7 @@ vi.mock("@/features/direct-pairs/hooks", async (original) => {
 });
 vi.mock("@/features/conversations/conversation-identity", async (original) => ({
   ...(await original<typeof import("@/features/conversations/conversation-identity")>()),
-  useConversationIdentity: () => h.side,
+  useConversationIdentity: (id: string | null) => (id === null ? { status: "loading" } : h.side),
 }));
 vi.mock("@/features/channels/hooks", () => ({
   useMarkMessageChannelRead: () => ({ mutate: h.reads }),
@@ -186,11 +175,11 @@ const jump: PaneJumpModel = {
   isPrimePendingFor: () => false,
   primePhaseFor: () => null,
   handleJumpToMessage: vi.fn(() => true),
+  clearJump: vi.fn(),
 };
 function render(
   read: PaneReadModel = {
     primaryPointer: { id: "c", rosterPolicy: "open" },
-    parentChannelMembership: "member",
     hasChannelNamespace: true,
     deferredChannelId: "c",
   },
@@ -204,22 +193,7 @@ function render(
 beforeEach(() => {
   h.compact = false;
   vi.clearAllMocks();
-  Object.assign(h.route, {
-    section: "chat",
-    workspaceId: "w",
-    channelId: "c",
-    directConversationId: null,
-    sideConversationId: null,
-    fullscreen: false,
-    filesListOpen: false,
-    threadsListOpen: false,
-    taskDetailId: null,
-    threadRootId: null,
-    humanPanelId: null,
-    agentPanelId: null,
-    channelSettingsId: null,
-    chatView: "channel",
-  });
+  Object.assign(h.route, makeRouteState("/chat/w/w/c/c"));
   h.workspaces = [
     {
       id: "w",
@@ -270,8 +244,8 @@ describe("conversation authority read model", () => {
     const model = useConversationReadModel();
     expect(model.primaryPointer).toEqual({ id: "dm", rosterPolicy: "fixed" });
     expect(model.primaryPaneDescriptor?.workspace_id).toBeNull();
-    expect(model.primaryPaneHasChannelNamespace).toBe(false);
-    expect(model.primaryThreadComposerDirectory.kind).toBe("viewer");
+    expect(model.primary?.hasChannelNamespace).toBe(false);
+    expect(model.primary?.threadComposerDirectory.kind).toBe("viewer");
     expect(model.parentMembership.gate).toEqual({
       allowMutations: false,
       allowMemberEffects: true,
@@ -299,82 +273,38 @@ describe("conversation authority read model", () => {
   );
 });
 
-describe("conversation pane coordination", () => {
-  it("keeps pure thread focus but clears it when a higher-priority page covers the thread", () => {
-    h.compact = true;
-    h.route.threadRootId = "root";
-    expect(render().focusedConversation?.id).toBe("c");
-    h.route.filesListOpen = true;
-    expect(render().focusedConversation).toBeNull();
-    h.route.filesListOpen = false;
-    expect(render().focusedConversation?.id).toBe("c");
-  });
-  it("does not read or focus a side conversation covered by a person page", () => {
-    h.compact = true;
-    h.route.sideConversationId = "dm";
-    h.side = { status: "resolved", identity: { placement: "direct_pair", pair } };
-    h.route.humanPanelId = "person";
-    expect(render().focusedConversation).toBeNull();
-    expect(h.reads).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    "filesListOpen",
-    "threadsListOpen",
-    "channelSettingsId",
-    "agentPanelId",
-    "humanPanelId",
-    "taskDetailId",
-  ] as const)("does not read or suppress notifications behind compact %s", (panel) => {
-    h.compact = true;
-    h.route.threadRootId = panel === "threadsListOpen" ? null : "preserved-root";
-    Object.assign(h.route, { [panel]: panel.endsWith("Open") ? true : "panel" });
-    const model = render();
-    expect(h.reads).not.toHaveBeenCalled();
-    expect(model.focusedConversation).toBeNull();
-  });
-
-  it("marks each visible pane once, suppresses the hidden primary, and restores it once", () => {
-    h.route.sideConversationId = "dm";
-    h.side = { status: "resolved", identity: { placement: "direct_pair", pair } };
-    let model = render();
-    expect(h.reads.mock.calls).toEqual([["c"], ["dm"]]);
-    expect(model.focusedConversation?.id).toBe("dm");
-    render();
-    expect(h.reads).toHaveBeenCalledTimes(2);
-    h.route.fullscreen = true;
-    render();
-    expect(h.reads).toHaveBeenCalledTimes(2);
-    h.route.fullscreen = false;
-    model = render();
-    expect(h.reads.mock.calls).toEqual([["c"], ["dm"], ["c"]]);
-    expect(model.secondaryViewInputs.hasChannelNamespace).toBe(false);
-    expect(model.secondaryViewInputs.archiveWorkspaceId).toBeNull();
-  });
-  it("an unresolved side has no read cursor and does not steal primary focus", () => {
-    h.route.sideConversationId = "missing";
-    h.side = { status: "unauthorized" };
-    const model = render();
+describe("pane coordination", () => {
+  it("shows the route's conversation and open thread side by side", () => {
+    h.route.panes = [
+      { kind: "threads", of: "c", thread: "root" },
+      { kind: "agent", id: "a" },
+    ];
+    const { screen } = render();
+    expect(screen.conversations).toEqual(["c"]);
+    expect(screen.threads).toEqual([{ conversationId: "c", rootId: "root" }]);
     expect(h.reads.mock.calls).toEqual([["c"]]);
-    expect(model.focusedConversation?.id).toBe("c");
-    expect(model.secondaryConversationDescriptor).toBeNull();
   });
-  it("withholds member panels and guards task close while editing", () => {
-    h.route.filesListOpen = true;
-    h.route.threadsListOpen = true;
-    h.route.taskDetailId = "task";
-    const model = render({
-      primaryPointer: null,
-      parentChannelMembership: "unknown",
-      hasChannelNamespace: false,
-      deferredChannelId: "c",
-    });
-    expect(model.filesListMounted).toBe(false);
-    expect(model.threadsListMounted).toBe(false);
-    expect(h.closeResponder.mock.calls[0]?.[0]).toMatchObject({
-      filesListOpen: false,
-      threadsListOpen: false,
-    });
+
+  it("on compact, only the last pane is on screen", () => {
+    h.compact = true;
+    h.route.panes = [
+      { kind: "threads", of: "c", thread: "root" },
+      { kind: "agent", id: "a" },
+    ];
+    const { screen } = render();
+    expect(screen).toEqual({ conversations: [], threads: [] });
+    expect(h.reads).not.toHaveBeenCalled();
+  });
+
+  it("marks the route conversation once while it stays on screen", () => {
+    render();
+    render();
+    expect(h.reads.mock.calls).toEqual([["c"]]);
+  });
+
+  it("guards task close while editing", () => {
+    h.route.panes = [{ kind: "task", id: "task" }];
+    const model = render();
     model.setTaskPaneEditing(true);
     expect(h.leaveGuard?.()).toBe(false);
     model.requestCloseTaskPane();
@@ -386,32 +316,17 @@ describe("conversation pane coordination", () => {
     h.route.section = "tasks";
     expect(render().taskPaneId).toBeNull();
   });
-  it("keeps attachment origin and matches thread jump by both parent and root", () => {
-    h.route.threadRootId = "root";
-    const model = render(undefined, {
-      ...jump,
-      jumpTarget: { channelId: "c", threadRootId: "root", messageId: "reply" },
-      primePhaseFor: () => "committed",
-    });
-    expect(model.threadJumpMessageId).toBe("reply");
-    expect(model.threadJumpPhase).toBe("committed");
-    expect(model.parentJumpTarget).toBeNull();
-    model.setPaneAttachmentRequest({
-      conversationId: "origin",
-      attachment: { id: "a", filename: "a.md", size: 1, content_type: "text/markdown" },
-    });
-    expect(render().paneAttachmentRequest?.conversationId).toBe("origin");
-    const other = render(undefined, {
-      ...jump,
-      jumpTarget: { channelId: "other", threadRootId: "root", messageId: "reply" },
-    });
-    expect(other.threadJumpMessageId).toBeNull();
-    other.handleOpenThreadFromChannel("root", "reply");
+
+  it("jumps to a reply of the route conversation, and opens one elsewhere in place", () => {
+    const model = render();
+    model.handleOpenThreadFromChannel("root", "reply", "c");
     expect(jump.handleJumpToMessage).toHaveBeenCalledExactlyOnceWith({
       workspaceId: "w",
       channelId: "c",
       threadRootId: "root",
       messageId: "reply",
     });
+    model.handleOpenThreadFromChannel("root", "reply", "dm");
+    expect(h.openThread).toHaveBeenCalledExactlyOnceWith("root", "dm");
   });
 });

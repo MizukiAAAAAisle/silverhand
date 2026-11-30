@@ -38,7 +38,7 @@ async fn snapshot(
     db: &mut SqliteConnection,
     omit_retired_preferences: bool,
 ) -> Vec<(String, Vec<String>)> {
-    let tables: Vec<String> = sqlx::query_scalar("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('_migrations','avatar_designs','password_recovery_state','agent_runtime_credentials') ORDER BY name").fetch_all(&mut *db).await.unwrap();
+    let tables: Vec<String> = sqlx::query_scalar("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('_migrations','avatar_designs','password_recovery_state','agent_runtime_credentials','message_options','agent_env_vars') ORDER BY name").fetch_all(&mut *db).await.unwrap();
     let mut result = vec![];
     for table in tables {
         let columns: Vec<String> =
@@ -54,13 +54,15 @@ async fn snapshot(
             // migrations. Step92's correlation values are checked separately;
             // step99's pending default belongs to profile setup migration tests;
             // step100's avatar design is empty on upgrade; step103 drops the
-            // conversation close columns, checked by its own upgrade test.
+            // conversation close columns, checked by its own upgrade test; step105
+            // maps fast_mode onto service_tier, checked likewise.
             .filter(|c| {
                 (table != "messages"
                     || !matches!(c.as_str(), "client_message_id" | "client_request_json"))
                     && (table != "users" || c.as_str() != "embedded_profile_pending")
                     && (table != "conversations"
                         || !matches!(c.as_str(), "status" | "closed_at" | "close_summary"))
+                    && (table != "agents" || !matches!(c.as_str(), "fast_mode" | "service_tier"))
                     && c.as_str() != "avatar_design_id"
             })
             .map(|c| format!("quote({})", quoted(c)))
@@ -813,4 +815,191 @@ fn cold_read_seed_before_step103() -> String {
     .replace("', 20, 20);", "', 20, 20, 'idle');")
     .replace("', 10, 10);", "', 10, 10, 'idle');")
     .replace("', 5, 5);", "', 5, 5, 'idle');")
+}
+
+#[tokio::test]
+async fn service_tier_upgrade_maps_fast_mode_then_drops_it() {
+    let root = isolated();
+    let path = root.path().join("data/database.sqlite");
+    fs::create_dir(path.parent().unwrap()).unwrap();
+    let mut previous = plan();
+    previous.steps.retain(|s| s.version <= 104);
+    let mut db = connect(&path).await;
+    prepare_connected(&mut db, &path, true, &previous)
+        .await
+        .unwrap();
+    db.execute(sqlx::raw_sql(
+        "INSERT INTO users(id,name,display_name,created_at,updated_at) VALUES('u','u','U',1,1);
+         INSERT INTO hosts(id,name,kind,created_at) VALUES('h','H','local',1);
+         INSERT INTO agents(id,name,display_name,runtime,host_id,created_by_user_id,created_at,updated_at,fast_mode)
+         VALUES ('on','on','On','codex','h','u',1,1,1),
+                ('off','off','Off','codex','h','u',1,1,0),
+                ('unset','unset','Unset','codex','h','u',1,1,NULL);",
+    ))
+    .await
+    .unwrap();
+    db.close().await.unwrap();
+
+    prepare_database(&path, true).await.unwrap();
+    let mut db = connect(&path).await;
+    let rows: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT id,service_tier FROM agents ORDER BY id")
+            .fetch_all(&mut db)
+            .await
+            .unwrap();
+    assert_eq!(
+        rows,
+        [
+            ("off".into(), Some("default".into())),
+            ("on".into(), Some("priority".into())),
+            ("unset".into(), None),
+        ]
+    );
+    let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_xinfo('agents')")
+        .fetch_all(&mut db)
+        .await
+        .unwrap();
+    assert!(!columns.iter().any(|c| c == "fast_mode"));
+    db.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn antigravity_upgrade_admits_the_transition_target_and_keeps_an_inflight_lock() {
+    let root = isolated();
+    let path = root.path().join("data/database.sqlite");
+    fs::create_dir(path.parent().unwrap()).unwrap();
+    let mut previous = plan();
+    previous.steps.retain(|s| s.version <= 105);
+    let mut db = connect(&path).await;
+    prepare_connected(&mut db, &path, true, &previous)
+        .await
+        .unwrap();
+    db.execute(sqlx::raw_sql(
+        "INSERT INTO users(id,name,display_name,created_at,updated_at) VALUES('u','u','U',1,1);
+         INSERT INTO hosts(id,name,kind,created_at) VALUES('h','H','local',1);
+         INSERT INTO agents(id,name,display_name,runtime,host_id,created_by_user_id,created_at,updated_at,runtime_transition_started_at,runtime_transition_target)
+         VALUES ('a','a','A','claude','h','u',1,1,2,'grok');",
+    ))
+    .await
+    .unwrap();
+    assert!(
+        db.execute("UPDATE agents SET runtime_transition_target='antigravity'")
+            .await
+            .is_err()
+    );
+    db.close().await.unwrap();
+
+    prepare_database(&path, true).await.unwrap();
+    let mut db = connect(&path).await;
+    let target: Option<String> = sqlx::query_scalar("SELECT runtime_transition_target FROM agents")
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+    assert_eq!(target.as_deref(), Some("grok"));
+    db.execute("UPDATE agents SET runtime_transition_target='antigravity'")
+        .await
+        .unwrap();
+    assert!(
+        db.execute("UPDATE agents SET runtime_transition_target='unknown'")
+            .await
+            .is_err()
+    );
+    db.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn message_options_upgrade_adds_the_answer_table_with_answer_invariants() {
+    let root = isolated();
+    let path = root.path().join("data/database.sqlite");
+    fs::create_dir(path.parent().unwrap()).unwrap();
+    let mut previous = plan();
+    previous.steps.retain(|s| s.version <= 106);
+    let mut db = connect(&path).await;
+    prepare_connected(&mut db, &path, true, &previous)
+        .await
+        .unwrap();
+    db.close().await.unwrap();
+
+    prepare_database(&path, true).await.unwrap();
+    let mut db = connect(&path).await;
+    db.execute(sqlx::raw_sql(
+        "PRAGMA foreign_keys=OFF;
+         INSERT INTO messages(id,conversation_id,from_kind,from_user_id,content,seq,created_at) VALUES('m','c','user','u','q',1,1);
+         INSERT INTO message_options(message_id,mode,items) VALUES('m','single','[]');
+         PRAGMA foreign_keys=ON;",
+    ))
+    .await
+    .unwrap();
+    // A partial answer is unrepresentable.
+    assert!(
+        db.execute("UPDATE message_options SET answered_at=2 WHERE message_id='m'")
+            .await
+            .is_err()
+    );
+    assert!(
+        db.execute("UPDATE message_options SET answer_other='x' WHERE message_id='m'")
+            .await
+            .is_err()
+    );
+    db.execute(
+        "UPDATE message_options SET answer_by_kind='user',answer_by_id='u',answer_by_name='u',\
+         answer_by_display='U',answer_option_ids='[]',answer_other='x',answered_at=2",
+    )
+    .await
+    .unwrap();
+    db.execute("DELETE FROM messages WHERE id='m'")
+        .await
+        .unwrap();
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM message_options")
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+    db.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn agent_env_vars_upgrade_adds_table_with_cascade_and_uniqueness() {
+    let root = isolated();
+    let path = root.path().join("data/database.sqlite");
+    fs::create_dir(path.parent().unwrap()).unwrap();
+    let mut previous = plan();
+    previous.steps.retain(|s| s.version <= 107);
+    let mut db = connect(&path).await;
+    prepare_connected(&mut db, &path, true, &previous)
+        .await
+        .unwrap();
+    db.close().await.unwrap();
+
+    prepare_database(&path, true).await.unwrap();
+    let mut db = connect(&path).await;
+    db.execute(sqlx::raw_sql(
+        "PRAGMA foreign_keys=OFF;
+         INSERT INTO agents(id,name,display_name,runtime,host_id,created_by_user_id,materialization_status,created_at,updated_at)
+         VALUES('a-env','a-env','A Env','antigravity','h1','u1','active',1,1);
+         PRAGMA foreign_keys=ON;",
+    ))
+    .await
+    .unwrap();
+    db.execute(
+        "INSERT INTO agent_env_vars(agent_id,position,name,value) VALUES('a-env',0,'SILVERHAND_ACP_AUTO_COMPACT','200000')",
+    )
+    .await
+    .unwrap();
+    assert!(
+        db.execute(
+            "INSERT INTO agent_env_vars(agent_id,position,name,value) VALUES('a-env',1,'SILVERHAND_ACP_AUTO_COMPACT','300000')"
+        )
+        .await
+        .is_err()
+    );
+    db.execute("DELETE FROM agents WHERE id='a-env'")
+        .await
+        .unwrap();
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_env_vars")
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+    db.close().await.unwrap();
 }

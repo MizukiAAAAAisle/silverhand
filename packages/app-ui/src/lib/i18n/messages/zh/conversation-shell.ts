@@ -2,6 +2,7 @@ import type { conversationShell as en } from "../en/conversation-shell";
 import type { Translation } from "../../translate";
 
 export const conversationShell: Translation<typeof en> = {
+  closeHalf: "关闭 {name}",
   closeSidePane: "关闭侧边面板",
   attachments: "附件",
   filterAttachmentsByTime: "按时间筛选附件",
@@ -71,6 +72,8 @@ export const conversationShell: Translation<typeof en> = {
   zoomLevel: "缩放比例",
   zoomIn: "放大",
   openInDefaultApp: "用默认应用打开",
+  openInMainPane: "在主栏打开",
+  openInSidePanel: "在侧栏打开",
   open: "打开",
   download: "下载",
   loadingAttachmentPreview: "正在加载附件预览",
@@ -98,8 +101,6 @@ export const conversationShell: Translation<typeof en> = {
   opensChannelSettings: "打开频道设置",
   searchThisChannel: "在这个频道中搜索",
   threadsUnread: "话题(有未读)",
-  exitFullScreen: "退出全屏",
-  fullScreen: "全屏",
   closed: "已关闭",
   thread: "话题",
   more: "更多",

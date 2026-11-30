@@ -33,10 +33,9 @@ export interface DriverSpawnContext {
   cliSessionId: string | null; // when resuming
   model: string | null;
   reasoningEffort: string | null;
-  /** Codex-only feature toggle. NULL = let codex use its catalog
-   *  default; true = `--enable fast_mode`; false = `--disable
-   *  fast_mode`. Other drivers ignore. */
-  fastMode: boolean | null;
+  /** Codex service tier id. NULL = let codex use its own
+   *  default. Other drivers ignore. */
+  serviceTier: string | null;
   /** Path to the materialized `system-prompt.md`. Drivers that accept a
    *  CLI flag for it (claude) point at this; drivers that don't (codex,
    *  cursor) read the file's contents into their own protocol payload. */
@@ -49,6 +48,8 @@ export interface DriverSpawnContext {
   initialPrompt: string;
   /** Validated additive profile layer for runtimes using a session protocol. */
   profileMcp?: McpConfig;
+  /** Raw `SILVERHAND_ACP_AUTO_COMPACT` threshold from the child's final spawn env. */
+  acpAutoCompactThreshold?: string | null;
 }
 
 /** Stdin writer + spawn context handed to drivers via `bindIO`. Codex
@@ -60,6 +61,8 @@ export interface DriverIO {
    * explicit, request-correlated runtime rejection may invoke this; silence,
    * transport success, and generic errors are not rejection evidence. */
   onInputRejected?(payloadUuid: string): void;
+  /** Structured non-fatal warning callback routed to the daemon logger. */
+  onWarning?(event: { action: string; message: string; details?: Record<string, unknown> }): void;
   spawnCtx: DriverSpawnContext;
 }
 
@@ -240,6 +243,7 @@ import { CursorDriver } from './cursor.js';
 import { OpenCodeDriver } from './opencode.js';
 import { PiDriver } from './pi.js';
 import { GrokDriver } from './grok.js';
+import { AntigravityDriver } from './antigravity.js';
 import { QoderDriver } from './qoder.js';
 
 /** Per-spawn factory: codex/cursor hold per-handle state (threadId,
@@ -252,6 +256,7 @@ const FACTORIES: Partial<Record<RuntimeKind, () => Driver>> = {
   qoder: () => new QoderDriver(),
   pi: () => new PiDriver(),
   grok: () => new GrokDriver(),
+  antigravity: () => new AntigravityDriver(),
 };
 
 /** Returns a fresh driver instance for `kind`, or throws. */

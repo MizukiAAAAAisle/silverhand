@@ -3,6 +3,7 @@ import {
   useMemo,
   useState,
   type ButtonHTMLAttributes,
+  type MouseEvent,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -347,7 +348,7 @@ interface RecentRowProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "
   now: number;
   agentAvatarUrls: ReadonlyMap<string, string | null>;
   humanAvatarUrls: ReadonlyMap<string, string | null>;
-  onSelect: () => void;
+  onSelect: (event: MouseEvent<HTMLButtonElement>) => void;
 }
 
 // Forwards the ref and the menu trigger's handlers to the button, which the
@@ -512,47 +513,40 @@ function RecentRowMenu(props: {
   pinned: boolean;
   children: ReactElement;
 }): JSX.Element {
-  if (props.row.kind !== "channel") {
-    return (
-      <AppContextMenu trigger={props.children}>
-        <DirectPairStarMenuItem conversationId={props.row.id} starred={props.pinned} />
-      </AppContextMenu>
-    );
-  }
-
   return (
-    <RecentChannelMenu row={props.row} pinned={props.pinned}>
-      {props.children}
-    </RecentChannelMenu>
+    <AppContextMenu trigger={props.children}>
+      {props.row.kind === "channel" ? (
+        <RecentChannelMenuItems row={props.row} pinned={props.pinned} />
+      ) : (
+        <DirectPairStarMenuItem conversationId={props.row.id} starred={props.pinned} />
+      )}
+    </AppContextMenu>
   );
 }
 
-function RecentChannelMenu(props: {
+function RecentChannelMenuItems(props: {
   row: Extract<RecentListRow, { kind: "channel" }>;
   pinned: boolean;
-  children: ReactElement;
 }): JSX.Element {
   const { row, pinned } = props;
   const star = useStarChannel(row.workspaceId);
   const archive = useArchiveChannel(row.workspaceId);
 
   return (
-    <AppContextMenu trigger={props.children}>
-      <ChannelRowMenuItems
-        channelId={row.id}
-        title={row.title}
-        rosterPolicy={row.rosterPolicy}
-        isMember
-        isArchived={false}
-        starred={pinned}
-        attention={row.attention}
-        workspaceMuted={row.workspaceMuted}
-        onStar={() => star.mutate({ channelId: row.id, starred: !pinned })}
-        onArchive={() =>
-          archive.mutate({ channelId: row.id, archived: true, workspaceId: row.workspaceId })
-        }
-        archivePending={archive.isPending}
-      />
-    </AppContextMenu>
+    <ChannelRowMenuItems
+      channelId={row.id}
+      title={row.title}
+      rosterPolicy={row.rosterPolicy}
+      isMember
+      isArchived={false}
+      starred={pinned}
+      attention={row.attention}
+      workspaceMuted={row.workspaceMuted}
+      onStar={() => star.mutate({ channelId: row.id, starred: !pinned })}
+      onArchive={() =>
+        archive.mutate({ channelId: row.id, archived: true, workspaceId: row.workspaceId })
+      }
+      archivePending={archive.isPending}
+    />
   );
 }

@@ -322,7 +322,7 @@ mod tests {
             runtime: RuntimeKind::Codex,
             model: Some("gpt-5.6-sol".to_owned()),
             reasoning_effort: Some("ultra".to_owned()),
-            fast_mode: Some(true),
+            service_tier: Some("priority".into()),
             host_id: "h1".to_owned(),
             host_display_label: Some("Host One".to_owned()),
             host_name: Some("host-one".to_owned()),
@@ -914,7 +914,6 @@ mod tests {
         let semantic = json!({ "error": "invalid input" });
         let native_422 = [
             json!({}).to_string(),
-            json!({ "server_name": "srv", "extra": 1 }).to_string(),
             json!({ "server_name": 7 }).to_string(),
             json!({ "server_name": "srv", "include_tools": null }).to_string(),
             json!({ "server_name": "srv", "include_tools": "yes" }).to_string(),

@@ -170,7 +170,6 @@ CREATE TABLE agents (
         updated_at          INTEGER NOT NULL,
         display_name        TEXT NOT NULL DEFAULT '',
         reasoning_effort    TEXT,
-        fast_mode           INTEGER,
         created_by_user_id  TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
         avatar_storage_key  TEXT,
         avatar_content_type TEXT, materialization_status TEXT NOT NULL
@@ -180,7 +179,7 @@ CREATE TABLE agents (
         )), materialization_failed_code TEXT, materialization_failed_at INTEGER, idempotency_key TEXT, runtime_transition_started_at INTEGER, deletion_started_at INTEGER, session_scope TEXT NOT NULL
         DEFAULT 'conversation'
         CHECK (session_scope IN ('conversation', 'agent')), last_activity_at INTEGER, runtime_transition_target TEXT, avatar_design_id TEXT REFERENCES avatar_designs(id)
-        CHECK (avatar_design_id IS NULL OR avatar_storage_key IS NOT NULL),
+        CHECK (avatar_design_id IS NULL OR avatar_storage_key IS NOT NULL), service_tier TEXT,
         CHECK (
           (avatar_storage_key IS NULL AND avatar_content_type IS NULL)
           OR
@@ -1325,14 +1324,14 @@ CREATE UNIQUE INDEX idx_messages_client_identity ON messages(from_user_id, clien
 CREATE TRIGGER agents_runtime_transition_pair_insert BEFORE INSERT ON agents
       WHEN (NEW.runtime_transition_target IS NULL) != (NEW.runtime_transition_started_at IS NULL)
         OR (NEW.runtime_transition_target IS NOT NULL AND NEW.runtime_transition_target NOT IN
-          ('claude','codex','cursor','gemini','qoder','opencode','pi'))
+          ('claude','codex','cursor','gemini','qoder','opencode','pi','grok','antigravity'))
       BEGIN SELECT RAISE(ABORT, 'invalid agents runtime transition lock'); END;
 
 CREATE TRIGGER agents_runtime_transition_pair_update
       BEFORE UPDATE OF runtime_transition_target, runtime_transition_started_at ON agents
       WHEN (NEW.runtime_transition_target IS NULL) != (NEW.runtime_transition_started_at IS NULL)
         OR (NEW.runtime_transition_target IS NOT NULL AND NEW.runtime_transition_target NOT IN
-          ('claude','codex','cursor','gemini','qoder','opencode','pi'))
+          ('claude','codex','cursor','gemini','qoder','opencode','pi','grok','antigravity'))
       BEGIN SELECT RAISE(ABORT, 'invalid agents runtime transition lock'); END;
 
 CREATE INDEX idx_messages_profile_user ON messages(from_user_id, created_at)
@@ -1424,3 +1423,31 @@ CREATE TABLE agent_runtime_credentials (
       );
 
 CREATE INDEX idx_agent_runtime_credentials_slot ON agent_runtime_credentials(slot_id);
+
+CREATE TABLE message_options (
+        message_id            TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+        mode                  TEXT NOT NULL CHECK (mode IN ('single', 'multi')),
+        items                 TEXT NOT NULL,
+        answer_by_kind        TEXT CHECK (answer_by_kind IN ('user', 'agent')),
+        answer_by_id          TEXT,
+        answer_by_name        TEXT,
+        answer_by_display     TEXT,
+        answer_option_ids     TEXT,
+        answer_other          TEXT,
+        answered_at           INTEGER,
+        CHECK ((answered_at IS NULL) = (answer_by_kind IS NULL)),
+        CHECK ((answered_at IS NULL) = (answer_by_id IS NULL)),
+        CHECK ((answered_at IS NULL) = (answer_by_name IS NULL)),
+        CHECK ((answered_at IS NULL) = (answer_by_display IS NULL)),
+        CHECK ((answered_at IS NULL) = (answer_option_ids IS NULL)),
+        CHECK (answered_at IS NOT NULL OR answer_other IS NULL)
+      );
+
+CREATE TABLE agent_env_vars (
+        agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        name     TEXT NOT NULL,
+        value    TEXT NOT NULL,
+        PRIMARY KEY (agent_id, name),
+        UNIQUE (agent_id, position)
+      );

@@ -9,6 +9,7 @@ export const RuntimeKindSchema = z.enum([
   'opencode',
   'pi',
   'grok',
+  'antigravity',
 ]);
 export type RuntimeKind = z.infer<typeof RuntimeKindSchema>;
 
@@ -16,32 +17,12 @@ export type RuntimeKind = z.infer<typeof RuntimeKindSchema>;
 export const AgentSessionScopeSchema = z.enum(['conversation', 'agent']);
 export type AgentSessionScope = z.infer<typeof AgentSessionScopeSchema>;
 
-// Reasoning effort is a bounded, opaque, lowercase TOKEN — one shape shared by
-// persistence, the HTTP DTOs, and the daemon `runtime_start` wire. It has NO
-// global legality semantics: this schema only bounds the STRUCTURE (charset +
-// length), it is NOT a registry of which values are legal. Reasoning effort has
-// no cross-vendor standard, so the value namespace belongs to each runtime — the
-// SOLE allowlist of which tokens a given runtime/model pair accepts lives in the
-// runtime catalog (`reasoningEffortValidForRuntime` /
-// `reasoningEffortOptionsByModel`), never in a global enum.
-//
-// Two consequences of the bound:
-//   - it stops a malformed value from reaching a CLI as a config override;
-//   - any NEW daemon that adopts this open-token schema can FRAME a token it has
-//     never heard of rather than strict-reject the whole `runtime_start`, so
-//     adding a new effort value never requires a wire-protocol bump — the
-//     receiver-future-compat half of the two-layer capability model (#task:1486).
-//     An OLD daemon still on a closed enum would strict-reject an unknown token;
-//     it is protected NOT by this schema but by the send gate — the backend only
-//     sends a non-baseline token to a daemon advertising the
-//     `runtime.codex.reasoning.v1` capability, so a strict old daemon never
-//     receives one. (That daemon capability protects backend→daemon only; it does
-//     NOT make an old backend→desktop DTO reader understand a future token.)
-//
-// Codex's own app-server protocol models per-model effort exactly this way (a
-// non-empty string). Stored/sent verbatim (lowercase). `null` (unset) is
-// distinct from `'none'` (explicitly disabled): unset means the driver passes
-// no reasoning override.
+// Reasoning effort is a bounded, opaque, lowercase TOKEN shared by persistence,
+// the HTTP DTOs, and the daemon `runtime_start` wire. The schema bounds structure
+// only: values belong to each runtime's CLI, which decides what a model accepts.
+// The bound keeps a malformed value out of CLI config overrides and lets a daemon
+// frame a value it has never seen, so a new effort never needs a protocol bump.
+// `null` (unset) is distinct from `'none'`: unset passes no reasoning override.
 export const ReasoningEffortTokenSchema = z
   .string()
   .min(1)
@@ -55,11 +36,10 @@ export type ReasoningEffortToken = z.infer<typeof ReasoningEffortTokenSchema>;
 // runtime/model accepts it is a runtime-catalog decision, not a type-system one.
 export type ReasoningEffort = ReasoningEffortToken;
 
-/** Tri-state fast_mode for the codex driver: NULL = use codex's own
- *  default (currently enabled by the catalog), true = `--enable
- *  fast_mode`, false = `--disable fast_mode`. */
-export const FastModeSchema = z.boolean();
-export type FastMode = z.infer<typeof FastModeSchema>;
+/** Codex service tier id (`default`, `priority`, `ultrafast`, ...). The CLI owns
+ *  the set; null delegates to its default. */
+export const ServiceTierSchema = ReasoningEffortTokenSchema;
+export type ServiceTier = z.infer<typeof ServiceTierSchema>;
 
 export const HostKindSchema = z.enum(['local', 'remote']);
 export type HostKind = z.infer<typeof HostKindSchema>;
@@ -259,7 +239,7 @@ export interface AgentRow {
   session_scope: AgentSessionScope;
   model: string | null;
   reasoning_effort: ReasoningEffort | null;
-  fast_mode: FastMode | null;
+  service_tier: ServiceTier | null;
   host_id: string;
   description: string | null;
   /** v26: human who created the agent (a `users.id`). Source of truth

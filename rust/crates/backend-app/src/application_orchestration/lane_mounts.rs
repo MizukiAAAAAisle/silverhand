@@ -1195,6 +1195,7 @@ fn task_changed_payload(trigger: &TaskAftermathTrigger) -> Value {
     let kind = match task.kind {
         TaskEventKind::Create => "create",
         TaskEventKind::Claim => "claim",
+        TaskEventKind::Assign => "assign",
         TaskEventKind::Unclaim => "unclaim",
         TaskEventKind::Status => "status",
         TaskEventKind::Edit => "edit",
@@ -1317,6 +1318,11 @@ where
                 }
                 Err(error) => failures.push(error.to_string()),
             }
+        }
+        if let Some(notice) = trigger.assignee_notice()
+            && let Err(error) = self.hub.publish_task_assignee_notice(notice, task)
+        {
+            failures.push(error.to_string());
         }
         if trigger.plan().cross_operation_audit()
             && let Some(audit) = trigger.cross_operation_audit()
@@ -1737,6 +1743,88 @@ impl silverhand_backend_core::conversation_messaging::messaging::collaboration::
     fn now_ms(&self) -> i64 {
         use silverhand_backend_server::foundation::clock::ProcessClock;
         silverhand_backend_server::foundation::clock::SystemProcessClock.now_unix_millis()
+    }
+}
+
+impl<U, A, G, D, S> LaneEffects<U, A, G, D, S>
+where
+    D: LiveConversationRuntimeDelivery,
+{
+    /// Publish the answer event message and the absolute options state, then wake
+    /// the question's author when it is an agent.
+    async fn answer_event_effects(
+        &self,
+        question: &silverhand_backend_core::conversation_messaging::messaging::collaboration::message_options::QuestionCoordinates,
+        state: &silverhand_backend_core::conversation_messaging::messaging::collaboration::message_options::MessageOptionsState,
+        event: &silverhand_backend_core::conversation_messaging::messaging::collaboration::message_options::AnswerEventMessage,
+    ) -> Vec<String> {
+        use silverhand_backend_server::conversation_messaging::messaging::collaboration::message_options as wire;
+        let mut failures = Vec::new();
+        let conversation = &question.conversation;
+        match wire::answer_event_message(question, event) {
+            Ok(message) => {
+                if let Err(error) = self.hub.publish_system_message(conversation, message) {
+                    failures.push(error.to_string());
+                }
+            }
+            Err(error) => failures.push(error.to_string()),
+        }
+        if let Err(error) = self
+            .hub
+            .publish_message_options_changed(conversation, wire::changed_payload(question, state))
+        {
+            failures.push(error.to_string());
+        }
+        if let silverhand_backend_core::conversation_messaging::messaging::PrincipalIdentity::Agent(
+            agent,
+        ) = &question.author
+            && let Err(error) = self
+                .delivery
+                .deliver_to_live_recipient(conversation, agent, &event.id)
+                .await
+        {
+            failures.push(error.to_string());
+        }
+        failures
+    }
+}
+
+/// Answer options post-commit effects.
+impl<U, A, G, D, S> silverhand_backend_core::conversation_messaging::messaging::collaboration::message_options::MessageOptionsAftermath
+    for LaneEffects<U, A, G, D, S>
+where
+    U: Send + Sync,
+    A: Send + Sync,
+    G: Send + Sync,
+    D: LiveConversationRuntimeDelivery,
+    S: Send + Sync,
+{
+    async fn answered(
+        &self,
+        fact: &silverhand_backend_core::conversation_messaging::messaging::collaboration::message_options::AnsweredFact,
+    ) -> Vec<String> {
+        self.answer_event_effects(&fact.question, &fact.state, &fact.event).await
+    }
+
+    async fn answer_withdrawn(
+        &self,
+        fact: &silverhand_backend_core::conversation_messaging::messaging::collaboration::message_options::AnswerWithdrawnFact,
+    ) -> Vec<String> {
+        self.answer_event_effects(&fact.question, &fact.state, &fact.event).await
+    }
+
+    async fn options_updated(
+        &self,
+        fact: &silverhand_backend_core::conversation_messaging::messaging::collaboration::message_options::OptionsUpdatedFact,
+    ) -> Vec<String> {
+        use silverhand_backend_server::conversation_messaging::messaging::collaboration::message_options as wire;
+        match self.hub.publish_message_options_changed(
+            &fact.question.conversation,
+            wire::changed_payload(&fact.question, &fact.state),
+        ) {
+            Ok(()) => Vec::new(),
+            Err(error) => vec![error.to_string()],
+        }
     }
 }
 

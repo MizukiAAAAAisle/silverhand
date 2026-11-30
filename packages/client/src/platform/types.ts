@@ -96,6 +96,18 @@ export interface MenuBarCapability {
   onOpenConversation(handler: (conversationId: string) => void): () => void;
 }
 
+/** A host whose startup can fail before any backend exists. While failed, the
+ *  UI talks only to this capability and the connection profile. */
+export interface BootCapability {
+  getState(): Promise<BootState>;
+  /** Restarts the whole app; startup runs again from the beginning. */
+  relaunch(): Promise<void>;
+  quit(): Promise<void>;
+  revealLogs(): Promise<void>;
+  copyDiagnostics(): Promise<void>;
+  reportIssue(): Promise<void>;
+}
+
 export interface FileCapability {
   openExternal(url: string): Promise<void>;
   /** Omitted when the host cannot hand attachment files to external apps. */
@@ -110,6 +122,7 @@ export interface FileCapability {
   }): Promise<
     { ok: true; path?: string } | { ok: false; canceled: true } | { ok: false; reason: string }
   >;
+  /** Image export: a host offers either the share sheet, or copy and save. */
   sharePngExport?(input: {
     pngBytes: Uint8Array;
   }): Promise<{ ok: true } | { ok: false; canceled: true } | { ok: false; error: string }>;
@@ -122,13 +135,13 @@ export interface FileCapability {
     shareLabel: string;
     closeLabel: string;
   }): Promise<{ shared: boolean }>;
-  savePngExport(input: {
+  savePngExport?(input: {
     pngBytes: Uint8Array;
     suggestedName: string;
   }): Promise<
     { ok: true; path?: string } | { ok: false; canceled: true } | { ok: false; error: string }
   >;
-  copyPngExport(input: {
+  copyPngExport?(input: {
     pngBytes: Uint8Array;
   }): Promise<{ ok: true } | { ok: false; error: string }>;
 }
@@ -191,6 +204,46 @@ export interface AvatarMakerCapability {
     config: { parts: Record<string, number>; bg: number };
     pngBytes: Uint8Array<ArrayBuffer>;
   } | null>;
+}
+
+/** One choice in a filter sheet list. `group` heads a run of options; an
+ *  `avatar` draws a picture (an image URL), or the label's initial without one. */
+export interface FilterSheetOption {
+  id: string;
+  label: string;
+  detail?: string;
+  group?: string;
+  avatar?: { image: string | null };
+}
+/** One filter: a row showing the chosen option that opens the full list. */
+export interface FilterSheetField {
+  id: string;
+  label: string;
+  options: FilterSheetOption[];
+  selected: string;
+  /** Under the list when it cannot offer every choice yet. */
+  note?: string;
+  searchPlaceholder?: string;
+}
+export interface FilterSheetState {
+  title: string;
+  doneLabel: string;
+  fields: FilterSheetField[];
+  /** Null while the filters are at their baseline. */
+  resetLabel: string | null;
+}
+export type FilterSheetEvent =
+  | { kind: "select"; field: string; option: string }
+  | { kind: "reset" }
+  | { kind: "dismiss" };
+/** A native sheet of filters. The UI owns the filter state, the cascade between
+ *  fields and every string: each pick comes back as an event, and the UI answers
+ *  with the new state. */
+export interface FilterSheetCapability {
+  /** Shows the sheet, or updates the one showing. */
+  show(state: FilterSheetState): Promise<void>;
+  hide(): Promise<void>;
+  subscribe(handler: (event: FilterSheetEvent) => void): Promise<() => void>;
 }
 
 /** The phone's signed-out screen, drawn natively: a welcome scene with the
@@ -306,6 +359,25 @@ export interface AuthScreenCapability {
   subscribe(handler: (event: AuthScreenEvent) => void): Promise<() => void>;
 }
 
+/** Why the desktop could not start. Codes are stable; wording belongs to the UI. */
+export type BootFailureCode = "profile_invalid" | "remote_profile_required" | "startup_failed";
+
+/** Desktop startup outcome. A failed boot still opens the main window on this state. */
+export type BootState =
+  | { kind: "ready" }
+  | {
+      kind: "failed";
+      notice: { code: BootFailureCode; detail: string | null; profileUrl: string | null };
+      /** `server_address` for address failures; never a switch to the embedded backend. */
+      repair: "server_address" | "none";
+      diagnostics: {
+        version: string | null;
+        commit: string;
+        dirty: boolean;
+        logsDir: string | null;
+      };
+    };
+
 /** Installed once by an application entry point, before mounting the UI. */
 export interface ClientPlatform {
   /** A committed system Back request. True consumes exactly this request;
@@ -328,10 +400,13 @@ export interface ClientPlatform {
   avatarMaker?: AvatarMakerCapability;
   contextMenu?: ContextMenuCapability;
   authScreen?: AuthScreenCapability;
+  filterSheet?: FilterSheetCapability;
   /** The system menu bar item lists conversations with unread messages. */
   menuBar?: MenuBarCapability;
   /** Present only where the app can update itself. */
   appUpdate?: AppUpdateCapability;
+  /** Present only where startup can fail before the UI has a backend. */
+  boot?: BootCapability;
   /** Native chrome (menus, tabs, sheets) follows the language the page resolved. */
   setLocale?(locale: "en" | "zh"): void;
   /** The store page this build is installed from, offered when the server requires a newer app. */

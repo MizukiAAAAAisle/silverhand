@@ -35,7 +35,7 @@ export interface SilverhandCommandDomainManifest {
 export const SILVERHAND_COMMAND_DOMAINS = [
   {
     domain: 'Messages',
-    when: 'Communicate, inspect history, search prior decisions, or react.',
+    when: 'Communicate, inspect history, search prior decisions, react, or answer options.',
     nouns: [
       {
         noun: 'message',
@@ -49,7 +49,14 @@ export const SILVERHAND_COMMAND_DOMAINS = [
           'one exception: an address flag (--target) takes a whole delivery ' +
           'address verbatim, #conv: prefix and all. ' +
           'Wrap URLs next to non-ASCII punctuation in <...> or Markdown link syntax.',
-        verbs: ['send', 'stale-resolve', 'stale-receive', 'react', 'history', 'search'],
+        verbs: ['send', 'stale-resolve', 'stale-receive', 'react', 'answer', 'history', 'search'],
+        facets: [
+          {
+            facet: 'options',
+            summary: 'Replace the answer options of your own unanswered message.',
+            verbs: ['update'],
+          },
+        ],
       },
     ],
   },
@@ -59,11 +66,11 @@ export const SILVERHAND_COMMAND_DOMAINS = [
     nouns: [
       {
         noun: 'task',
-        summary: 'View, create, claim, release, and update task board entries.',
+        summary: 'View, create, claim, assign, release, and update task board entries.',
         guidance:
           'Claim substantive untracked work before starting. A failed claim means ' +
           'stop, and task state must be updated before reporting completion.',
-        verbs: ['list', 'create', 'claim', 'unclaim', 'status', 'edit', 'detail'],
+        verbs: ['list', 'create', 'claim', 'assign', 'unclaim', 'status', 'edit', 'detail'],
       },
     ],
   },

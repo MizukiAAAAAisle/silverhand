@@ -6,7 +6,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { MessageDto, TaskSummaryDto } from "@silverhand/shared";
 import { decodeMessageSeq } from "@silverhand/shared";
 import { SystemActivityCluster } from "./system-activity-cluster";
-import { t } from "@/lib/i18n";
 import { TaskRefContextProvider } from "@/features/tasks/components/task-ref-context";
 import { taskBoardCacheScope, taskByNumberKey } from "@/features/tasks/hooks/use-task-by-number";
 
@@ -59,7 +58,11 @@ function seededTask(overrides: Partial<TaskSummaryDto> = {}): TaskSummaryDto {
   };
 }
 
-function renderCluster(messages: MessageDto[], seededTasks: TaskSummaryDto[] = [], jumpMessageId?: string): string {
+function renderCluster(
+  messages: MessageDto[],
+  seededTasks: TaskSummaryDto[] = [],
+  jump: { locateMessageId?: string; jumpMessageId?: string } = {},
+): string {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   for (const t of seededTasks) {
     if (t.place.kind !== "workspace") throw new Error("workspace fixture expected");
@@ -83,7 +86,7 @@ function renderCluster(messages: MessageDto[], seededTasks: TaskSummaryDto[] = [
           { value: { workspaceId: "ws-1", conversationId: "conv-1", onOpenTask: () => undefined } },
           React.createElement(SystemActivityCluster, {
             messages,
-            jumpMessageId,
+            ...jump,
             channelsByName: new Map(),
             onOpenChannelRef: () => undefined,
           }),
@@ -115,7 +118,7 @@ describe("SystemActivityCluster (PR-10)", () => {
     expect(html).toMatch(/^<div[^>]*\bdata-system-activity-cluster="2"/);
   });
 
-  it("folds consecutive events on one task into its latest line, and keeps other tasks apart", () => {
+  it("shows consecutive events on one task as its latest line, and keeps other tasks apart", () => {
     const a = makeSystemMessage("task_claim", fullTaskMeta(), { id: "a" });
     const b = makeSystemMessage("task_status", fullTaskMeta({ task_status: "in_review" }), {
       id: "b",
@@ -123,66 +126,58 @@ describe("SystemActivityCluster (PR-10)", () => {
     const c = makeSystemMessage("task_unclaim", fullTaskMeta({ task_status: "todo" }), { id: "c" });
     const folded = renderCluster([a, b, c], [seededTask()]);
     expect(folded.match(/data-system-event-row="1"/g) ?? []).toHaveLength(1);
-    expect(folded).toContain(t("messages.activityRecords", { count: 3 }));
+    expect(folded).toContain('data-task-event-dot="unclaim"');
 
     const other = makeSystemMessage("task_create", fullTaskMeta({ task_number: 7 }), { id: "d" });
     const apart = renderCluster([a, other], [seededTask()]);
     expect(apart.match(/data-system-event-row="1"/g) ?? []).toHaveLength(2);
-    expect(apart).not.toContain("data-activity-fold-toggle");
   });
 
-  it("opens the fold that holds an early jump target, flashing only that event once", () => {
+  it("renders the exact older target for location while other task runs keep their latest line", () => {
     const a = makeSystemMessage("task_claim", fullTaskMeta(), { id: "a" });
     const b = makeSystemMessage("task_status", fullTaskMeta({ task_status: "in_review" }), {
       id: "b",
     });
-    const c = makeSystemMessage("task_unclaim", fullTaskMeta({ task_status: "todo" }), { id: "c" });
+    const c = makeSystemMessage("task_unclaim", fullTaskMeta(), { id: "c" });
     const otherA = makeSystemMessage("task_create", fullTaskMeta({ task_number: 7 }), { id: "d" });
     const otherB = makeSystemMessage("task_claim", fullTaskMeta({ task_number: 7 }), { id: "e" });
-    const html = renderCluster([a, b, c, otherA, otherB], [seededTask()], "a");
-    expect(html).toContain('data-activity-fold="open"');
-    // Each event is painted exactly once — no summary/history echo.
-    for (const id of ["a", "b", "c"]) {
-      expect(html.match(new RegExp(`data-system-message-id="${id}"`, "g")) ?? []).toHaveLength(1);
-    }
-    // The unrelated folded task stays closed: only its latest event is painted.
-    expect(html.match(/data-system-message-id="e"/g) ?? []).toHaveLength(1);
-    expect(html.match(/data-system-message-id="d"/g) ?? []).toHaveLength(0);
-    expect(html.match(/data-system-event-row="1"/g) ?? []).toHaveLength(4);
-    // Only the jump target flashes, and it is the target we asked for.
-    expect(html.match(/msg-jump-flash/g) ?? []).toHaveLength(1);
-    expect(html).toMatch(/msg-jump-flash[^>]*data-system-message-id="a"/);
-    // The unrelated two-event task keeps the upstream default closed fold.
-    expect(html).toContain('data-activity-fold="closed"');
-    expect(html).toContain(t("messages.activityRecords", { count: 2 }));
+    const messages = [a, b, c, otherA, otherB];
+    const locating = renderCluster(messages, [seededTask()], { locateMessageId: "a" });
+    expect(locating).toContain('data-system-message-id="a"');
+    expect(locating).toContain('data-system-message-id="e"');
+    expect(locating).not.toMatch(/data-system-message-id="[bcd]"/);
+    expect(locating.match(/data-system-event-row="1"/g) ?? []).toHaveLength(2);
+    expect(locating).not.toContain("msg-jump-flash");
+
+    const flashed = renderCluster(messages, [seededTask()], {
+      locateMessageId: "a",
+      jumpMessageId: "a",
+    });
+    expect(flashed.match(/data-system-message-id="a"/g) ?? []).toHaveLength(1);
+    expect(flashed.match(/msg-jump-flash/g) ?? []).toHaveLength(1);
+    expect(flashed).toMatch(/msg-jump-flash[^>]*data-system-message-id="a"/);
   });
 
-  it("opens the fold that holds the latest jump target, flashing only that event once", () => {
+  it("flashes the latest target without expanding the run", () => {
     const a = makeSystemMessage("task_claim", fullTaskMeta(), { id: "a" });
     const b = makeSystemMessage("task_status", fullTaskMeta({ task_status: "in_review" }), {
       id: "b",
     });
-    const c = makeSystemMessage("task_unclaim", fullTaskMeta({ task_status: "todo" }), { id: "c" });
-    const html = renderCluster([a, b, c], [seededTask()], "c");
-    expect(html).toContain('data-activity-fold="open"');
-    expect(html.match(/data-system-event-row="1"/g) ?? []).toHaveLength(3);
-    for (const id of ["a", "b", "c"]) {
-      expect(html.match(new RegExp(`data-system-message-id="${id}"`, "g")) ?? []).toHaveLength(1);
-    }
-    expect(html.match(/msg-jump-flash/g) ?? []).toHaveLength(1);
-    expect(html).toMatch(/msg-jump-flash[^>]*data-system-message-id="c"/);
-  });
-
-  it("keeps the upstream default fold closed when nothing is jumped to", () => {
-    const a = makeSystemMessage("task_claim", fullTaskMeta(), { id: "a" });
-    const b = makeSystemMessage("task_status", fullTaskMeta({ task_status: "in_review" }), {
-      id: "b",
-    });
-    const c = makeSystemMessage("task_unclaim", fullTaskMeta({ task_status: "todo" }), { id: "c" });
-    const html = renderCluster([a, b, c], [seededTask()]);
-    expect(html).toContain('data-activity-fold="closed"');
+    const html = renderCluster([a, b], [seededTask()], { jumpMessageId: "b" });
     expect(html.match(/data-system-event-row="1"/g) ?? []).toHaveLength(1);
-    expect(html).toContain("data-activity-fold-toggle");
+    expect(html).not.toContain('data-system-message-id="a"');
+    expect(html).toMatch(/msg-jump-flash[^>]*data-system-message-id="b"/);
+  });
+
+  it("restores the latest summary when the jump is released", () => {
+    const a = makeSystemMessage("task_claim", fullTaskMeta(), { id: "a" });
+    const b = makeSystemMessage("task_status", fullTaskMeta({ task_status: "in_review" }), {
+      id: "b",
+    });
+    const html = renderCluster([a, b], [seededTask()]);
+    expect(html.match(/data-system-event-row="1"/g) ?? []).toHaveLength(1);
+    expect(html).toContain('data-system-message-id="b"');
+    expect(html).not.toContain('data-system-message-id="a"');
     expect(html).not.toContain("msg-jump-flash");
   });
 
@@ -236,18 +231,24 @@ describe("SystemActivityCluster (PR-10)", () => {
   });
 });
 
- describe("exact activity member identity", () => {
-  it("retains actual persisted IDs and highlights only one of two events for the same task", () => {
-    const a=makeSystemMessage("task_create",fullTaskMeta(),{id:"create-E"});
-    const b=makeSystemMessage("task_status",fullTaskMeta({subtype:"task_status"}),{id:"status-E"});
-    const html=renderCluster([a,b],[seededTask()],"status-E");
-    expect(html).toContain('class="system-message-row" data-system-event-row="1" data-system-message-id="create-E"');
-    expect(html).toContain('class="system-message-row msg-jump-flash" data-system-event-row="1" data-system-message-id="status-E"');
-    expect(html.match(/data-message-conversation-id="conv-1"/g)).toHaveLength(2);
+describe("exact activity member identity", () => {
+  it("selects the persisted ID of an older event even when the same task has a newer event", () => {
+    const a = makeSystemMessage("task_create", fullTaskMeta(), { id: "create-E" });
+    const b = makeSystemMessage("task_status", fullTaskMeta(), { id: "status-E" });
+    const html = renderCluster([a, b], [seededTask()], {
+      locateMessageId: "create-E",
+      jumpMessageId: "create-E",
+    });
+    expect(html).not.toContain('data-system-message-id="status-E"');
+    expect(html).toMatch(/msg-jump-flash[^>]*data-system-message-id="create-E"/);
+    expect(html.match(/data-message-conversation-id="conv-1"/g)).toHaveLength(1);
     expect(html.match(/msg-jump-flash/g)).toHaveLength(1);
   });
+
   it("does not flash a task-number/text alias or absent event", () => {
-    const html=renderCluster([makeSystemMessage("task_create",fullTaskMeta(),{id:"create-E"})],[seededTask()],"42");
-    expect(html).not.toContain("msg-jump-flash"); expect(html).toContain('data-system-message-id="create-E"');
+    const a = makeSystemMessage("task_create", fullTaskMeta(), { id: "create-E" });
+    const html = renderCluster([a], [seededTask()], { jumpMessageId: "42" });
+    expect(html).not.toContain("msg-jump-flash");
+    expect(html).toContain('data-system-message-id="create-E"');
   });
 });

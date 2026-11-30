@@ -1,17 +1,17 @@
 import { SidebarRowsSkeleton } from "@/components/layout/sidebar-skeleton";
 import { SidebarReveal, SidebarRevealRow } from "@/components/layout/sidebar-reveal";
 import { useMemo, useRef, type ReactNode } from "react";
-import { type ChannelAttentionModeRowDto, type ConversationVisibility } from "@silverhand/shared";
+import { type ConversationVisibility } from "@silverhand/shared";
 import { useSortable } from "@dnd-kit/sortable";
-import { ChannelRow } from "./channel-row";
-import { AppContextMenu } from "@/components/menus/app-context-menu";
+import { ChannelIcon } from "@/components/channel-icon";
+import { SidebarConversationRow, type SidebarConversation } from "./sidebar-conversation";
 import { ChannelRowMenuItems } from "./channel-row-menu-items";
 import { SidebarEmptyRow } from "@/components/layout/sidebar-shared";
 import { SortModeMenu } from "@/components/layout/sort-mode-menu";
 import {
   SortableGroup,
   animateLayoutChanges,
-  sortableItemStyle,
+  useSortableRowChrome,
 } from "@/components/layout/list-drag-sort";
 import { useListDragSort } from "@/features/workspaces/use-list-drag-sort";
 import {
@@ -141,34 +141,64 @@ export function WorkspaceChannels({
   });
   const ordered = orderedGroups.channels;
 
+  const conversationOf = (c: ChannelNode): SidebarConversation => {
+    const attention = attentionByChannel.get(c.id);
+    const isArchived = c.archived_at !== null;
+    return {
+      id: c.id,
+      workspaceId,
+      face: {
+        glyph: (
+          <ChannelIcon
+            variant="sticker"
+            visibility={c.roster_policy === "open" ? c.visibility : undefined}
+          />
+        ),
+        title: c.title,
+        badge: channelNodeBadge(c, attention, unreadByChannel[c.id] ?? 0),
+      },
+      muted: attention?.mode === "mute",
+      open: () => onSelectChannel(c.id, workspaceId),
+      menu: (
+        <ChannelRowMenuItems
+          channelId={c.id}
+          title={c.title}
+          rosterPolicy={c.roster_policy}
+          isMember={c.is_member === true}
+          isArchived={isArchived}
+          starred={false}
+          attention={attention}
+          workspaceMuted={workspaceMuted}
+          onStar={() => starChannel.mutate({ channelId: c.id, starred: true })}
+          onArchive={() =>
+            archiveChannel.mutate({ channelId: c.id, archived: !isArchived, workspaceId })
+          }
+          archivePending={archiveChannel.isPending}
+        />
+      ),
+    };
+  };
+  const rows = ordered.map(conversationOf);
+  const rowOf = (row: SidebarConversation, sortable: boolean): JSX.Element => (
+    <SidebarConversationRow
+      conversation={row}
+      selected={row.id === selectedChannelId}
+      draggable={sortable}
+    />
+  );
+
   if (collapsed) {
-    const revealed = collapsedRevealRows(ordered, {
+    const revealed = collapsedRevealRows(rows, {
       pokeUnread,
-      isSelected: (c) => c.id === selectedChannelId,
-      isLoud: (c) =>
-        channelNodeBadge(c, attentionByChannel.get(c.id), unreadByChannel[c.id] ?? 0)?.tier ===
-        "loud",
+      isSelected: (row) => row.id === selectedChannelId,
+      isLoud: (row) => row.face.badge?.tier === "loud",
     });
     return (
       <>
         {revealed.length > 0 ? revealCaption : null}
         <SidebarReveal initial={mountedCollapsed.current}>
-          {revealed.map((c) => (
-            <SidebarRevealRow key={c.id}>
-              <WorkspaceChannelRow
-                channel={c}
-                selected={c.id === selectedChannelId}
-                onClick={() => onSelectChannel(c.id, workspaceId)}
-                onStar={(channelId, starred) => starChannel.mutate({ channelId, starred })}
-                onArchive={(channelId, archived) =>
-                  archiveChannel.mutate({ channelId, archived, workspaceId })
-                }
-                archivePending={archiveChannel.isPending}
-                unreadCount={unreadByChannel[c.id] ?? 0}
-                attention={attentionByChannel.get(c.id)}
-                workspaceMuted={workspaceMuted}
-              />
-            </SidebarRevealRow>
+          {revealed.map((row) => (
+            <SidebarRevealRow key={row.id}>{rowOf(row, false)}</SidebarRevealRow>
           ))}
         </SidebarReveal>
       </>
@@ -183,145 +213,34 @@ export function WorkspaceChannels({
     );
   }
 
-  if (ordered.length === 0) {
+  if (rows.length === 0) {
     return <SidebarEmptyRow>{t("chat.noChannels")}</SidebarEmptyRow>;
   }
 
-  const rowProps = {
-    selectedChannelId,
-    onSelect: (channelId: string) => onSelectChannel(channelId, workspaceId),
-    onStar: (channelId: string, starred: boolean) => starChannel.mutate({ channelId, starred }),
-    onArchive: (channelId: string, archived: boolean) =>
-      archiveChannel.mutate({ channelId, archived, workspaceId }),
-    archivePending: archiveChannel.isPending,
-    unreadByChannel,
-    attentionByChannel,
-    workspaceMuted,
-  };
-
   return (
-    <SortableGroup ids={ordered.map((c) => c.id)} onReorder={(next) => onReorder("channels", next)}>
-      {ordered.map((channel) => (
-        <SortableChannelItem key={channel.id} channel={channel} {...rowProps} />
+    <SortableGroup
+      ids={rows.map((row) => row.id)}
+      onReorder={(next) => onReorder("channels", next)}
+    >
+      {rows.map((row) => (
+        <SortableChannelItem key={row.id} id={row.id}>
+          {rowOf(row, true)}
+        </SortableChannelItem>
       ))}
     </SortableGroup>
   );
 }
 
-interface RowChildProps {
-  selectedChannelId: string | null;
-  onSelect: (id: string) => void;
-  onStar: (channelId: string, starred: boolean) => void;
-  onArchive: (channelId: string, archived: boolean) => void;
-  archivePending: boolean;
-  unreadByChannel: Record<string, number>;
-  /** This workspace's channel tiers, keyed by conversation id. Missing key ≡ the
-   *  row has no tier of its own (a `dm_channel`, or the batch hasn't landed). */
-  attentionByChannel: ReadonlyMap<string, ChannelAttentionModeRowDto>;
-  /** The workspace suppressor, `undefined` until the tier batch resolves. Rows keep
-   *  their own stored tier checked while it is on; only the resolved volume
-   *  changes. */
-  workspaceMuted: boolean | undefined;
-}
-
-function SortableChannelItem({
-  channel,
-  selectedChannelId,
-  onSelect,
-  onStar,
-  onArchive,
-  archivePending,
-  unreadByChannel,
-  attentionByChannel,
-  workspaceMuted,
-}: { channel: ChannelNode } & RowChildProps): JSX.Element {
+function SortableChannelItem({ id, children }: { id: string; children: ReactNode }): JSX.Element {
   const { setNodeRef, transform, transition, isDragging, attributes, listeners } = useSortable({
-    id: channel.id,
+    id,
     animateLayoutChanges,
   });
+  const chrome = useSortableRowChrome({ transform, transition, isDragging });
   return (
-    <li
-      ref={setNodeRef}
-      data-sidebar-sort-dragging={isDragging || undefined}
-      style={sortableItemStyle({ transform, transition, isDragging })}
-      className="touch-manipulation"
-      {...attributes}
-      {...listeners}
-    >
-      <WorkspaceChannelRow
-        channel={channel}
-        selected={channel.id === selectedChannelId}
-        onClick={() => onSelect(channel.id)}
-        onStar={onStar}
-        onArchive={onArchive}
-        archivePending={archivePending}
-        unreadCount={unreadByChannel[channel.id] ?? 0}
-        attention={attentionByChannel.get(channel.id)}
-        workspaceMuted={workspaceMuted}
-        draggable
-      />
+    <li ref={setNodeRef} {...chrome} className="touch-manipulation" {...attributes} {...listeners}>
+      {children}
     </li>
-  );
-}
-
-function WorkspaceChannelRow({
-  channel,
-  selected,
-  onClick,
-  onStar,
-  onArchive,
-  archivePending,
-  unreadCount,
-  attention,
-  workspaceMuted,
-  draggable,
-}: {
-  channel: ChannelNode;
-  selected: boolean;
-  onClick: () => void;
-  onStar: (channelId: string, starred: boolean) => void;
-  onArchive: (channelId: string, archived: boolean) => void;
-  archivePending: boolean;
-  unreadCount: number;
-  attention?: ChannelAttentionModeRowDto;
-  workspaceMuted: boolean | undefined;
-  draggable?: boolean;
-}): JSX.Element {
-  const isArchived = channel.archived_at !== null;
-
-  const badge = channelNodeBadge(channel, attention, unreadCount);
-
-  const isSilenced = attention?.mode === "mute";
-
-  const row = (
-    <ChannelRow
-      selected={selected}
-      column="nested"
-      draggable={draggable}
-      onSelect={onClick}
-      channelTitle={channel.title}
-      visibility={channel.roster_policy === "open" ? channel.visibility : undefined}
-      muted={isSilenced}
-      badge={badge}
-    />
-  );
-
-  return (
-    <AppContextMenu trigger={row}>
-      <ChannelRowMenuItems
-        channelId={channel.id}
-        title={channel.title}
-        rosterPolicy={channel.roster_policy}
-        isMember={channel.is_member === true}
-        isArchived={isArchived}
-        starred={false}
-        attention={attention}
-        workspaceMuted={workspaceMuted}
-        onStar={() => onStar(channel.id, true)}
-        onArchive={() => onArchive(channel.id, !isArchived)}
-        archivePending={archivePending}
-      />
-    </AppContextMenu>
   );
 }
 

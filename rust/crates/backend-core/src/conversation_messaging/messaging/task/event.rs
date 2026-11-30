@@ -24,6 +24,8 @@ use crate::foundation::identity::{AgentId, UserId};
 pub enum TaskEventKind {
     Create,
     Claim,
+    /// Someone made a participant the assignee; status unchanged.
+    Assign,
     Unclaim,
     Status,
     Edit,
@@ -61,6 +63,7 @@ impl TaskEventKind {
         match self {
             TaskEventKind::Create => "task_create",
             TaskEventKind::Claim => "task_claim",
+            TaskEventKind::Assign => "task_assign",
             TaskEventKind::Unclaim => "task_unclaim",
             TaskEventKind::Status => "task_status",
             TaskEventKind::Edit => "task_edit",
@@ -304,6 +307,28 @@ pub fn compose_claim_event(facts: &TaskEventFacts) -> TaskEventMessage {
     }
 }
 
+/// Compose the `task_assign` event, which names the assignee.
+pub fn compose_assign_event(facts: &TaskEventFacts) -> TaskEventMessage {
+    let assignee = assignee_label(&facts.assignee);
+    let content = match &facts.actor {
+        TaskSystemActor::Agent { names, .. } => format!(
+            "@{} assigned task #{} to @{}",
+            names.content_name(),
+            facts.task_number.get(),
+            assignee
+        ),
+        TaskSystemActor::User { .. } => format!(
+            "task #{} assigned to @{} (by user)",
+            facts.task_number.get(),
+            assignee
+        ),
+    };
+    TaskEventMessage {
+        content,
+        metadata: metadata_json(TaskEventKind::Assign, facts, &Map::new()).to_string(),
+    }
+}
+
 /// Compose an `unclaim` event. An AGENT unclaim is `task #N unclaimed (was
 /// @<prev>)` where `prev` is the assignee the clear removed; a HUMAN unclaim is
 /// `task #N unassigned (by user)`. `prior_assignee_name` carries the removed agent's
@@ -402,6 +427,21 @@ mod tests {
             compose_status_event(&facts).content,
             "task #7 → in_progress (by @alice)"
         );
+    }
+
+    #[test]
+    fn assign_names_the_assignee_for_either_actor() {
+        assert_eq!(
+            compose_assign_event(&agent_facts()).content,
+            "@alice assigned task #7 to @norman"
+        );
+        assert_eq!(
+            compose_assign_event(&user_actor(agent_facts())).content,
+            "task #7 assigned to @norman (by user)"
+        );
+        let metadata: Value =
+            serde_json::from_str(&compose_assign_event(&agent_facts()).metadata).unwrap();
+        assert_eq!(metadata["subtype"], "task_assign");
     }
 
     #[test]

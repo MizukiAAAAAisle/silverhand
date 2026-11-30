@@ -5,6 +5,9 @@ use std::{collections::HashSet, path::Path, time::Duration};
 
 use crate::foundation::agent_lifecycle_sql::{agent_materialized, agent_transition_clear};
 use serde::Serialize;
+use silverhand_backend_core::conversation_messaging::messaging::collaboration::message_options::{
+    MessageOptionsState, OptionMode,
+};
 use silverhand_backend_core::{
     conversation_messaging::messaging::{
         FromKind, MessageContent, MessageId, NotificationId, ReferencePositions,
@@ -101,7 +104,7 @@ impl SqliteRuntimeDeliveryStore {
             return Ok(None);
         }
         let Some(agent_row) = sqlx::query(
-            "SELECT a.name, a.runtime, a.model, a.reasoning_effort, a.fast_mode,
+            "SELECT a.name, a.runtime, a.model, a.reasoning_effort, a.service_tier,
                     a.host_id, a.session_scope, s.cli_session_id
                FROM agents a
                LEFT JOIN agent_runtime_slots s
@@ -176,6 +179,9 @@ impl SqliteRuntimeDeliveryStore {
                     m.conversation_id AS message_conversation_id,
                     m.seq, m.from_kind, m.from_agent_id, m.from_user_id,
                     m.content, m.metadata, m.created_at, m.thread_root_id,
+                    mo.message_id AS options_message_id, mo.mode, mo.items, mo.answer_by_kind,
+                    mo.answer_by_id, mo.answer_by_name, mo.answer_by_display,
+                    mo.answer_option_ids, mo.answer_other, mo.answered_at,
                     recipient.id AS recipient_id, recipient.name AS recipient_name,
                     sender_agent.name AS sender_agent_name,
                     sender_host.id AS sender_host_id,
@@ -238,6 +244,7 @@ impl SqliteRuntimeDeliveryStore {
                     ) * 1440.0) AS INTEGER) AS offset_minutes
                FROM conversation_inboxes i
                JOIN messages m ON m.id = i.message_id
+               LEFT JOIN message_options mo ON mo.message_id = m.id
                JOIN agents recipient ON recipient.id = i.agent_id
                JOIN conversations c ON c.id = m.conversation_id
                LEFT JOIN workspaces w ON w.id = c.workspace_id
@@ -1602,6 +1609,12 @@ impl DaemonEventDurablePort for SqliteRuntimeDeliveryStore {
             "input".to_owned(),
             serde_json::from_str(event.input_json()).map_err(PersistenceFailure::from_source)?,
         );
+        if let Some(tool_json) = event.tool_json() {
+            object.insert(
+                "tool".to_owned(),
+                serde_json::from_str(tool_json).map_err(PersistenceFailure::from_source)?,
+            );
+        }
         let payload_json =
             serde_json::to_string(&payload).map_err(PersistenceFailure::from_source)?;
         let changed = sqlx::query("UPDATE conversation_events SET payload = ? WHERE id = ?")
@@ -1991,11 +2004,18 @@ fn activity_payload_json(
         RuntimeActivityPayload::ToolCall {
             name,
             input_json,
+            tool_json,
             tool_call_id,
         } => {
             let input = serde_json::from_str::<serde_json::Value>(input_json)
                 .map_err(PersistenceFailure::from_source)?;
-            serde_json::json!({ "name": name, "input": input, "tool_call_id": tool_call_id })
+            let mut value =
+                serde_json::json!({ "name": name, "input": input, "tool_call_id": tool_call_id });
+            if let Some(tool_json) = tool_json {
+                value["tool"] = serde_json::from_str::<serde_json::Value>(tool_json)
+                    .map_err(PersistenceFailure::from_source)?;
+            }
+            value
         }
         RuntimeActivityPayload::ToolOutput {
             name,
@@ -2126,6 +2146,18 @@ fn decode_delivery(
     let task = task_header(metadata.as_ref());
     let sender = sender_header(row, from)?;
     let omitted: i64 = row.try_get("omitted_replies").map_err(persistence)?;
+    let options = match row
+        .try_get::<Option<String>, _>("options_message_id")
+        .map_err(persistence)?
+    {
+        None => None,
+        Some(_) => Some(
+            crate::conversation_messaging::messaging::collaboration::message_options::decode_state(
+                row,
+            )
+            .map_err(PersistenceFailure::from_source)?,
+        ),
+    };
     let mut presentation = render_delivery_presentation(
         &message_id,
         &sender,
@@ -2133,7 +2165,11 @@ fn decode_delivery(
         &timestamp,
         task,
         content.as_str(),
-        &attachment_suffix(metadata.as_ref()),
+        &format!(
+            "{}{}",
+            options_suffix(&message_id, options.as_ref()),
+            attachment_suffix(metadata.as_ref())
+        ),
     );
     if omitted > 0 {
         let history = shell_single_quote(&target);
@@ -2307,7 +2343,7 @@ fn task_header(metadata: Option<&serde_json::Value>) -> Option<(i64, &str)> {
     let subtype = object.get("subtype")?.as_str()?;
     if !matches!(
         subtype,
-        "task_create" | "task_claim" | "task_unclaim" | "task_status" | "task_edit"
+        "task_create" | "task_claim" | "task_assign" | "task_unclaim" | "task_status" | "task_edit"
     ) {
         return None;
     }
@@ -2319,6 +2355,45 @@ fn task_header(metadata: Option<&serde_json::Value>) -> Option<(i64, &str)> {
             "todo" | "in_progress" | "in_review" | "done" | "closed"
         ))
     .then_some((number, status))
+}
+
+/// The options block under a question: mode, answer state, one line per option.
+fn options_suffix(message_id: &str, state: Option<&MessageOptionsState>) -> String {
+    let Some(state) = state else {
+        return String::new();
+    };
+    let options = state.options();
+    let mode = match options.mode() {
+        OptionMode::Single => "single choice",
+        OptionMode::Multi => "multiple choice",
+    };
+    let picked = |id: &str| {
+        state
+            .answer()
+            .is_some_and(|answer| answer.option_ids().iter().any(|picked| picked == id))
+    };
+    let header = match state.answer() {
+        None => format!(
+            "[Options ({mode}), unanswered — answer with `silverhand message answer --message-id {message_id} --option <id>` or `--other <text>`]"
+        ),
+        Some(answer) => format!("[Options ({mode}), answered by @{}]", answer.by().name()),
+    };
+    let mut lines: Vec<String> = options
+        .items()
+        .iter()
+        .map(|item| {
+            let mark = if picked(item.id()) {
+                "  ← answer"
+            } else {
+                ""
+            };
+            format!("  - {}: {}{mark}", item.id(), item.label())
+        })
+        .collect();
+    if let Some(other) = state.answer().and_then(|answer| answer.other()) {
+        lines.push(format!("  - other: {other}  ← answer"));
+    }
+    format!("\n\n{header}\n{}", lines.join("\n"))
 }
 
 fn attachment_suffix(metadata: Option<&serde_json::Value>) -> String {
@@ -2492,17 +2567,19 @@ async fn project_dispatch(
     let runtime: String = agent_row.try_get("runtime").map_err(persistence)?;
     let runtime = RuntimeKind::parse(&runtime)
         .ok_or_else(|| PersistenceFailure::from_source(InvalidPersistedRuntimeKind))?;
+    let env_vars =
+        crate::identity_access::agent_env::read_agent_env_on_conn(&mut *conn, agent).await?;
     let agent_spec = RuntimeAgentSpec {
         id: agent.clone(),
         name: agent_row.try_get("name").map_err(persistence)?,
         runtime,
         model: agent_row.try_get("model").map_err(persistence)?,
         reasoning_effort: agent_row.try_get("reasoning_effort").map_err(persistence)?,
-        fast_mode: agent_row
-            .try_get::<Option<i64>, _>("fast_mode")
-            .map_err(persistence)?
-            .map(|value| value != 0),
+        service_tier: agent_row
+            .try_get::<Option<String>, _>("service_tier")
+            .map_err(persistence)?,
         cli_session_id: agent_row.try_get("cli_session_id").map_err(persistence)?,
+        env_vars,
     };
     let host_id: String = agent_row.try_get("host_id").map_err(persistence)?;
     if host_id.is_empty() {
@@ -2801,6 +2878,56 @@ mod presentation_tests {
                 offset = start + end + 1;
             }
             spans
+        }
+    }
+
+    #[test]
+    fn options_suffix_matches_the_shared_fixture() {
+        use silverhand_backend_core::conversation_messaging::messaging::{
+            PrincipalIdentity,
+            collaboration::message_options::{Answerer, MessageAnswer, MessageOptions},
+        };
+        use silverhand_backend_core::foundation::identity::{AgentId, UserId};
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../../packages/shared/tests/fixtures/runtime-delivery-presentation.json"
+        ))
+        .unwrap();
+        for case in fixture["optionsCases"].as_array().unwrap() {
+            let mode = OptionMode::parse(case["options"]["mode"].as_str().unwrap()).unwrap();
+            let items = case["options"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| {
+                    (
+                        item["id"].as_str().unwrap().to_owned(),
+                        item["label"].as_str().unwrap().to_owned(),
+                    )
+                });
+            let options = MessageOptions::parse(mode, items).unwrap();
+            let answer = case["answer"].as_object().map(|answer| {
+                let by = &answer["by"];
+                let id = by["id"].as_str().unwrap();
+                let principal = match by["kind"].as_str().unwrap() {
+                    "agent" => PrincipalIdentity::Agent(AgentId::parse(id).unwrap()),
+                    _ => PrincipalIdentity::Human(UserId::parse(id).unwrap()),
+                };
+                MessageAnswer::stored(
+                    Answerer::new(
+                        principal,
+                        by["name"].as_str().unwrap().to_owned(),
+                        by["display_name"].as_str().unwrap().to_owned(),
+                    ),
+                    serde_json::from_value(answer["option_ids"].clone()).unwrap(),
+                    answer["other"].as_str().map(str::to_owned),
+                    answer["answered_at"].as_i64().unwrap(),
+                )
+            });
+            let state = MessageOptionsState::new(options, answer);
+            assert_eq!(
+                options_suffix(case["messageId"].as_str().unwrap(), Some(&state)),
+                case["expectedSuffix"].as_str().unwrap()
+            );
         }
     }
 

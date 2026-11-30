@@ -11,6 +11,15 @@ interface Options {
    *  the width into. Set on `document.documentElement` so existing
    *  `var(--name)` styles in unrelated components stay reactive. */
   cssVar?: string;
+  /** The edge the splitter sits on; a left-edge splitter widens leftward. */
+  edge?: "left" | "right";
+  /** Read when a drag starts: the width actually laid out and the most the
+   *  column can take there. A flex row may have shrunk it below its stored
+   *  width, and growing past what the neighbours can give would push it the
+   *  other way. */
+  bounds?: () => { width: number; min?: number; max: number } | null;
+  /** Each width the drag produces; `done` on release. */
+  onDrag?: (next: number, done: boolean) => void;
 }
 
 export interface ResizableWidth {
@@ -18,6 +27,8 @@ export interface ResizableWidth {
   /** Attach to a 4px splitter element on the column's right edge. */
   startResize: (e: React.PointerEvent) => void;
   isDragging: boolean;
+  /** Adopt a width set from outside; persisted only when `persist`. */
+  pin: (next: number, persist?: boolean) => void;
 }
 
 /**
@@ -36,6 +47,9 @@ export function useResizableWidth({
   min,
   max,
   cssVar,
+  edge = "right",
+  bounds,
+  onDrag,
 }: Options): ResizableWidth {
   const readStored = (): number => {
     try {
@@ -116,20 +130,27 @@ export function useResizableWidth({
   const startResize = useCallback(
     (e: React.PointerEvent) => {
       e.preventDefault();
+      const laid = bounds?.() ?? null;
+      const ceiling = laid ? Math.max(min, Math.min(max, laid.max)) : max;
       dragOriginX.current = e.clientX;
-      dragOriginWidth.current = widthRef.current;
+      dragOriginWidth.current = laid ? Math.min(widthRef.current, laid.width) : widthRef.current;
+      // A column the row has already squeezed below `min` must not jump wider
+      // on the first move.
+      const floor = Math.min(Math.max(min, laid?.min ?? min), dragOriginWidth.current);
       setDragging(true);
 
       const onMove = (ev: PointerEvent): void => {
-        const dx = ev.clientX - dragOriginX.current;
-        const next = Math.max(min, Math.min(max, dragOriginWidth.current + dx));
+        const dx = (ev.clientX - dragOriginX.current) * (edge === "left" ? -1 : 1);
+        const next = Math.max(floor, Math.min(ceiling, dragOriginWidth.current + dx));
         scheduleCssWidth(next);
+        onDrag?.(next, false);
       };
       const onUp = (): void => {
         flushCssWidth();
         const next = widthRef.current;
         setWidth(next);
         persistWidth(next);
+        onDrag?.(next, true);
         setDragging(false);
         document.removeEventListener("pointermove", onMove);
         document.removeEventListener("pointerup", onUp);
@@ -144,8 +165,17 @@ export function useResizableWidth({
       document.body.style.cursor = "col-resize";
       document.body.style.userSelect = "none";
     },
-    [flushCssWidth, max, min, persistWidth, scheduleCssWidth],
+    [bounds, edge, flushCssWidth, max, min, onDrag, persistWidth, scheduleCssWidth],
   );
 
-  return { width, startResize, isDragging: dragging };
+  const pin = useCallback(
+    (next: number, persist = false): void => {
+      widthRef.current = next;
+      setWidth(next);
+      if (persist) persistWidth(next);
+    },
+    [persistWidth],
+  );
+
+  return { width, startResize, isDragging: dragging, pin };
 }

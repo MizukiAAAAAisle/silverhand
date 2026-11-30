@@ -33,6 +33,8 @@ use tracing::Instrument;
 const CLI_TRACE_PATH: &str = "/internal/agents/{aid}/cli-trace";
 const AVATAR_PATH: &str = "/internal/agents/{aid}/avatar";
 const REACTION_PATH: &str = "/internal/agents/{aid}/react-message";
+const ANSWER_PATH: &str = "/internal/agents/{aid}/answer-message";
+const OPTIONS_PATH: &str = "/internal/agents/{aid}/message-options";
 const ATTACHMENTS_PATH: &str = "/internal/agents/{aid}/attachments";
 const ATTACHMENT_PATH: &str = "/internal/agents/{aid}/attachments/{attachment_id}";
 const ATTACHMENT_LOCATE_PATH: &str = "/internal/agents/{aid}/attachments/{attachment_id}/locate";
@@ -46,6 +48,9 @@ pub const CLI_INVOKE_PRODUCTION_PERIMETER: &[(CliInvokeMethod, &str)] = &[
     (CliInvokeMethod::Post, "/internal/agents/{aid}/send-message"),
     (CliInvokeMethod::Post, REACTION_PATH),
     (CliInvokeMethod::Delete, REACTION_PATH),
+    (CliInvokeMethod::Post, ANSWER_PATH),
+    (CliInvokeMethod::Delete, ANSWER_PATH),
+    (CliInvokeMethod::Post, OPTIONS_PATH),
     (CliInvokeMethod::Post, ATTACHMENTS_PATH),
     (CliInvokeMethod::Patch, ATTACHMENT_PATH),
     (CliInvokeMethod::Get, ATTACHMENT_LOCATE_PATH),
@@ -70,6 +75,7 @@ pub const CLI_INVOKE_PRODUCTION_PERIMETER: &[(CliInvokeMethod, &str)] = &[
     (CliInvokeMethod::Post, "/internal/agents/{aid}/members"),
     (CliInvokeMethod::Post, "/internal/agents/{aid}/tasks/create"),
     (CliInvokeMethod::Post, "/internal/agents/{aid}/tasks/claim"),
+    (CliInvokeMethod::Post, "/internal/agents/{aid}/tasks/assign"),
     (
         CliInvokeMethod::Post,
         "/internal/agents/{aid}/tasks/unclaim",
@@ -154,6 +160,30 @@ const ROUTES: &[RouteDescriptor] = &[
         "message",
         "react",
         "react-message",
+        &[],
+    ),
+    route(
+        CliInvokeMethod::Post,
+        ANSWER_PATH,
+        "message",
+        "answer",
+        "answer-message",
+        &[],
+    ),
+    route(
+        CliInvokeMethod::Delete,
+        ANSWER_PATH,
+        "message",
+        "answer",
+        "answer-message",
+        &[],
+    ),
+    route(
+        CliInvokeMethod::Post,
+        OPTIONS_PATH,
+        "message",
+        "options update",
+        "message-options",
         &[],
     ),
     route(
@@ -274,6 +304,14 @@ const ROUTES: &[RouteDescriptor] = &[
         "task",
         "claim",
         "tasks/claim",
+        &[],
+    ),
+    route(
+        CliInvokeMethod::Post,
+        "/internal/agents/{aid}/tasks/assign",
+        "task",
+        "assign",
+        "tasks/assign",
         &[],
     ),
     route(
@@ -835,7 +873,7 @@ mod tests {
                 left.path
             );
         }
-        assert_eq!(ROUTES.len(), 32);
+        assert_eq!(ROUTES.len(), 36);
         let mut accounted: Vec<_> = ROUTES
             .iter()
             .map(|route| (route.method, route.path))

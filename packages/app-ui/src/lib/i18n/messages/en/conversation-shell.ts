@@ -1,4 +1,5 @@
 export const conversationShell = {
+  closeHalf: "Close {name}",
   closeSidePane: "Close side pane",
   attachments: "Attachments",
   filterAttachmentsByTime: "Filter attachments by time",
@@ -68,6 +69,8 @@ export const conversationShell = {
   zoomLevel: "Zoom level",
   zoomIn: "Zoom in",
   openInDefaultApp: "Open in default app",
+  openInMainPane: "Open in main pane",
+  openInSidePanel: "Open in side panel",
   open: "Open",
   download: "Download",
   loadingAttachmentPreview: "Loading attachment preview",
@@ -95,8 +98,6 @@ export const conversationShell = {
   opensChannelSettings: "Opens channel settings",
   searchThisChannel: "Search this channel",
   threadsUnread: "Threads (unread)",
-  exitFullScreen: "Exit full screen",
-  fullScreen: "Full screen",
   closed: "Closed",
   thread: "Thread",
   more: "More",

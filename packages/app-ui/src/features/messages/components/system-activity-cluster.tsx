@@ -1,11 +1,10 @@
 import dayjs from "dayjs";
-import { memo, useState } from "react";
+import { memo } from "react";
 import type { MessageDto, UserDto } from "@silverhand/shared";
 import { SystemMessage } from "./system-message";
 import type { ChannelReference } from "./channel-ref";
 import type { WorkspaceChannelReference } from "./conversation-ref";
 import { foldTaskRuns } from "../model/fold-task-runs";
-import { t } from "@/lib/i18n";
 
 /**
  * Activity cluster — renders a contiguous run of low-priority system
@@ -41,6 +40,7 @@ import { t } from "@/lib/i18n";
  */
 export interface SystemActivityClusterProps {
   messages: MessageDto[];
+  locateMessageId?: string | null;
   jumpMessageId?: string | null;
   conversationRefsById?: Map<string, WorkspaceChannelReference>;
   onOpenConversationRef?: (id: string) => void;
@@ -51,6 +51,7 @@ export interface SystemActivityClusterProps {
 
 export const SystemActivityCluster = memo(function SystemActivityCluster({
   messages,
+  locateMessageId,
   jumpMessageId,
   ...rowProps
 }: SystemActivityClusterProps): JSX.Element {
@@ -60,11 +61,8 @@ export const SystemActivityCluster = memo(function SystemActivityCluster({
         <TaskEventFoldRow
           key={fold.key}
           events={fold.events}
-          jumpMessageId={
-            jumpMessageId && fold.events.some((event) => event.id === jumpMessageId)
-              ? jumpMessageId
-              : null
-          }
+          locateMessageId={locateMessageId}
+          jumpMessageId={jumpMessageId}
           {...rowProps}
         />
       ))}
@@ -72,54 +70,28 @@ export const SystemActivityCluster = memo(function SystemActivityCluster({
   );
 });
 
-type RowProps = Omit<SystemActivityClusterProps, "messages" | "jumpMessageId">;
+type RowProps = Omit<SystemActivityClusterProps, "messages" | "locateMessageId" | "jumpMessageId">;
 
-/** One task's consecutive events as their latest line. Earlier events open under
- *  it, with their times, from the count at the end of the line. A jump target
- *  inside the fold forces it open so the flashing event is on screen, without
- *  touching the folds the jump does not point at. */
+/** Show one line per task run. During an explicit jump, render its exact event
+ * so the stream can locate and flash it. The full sequence lives in Task History. */
 function TaskEventFoldRow({
   events,
+  locateMessageId,
   jumpMessageId,
   ...rowProps
-}: RowProps & { events: MessageDto[]; jumpMessageId?: string | null }) {
-  const [manualOpen, setOpen] = useState(false);
-  const latest = events[events.length - 1]!;
-  const folded = events.length > 1;
-  const jumpInFold = jumpMessageId != null && events.some((event) => event.id === jumpMessageId);
-  const open = manualOpen || jumpInFold;
-  const earlier = events.slice(0, -1);
+}: RowProps & {
+  events: MessageDto[];
+  locateMessageId?: string | null;
+  jumpMessageId?: string | null;
+}) {
+  const targetId = locateMessageId ?? jumpMessageId;
+  const target = targetId == null ? undefined : events.find(({ id }) => id === targetId);
+  const event = target ?? events[events.length - 1]!;
 
   return (
-    <div data-activity-fold={folded ? (open ? "open" : "closed") : "single"}>
-      <div data-activity-row className="relative">
-        <ActivityTime at={latest.created_at} />
-        <SystemMessage message={latest} jumpFlash={latest.id === jumpMessageId} {...rowProps} />
-        {folded ? (
-          <button
-            type="button"
-            data-activity-fold-toggle
-            aria-expanded={open}
-            onClick={() => setOpen((value) => !value)}
-          >
-            {t("messages.activityRecords", { count: events.length })}
-          </button>
-        ) : null}
-      </div>
-      {folded && open ? (
-        <div data-activity-history>
-          {earlier.map((event) => (
-            <div key={event.id} data-activity-row className="relative">
-              <ActivityTime at={event.created_at} />
-              <SystemMessage
-                message={event}
-                jumpFlash={event.id === jumpMessageId}
-                {...rowProps}
-              />
-            </div>
-          ))}
-        </div>
-      ) : null}
+    <div data-activity-row className="relative">
+      <ActivityTime at={event.created_at} />
+      <SystemMessage message={event} jumpFlash={event.id === jumpMessageId} {...rowProps} />
     </div>
   );
 }

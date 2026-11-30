@@ -10,6 +10,13 @@
 import {
   AUTH_TOKEN_HEADER,
   internalPaths,
+  type AgentAnswerMessageInput,
+  type AgentUpdateMessageOptionsInput,
+  type AgentWithdrawMessageAnswerInput,
+  type MessageAnswerWithdrawAck,
+  type MessageAnswerAck,
+  type MessageOptions,
+  type MessageOptionsUpdateAck,
   type AgentListChannelsDto,
   type AgentCreateChannelInput,
   type AgentFollowThreadInput,
@@ -40,6 +47,7 @@ import {
   type TaskDetailDto,
   type TaskEditResult,
   type TaskMutationResult,
+  type AssignTaskInput,
   type TaskStatus,
   type TaskSummaryDto,
 } from '@silverhand/shared';
@@ -103,6 +111,7 @@ export class BackendClient {
     stale_event_id?: string;
     stale_resolution_reason?: AgentSendStaleResolutionReason;
     freshness_bypass?: boolean;
+    options?: MessageOptions;
     attachment_ids?: string[];
   }): Promise<{
     message_id: string;
@@ -140,6 +149,18 @@ export class BackendClient {
       internalPaths.agentReactMessage(this.env.agentId),
       { message_id: input.message_id, emoji: input.emoji },
     );
+  }
+
+  answerMessage(input: AgentAnswerMessageInput): Promise<MessageAnswerAck> {
+    return this.request('POST', internalPaths.agentAnswerMessage(this.env.agentId), input);
+  }
+
+  withdrawMessageAnswer(input: AgentWithdrawMessageAnswerInput): Promise<MessageAnswerWithdrawAck> {
+    return this.request('DELETE', internalPaths.agentAnswerMessage(this.env.agentId), input);
+  }
+
+  updateMessageOptions(input: AgentUpdateMessageOptionsInput): Promise<MessageOptionsUpdateAck> {
+    return this.request('POST', internalPaths.agentUpdateMessageOptions(this.env.agentId), input);
   }
 
   /** Voluntarily follow a reply cluster (subscription, not permission;
@@ -242,6 +263,10 @@ export class BackendClient {
 
   claimTasks(input: ClaimTasksInput): Promise<ClaimTasksResult> {
     return this.request('POST', internalPaths.agentClaimConversationTasks(this.env.agentId), input);
+  }
+
+  assignTask(input: AssignTaskInput): Promise<TaskMutationResult> {
+    return this.request('POST', internalPaths.agentAssignConversationTask(this.env.agentId), input);
   }
 
   unclaimTask(input: {

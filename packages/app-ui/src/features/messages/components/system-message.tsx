@@ -10,6 +10,7 @@ import type { WorkspaceChannelReference } from "./conversation-ref";
 import { type SystemMessageRenderer, GenericNarrationFallback } from "./system-message/shared";
 import { ScheduleFireRow } from "./system-message/schedule-fire";
 import { TaskEventRow } from "./system-message/task-event";
+import { MessageAnswerRow, MessageAnswerWithdrawnRow } from "./system-message/message-answer";
 import {
   ChannelContextCard,
   ChildContextCard,
@@ -32,6 +33,7 @@ interface SystemMessageProps {
   channelsByName?: Map<string, ChannelReference | null>;
   onOpenChannelRef?: (channelId: string) => void;
   humansByName?: Map<string, UserDto>;
+  onLocateMessage?: (messageId: string) => void;
 }
 
 /**
@@ -120,6 +122,7 @@ const systemMessageRenderers: Record<SystemSubtype, SystemMessageRenderer> = {
   // muted narration without the structured chip/pill presentation.
   task_create: TaskEventRow,
   task_claim: TaskEventRow,
+  task_assign: TaskEventRow,
   task_unclaim: TaskEventRow,
   task_status: TaskEventRow,
   // task_edit (#task:1531): a title/content definition change — same row
@@ -146,6 +149,8 @@ const systemMessageRenderers: Record<SystemSubtype, SystemMessageRenderer> = {
   conversation_member_added: ConversationMemberChangeRow,
   conversation_member_removed: ConversationMemberChangeRow,
   mention_cc: MentionCcCard,
+  message_answer: MessageAnswerRow,
+  message_answer_withdrawn: MessageAnswerWithdrawnRow,
 };
 
 /**

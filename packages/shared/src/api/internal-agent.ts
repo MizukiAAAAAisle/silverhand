@@ -11,6 +11,7 @@ import { ChannelTitleSchema } from './conversation.js';
 import { UnresolvedReferencesSchema } from './message-reference.js';
 import { MessageAttachmentIdsInputSchema, hasMessagePayload } from './_zod-helpers.js';
 import { AttachmentSnapshotSchema } from './attachment.js';
+import { MessageAnswerDtoSchema, MessageOptionsSchema } from './message-options.js';
 import type { MessageAuthorDto } from './message-author.js';
 import { ReactionAggregateDtoSchema } from './reactions.js';
 
@@ -72,6 +73,12 @@ export const AgentSendMessageInputSchema = z
      *  Server validates each id belongs to the same channel as the
      *  resolved target conversation. */
     attachment_ids: MessageAttachmentIdsInputSchema,
+    /** Answer options readers can pick from (#task:3143). Requires text. */
+    options: MessageOptionsSchema.optional(),
+  })
+  .refine((input) => input.options === undefined || input.content.trim().length > 0, {
+    message: 'a message with options must include text',
+    path: ['content'],
   })
   .refine(hasMessagePayload, {
     message: 'message must include text or at least one attachment',
@@ -387,6 +394,9 @@ export const ReadHistoryMessageSchema = z.object({
    *  also see the result — docs/reactions-design.md §5.2. */
   reactions: z.array(ReactionAggregateDtoSchema).nullable(),
   content: z.string().optional(),
+  /** Present only on a message that carries answer options. */
+  options: MessageOptionsSchema.optional(),
+  answer: MessageAnswerDtoSchema.nullable().optional(),
 });
 export type ReadHistoryMessage = z.infer<typeof ReadHistoryMessageSchema>;
 
@@ -536,7 +546,6 @@ export const AgentSearchMessagesInputSchema = z
   // loudly. Stripping them would silently narrow a caller's intended
   // workspace/channel search down to the calling conversation — the same
   // silent last-wins the selector-only model exists to remove.
-  .strict()
   .superRefine((v, ctx) => {
     const selectors = [
       v.current_workspace ? 'current_workspace' : null,
@@ -561,6 +570,9 @@ export const AgentSearchMessageHitSchema = z.object({
   sender: MessageSenderRefSchema.nullable(),
   excerpt: z.string(),
   match_offset: z.number().int().nonnegative(),
+  /** Present only on a message that carries answer options. */
+  options: MessageOptionsSchema.optional(),
+  answer: MessageAnswerDtoSchema.nullable().optional(),
 });
 export type AgentSearchMessageHit = z.infer<typeof AgentSearchMessageHitSchema>;
 
@@ -585,38 +597,34 @@ export type AgentSearchMessagesDto = z.infer<typeof AgentSearchMessagesDtoSchema
 // invocation can still be reported. The backend never echoes anything
 // back beyond `{ ok: true }`.
 
-export const CliTraceInputSchema = z
-  .object({
-    /** `silverhand <noun>...` if the noun parsed. */
-    noun: z.string().max(64).optional(),
-    /** `silverhand <noun> <verb>...` if both parsed. */
-    verb: z.string().max(64).optional(),
-    /** Names of the flags observed on the command line. NEVER values. */
-    flags_seen: z.array(z.string().max(64)).max(64).optional(),
-    /** Stable error code from the CLI, e.g. `validation_error`. */
-    error_code: z.string().max(64).optional(),
-    /** Optional descriptive sub-classification of `error_code`, e.g.
-     *  `flag_removed`, `unexpected_arguments`. Wide string here (not a
-     *  closed enum) so the CLI can introduce new subkinds without a
-     *  shared schema bump; the CLI-side `ErrorSubkind` union is the
-     *  source of truth. NEVER values. */
-    error_subkind: z.string().max(64).optional(),
-    /** First line of the user-facing error message (truncated). */
-    error_message: z.string().max(500).optional(),
-    /** Wall time from CLI start to error throw, in milliseconds. */
-    duration_ms: z.number().nonnegative().optional(),
-  })
-  .strict();
+export const CliTraceInputSchema = z.object({
+  /** `silverhand <noun>...` if the noun parsed. */
+  noun: z.string().max(64).optional(),
+  /** `silverhand <noun> <verb>...` if both parsed. */
+  verb: z.string().max(64).optional(),
+  /** Names of the flags observed on the command line. NEVER values. */
+  flags_seen: z.array(z.string().max(64)).max(64).optional(),
+  /** Stable error code from the CLI, e.g. `validation_error`. */
+  error_code: z.string().max(64).optional(),
+  /** Optional descriptive sub-classification of `error_code`, e.g.
+   *  `flag_removed`, `unexpected_arguments`. Wide string here (not a
+   *  closed enum) so the CLI can introduce new subkinds without a
+   *  shared schema bump; the CLI-side `ErrorSubkind` union is the
+   *  source of truth. NEVER values. */
+  error_subkind: z.string().max(64).optional(),
+  /** First line of the user-facing error message (truncated). */
+  error_message: z.string().max(500).optional(),
+  /** Wall time from CLI start to error throw, in milliseconds. */
+  duration_ms: z.number().nonnegative().optional(),
+});
 export type CliTraceInput = z.infer<typeof CliTraceInputSchema>;
 
 export const CliTraceOutputSchema = z.object({ ok: z.literal(true) });
 export type CliTraceOutput = z.infer<typeof CliTraceOutputSchema>;
 
-export const ConversationLogDebugInputSchema = z
-  .object({
-    enabled: z.boolean(),
-  })
-  .strict();
+export const ConversationLogDebugInputSchema = z.object({
+  enabled: z.boolean(),
+});
 export type ConversationLogDebugInput = z.infer<typeof ConversationLogDebugInputSchema>;
 
 export const ConversationLogDebugStatusSchema = z.object({

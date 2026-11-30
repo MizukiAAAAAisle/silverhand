@@ -1,37 +1,27 @@
 import type { DirectMessageTarget } from "@/features/direct-pairs/target";
 import type { AppSection } from "@/components/layout/nav-rail";
-import type { MembershipState } from "@/features/channels/membership";
 import type { JumpPhase } from "@/features/channels/message-jump-phase";
 import type { MessageJumpTarget } from "@/features/channels/use-message-jump-controller";
 import type { UnreadCounts } from "@/features/attention/notifications";
 import type { WorkspaceListItem } from "@/features/workspaces/hooks";
 import type { SidebarPane } from "@/hooks/use-sidebar-pane";
-import type {
-  ConversationPointer,
-  SecondaryDescriptor,
-} from "@/features/conversation-shell/model/secondary-pane";
 import type { ChatView, RouteState, useNav } from "@/router";
-import type {
-  AgentDto,
-  AttachmentSnapshot,
-  AttentionBadgeRollupDto,
-  SavedMessageDto,
-} from "@silverhand/shared";
-import type { ConversationPanesModel } from "./pane-render-models";
+import type { AgentDto, AttentionBadgeRollupDto, SavedMessageDto } from "@silverhand/shared";
+import type { ConversationContent } from "./conversation-content";
+
+/** Conversation pointer used by the read-cursor selector. */
+export interface ConversationPointer {
+  id: string;
+  rosterPolicy: "open" | "fixed";
+}
 
 export interface ConversationShellSignals {
   attentionBadges: AttentionBadgeRollupDto | undefined;
   unreadCounts: UnreadCounts | undefined;
 }
 
-export interface PaneAttachmentRequest {
-  conversationId: string;
-  attachment: AttachmentSnapshot;
-}
-
 export interface PaneReadModel {
   primaryPointer: ConversationPointer | null;
-  parentChannelMembership: MembershipState;
   hasChannelNamespace: boolean;
   deferredChannelId: string | null;
 }
@@ -41,6 +31,7 @@ export interface PaneJumpModel {
   isPrimePendingFor: (channelId: string, messageId: string) => boolean;
   primePhaseFor: (channelId: string, messageId: string) => JumpPhase | null;
   handleJumpToMessage: (target: MessageJumpTarget) => boolean;
+  clearJump: () => void;
 }
 
 export interface ChatShellModel {
@@ -90,13 +81,11 @@ export interface ConversationAppModel {
     workspaceId: string | undefined,
     channelId?: string | null,
   ) => string | null;
-  secondaryDescriptor: SecondaryDescriptor | null;
-  routeFullscreen: boolean;
 }
 
 export interface ConversationShellModel {
   chat: ChatShellModel;
   activity: ActivityShellModel;
-  panes: ConversationPanesModel;
+  content: ConversationContent;
   app: ConversationAppModel;
 }

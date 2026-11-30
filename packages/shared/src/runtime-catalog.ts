@@ -1,4 +1,10 @@
-import { type ReasoningEffort, type RuntimeKind } from './db/schema.js';
+import {
+  ReasoningEffortTokenSchema,
+  ServiceTierSchema,
+  type ReasoningEffort,
+  type RuntimeKind,
+  type ServiceTier,
+} from './db/schema.js';
 
 /**
  * Single source of truth for per-runtime UI facts.
@@ -28,30 +34,16 @@ export interface RuntimeCatalogEntry {
    */
   selectable: boolean;
   /**
-   * User-facing reasoning-effort options for this runtime, in display
-   * order (empty = no Reasoning control). These are the per-runtime
-   * allowed values (lowercase tokens) stored + passed to the driver
-   * verbatim — the AUTHORITATIVE and SOLE allowlist of what this runtime
-   * accepts. The shared `ReasoningEffort` type is only a bounded opaque
-   * token (structure, not semantics); it grants no legality. This is the
-   * runtime baseline; `reasoningEffortOptionsByModel` may replace it for a
-   * verified model. Keeping the allowed set here means a value legal for
-   * one runtime/model (e.g. qoder's `none`, Codex's model-specific `ultra`)
-   * cannot leak into another runtime or model picker.
+   * This runtime's effort vocabulary, in display order (empty = no Reasoning
+   * control). UI fallback when the CLI reports no per-model efforts; writes check
+   * only token shape, and the CLI decides whether a model accepts a value.
    */
   reasoningEffortOptions: readonly ReasoningEffort[];
   /**
-   * Full replacement option lists for models whose effort capability differs
-   * from the runtime baseline. Default and unlisted models outside approved families use the
-   * baseline: free-text model ids are open-ended, so Silverhand must not
-   * promise a model-specific effort without an explicit capability entry.
+   * Service tiers offered when the CLI reports none for a model (empty = no
+   * Speed control). Writes check only token shape; the CLI decides the rest.
    */
-  reasoningEffortOptionsByModel?: Readonly<Record<string, readonly ReasoningEffort[]>>;
-  /** Approved model families: matches the exact family or a nonempty `family-*`
-   * suffix. Exact model entries take precedence; unrelated names use baseline. */
-  reasoningEffortOptionsByModelFamily?: Readonly<Record<string, readonly ReasoningEffort[]>>;
-  /** Whether the runtime accepts the persisted fast-mode tri-state. */
-  supportsFastMode: boolean;
+  serviceTierOptions: readonly ServiceTier[];
   /**
    * Profile MCP servers load at spawn for this runtime. Source of truth
    * is the host spawn loader (`mcp-spawn.ts`); this mirrors it and a
@@ -83,8 +75,8 @@ const CATALOG: Record<RuntimeKind, RuntimeCatalogEntry> = {
     label: 'Claude',
     cliLabel: 'Claude Code',
     selectable: true,
-    reasoningEffortOptions: [],
-    supportsFastMode: false,
+    reasoningEffortOptions: ['low', 'medium', 'high', 'xhigh', 'max'],
+    serviceTierOptions: [],
     supportsProfileMcp: true,
     modelSuggestions: [],
   },
@@ -93,25 +85,15 @@ const CATALOG: Record<RuntimeKind, RuntimeCatalogEntry> = {
     label: 'Codex',
     cliLabel: 'Codex CLI',
     selectable: true,
-    reasoningEffortOptions: ['low', 'medium', 'high', 'xhigh'],
-    // 5.6 remains exact-model gated. Shiki approved the GPT-6 family for
-    // Max/Ultra; its family boundary must not match gpt-60 or proxy aliases.
-    reasoningEffortOptionsByModel: {
-      'gpt-6.1-sol': ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
-      'gpt-6.1-terra': ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
-      'gpt-5.6-sol': ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
-      'gpt-5.6-terra': ['low', 'medium', 'high', 'xhigh', 'max'],
-      'gpt-5.6-luna': ['low', 'medium', 'high', 'xhigh', 'max'],
-    },
-    reasoningEffortOptionsByModelFamily: {
-      'gpt-6': ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
-    },
-    supportsFastMode: true,
+    reasoningEffortOptions: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+    serviceTierOptions: ['default', 'priority'],
     supportsProfileMcp: true,
     // Suggested model ids for the Model combobox. Free text still accepted;
     // these are quick-picks only (no `defaultModel` — codex has no forced
     // create-time default).
     modelSuggestions: [
+      'gpt-6.2-sol',
+      'gpt-6.2-astra',
       'gpt-6.1-sol',
       'gpt-6.1-terra',
       'gpt-6-astra',
@@ -127,7 +109,7 @@ const CATALOG: Record<RuntimeKind, RuntimeCatalogEntry> = {
     selectable: true,
     // qoder's full allowed set (known from the qodercli binary).
     reasoningEffortOptions: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
-    supportsFastMode: false,
+    serviceTierOptions: [],
     supportsProfileMcp: true,
     // The five capability tiers from `qodercli --list-models`. Specific
     // model ids (Qwen*/GLM*/DeepSeek*/Kimi*/MiniMax*) go through free
@@ -141,7 +123,7 @@ const CATALOG: Record<RuntimeKind, RuntimeCatalogEntry> = {
     cliLabel: 'OpenCode',
     selectable: true,
     reasoningEffortOptions: [],
-    supportsFastMode: false,
+    serviceTierOptions: [],
     // Profile MCP rides the deep-merged OPENCODE_CONFIG_CONTENT env seam
     // (#task:1405) — the same additive layer claude/codex/qoder get, so
     // opencode reaches parity rather than shipping uniquely weaker.
@@ -154,7 +136,7 @@ const CATALOG: Record<RuntimeKind, RuntimeCatalogEntry> = {
     cliLabel: 'Pi',
     selectable: true,
     reasoningEffortOptions: ['off', 'minimal', 'low', 'medium', 'high'],
-    supportsFastMode: false,
+    serviceTierOptions: [],
     // User-installed Pi extensions remain enabled. This flag describes only
     // Silverhand profile-config injection, which needs an extension contract.
     supportsProfileMcp: false,
@@ -165,11 +147,21 @@ const CATALOG: Record<RuntimeKind, RuntimeCatalogEntry> = {
     label: 'Grok',
     cliLabel: 'Grok Build',
     selectable: true,
-    reasoningEffortOptions: ['low', 'medium', 'high'],
-    reasoningEffortOptionsByModel: { 'grok-4.6': ['low', 'medium', 'high', 'xhigh'] },
-    supportsFastMode: false,
+    reasoningEffortOptions: ['low', 'medium', 'high', 'xhigh'],
+    serviceTierOptions: [],
     supportsProfileMcp: true,
     modelSuggestions: ['grok-4.6', 'grok-4.5'],
+  },
+  antigravity: {
+    kind: 'antigravity',
+    label: 'Antigravity',
+    cliLabel: 'Antigravity CLI',
+    selectable: true,
+    // Per-model levels come from discovery; models without a thinking option list none.
+    reasoningEffortOptions: ['low', 'medium', 'high'],
+    serviceTierOptions: [],
+    supportsProfileMcp: true,
+    modelSuggestions: [],
   },
   cursor: {
     kind: 'cursor',
@@ -177,7 +169,7 @@ const CATALOG: Record<RuntimeKind, RuntimeCatalogEntry> = {
     cliLabel: 'Cursor',
     selectable: false,
     reasoningEffortOptions: [],
-    supportsFastMode: false,
+    serviceTierOptions: [],
     supportsProfileMcp: false,
     modelSuggestions: [],
   },
@@ -187,7 +179,7 @@ const CATALOG: Record<RuntimeKind, RuntimeCatalogEntry> = {
     cliLabel: 'Gemini',
     selectable: false,
     reasoningEffortOptions: [],
-    supportsFastMode: false,
+    serviceTierOptions: [],
     supportsProfileMcp: false,
     modelSuggestions: [],
   },
@@ -206,6 +198,7 @@ const RUNTIME_ORDER: readonly RuntimeKind[] = [
   'opencode',
   'pi',
   'grok',
+  'antigravity',
   'cursor',
   'gemini',
 ];
@@ -244,61 +237,30 @@ export function runtimeSupportsReasoningEffort(kind: RuntimeKind): boolean {
   return CATALOG[kind].reasoningEffortOptions.length > 0;
 }
 
-/** Model-aware reasoning options. The runtime baseline is the safe fallback
- * for driver-default, custom, and future model ids whose capability has not
- * been explicitly verified, either individually or as an approved family. */
-export function reasoningEffortOptionsForRuntime(
+/** True when the runtime exposes the Speed control. */
+export function runtimeSupportsServiceTier(kind: RuntimeKind): boolean {
+  return CATALOG[kind].serviceTierOptions.length > 0;
+}
+
+/** Null delegates to the CLI default. */
+export function serviceTierValidForRuntime(
   kind: RuntimeKind,
-  model: string | null | undefined,
-): readonly ReasoningEffort[] {
-  const entry = CATALOG[kind];
-  const modelId = model?.trim();
-  if (!modelId) return entry.reasoningEffortOptions;
-  const exact = entry.reasoningEffortOptionsByModel?.[modelId];
-  if (exact) return exact;
-  for (const [family, options] of Object.entries(entry.reasoningEffortOptionsByModelFamily ?? {})) {
-    if (
-      modelId === family ||
-      (modelId.startsWith(`${family}-`) && modelId.length > family.length + 1)
-    )
-      return options;
-  }
-  return entry.reasoningEffortOptions;
+  value: ServiceTier | null | undefined,
+): boolean {
+  if (value === null || value === undefined) return true;
+  return runtimeSupportsServiceTier(kind) && ServiceTierSchema.safeParse(value).success;
 }
 
-/** True when the runtime exposes the fast-mode control. */
-export function runtimeSupportsFastMode(kind: RuntimeKind): boolean {
-  return CATALOG[kind].supportsFastMode;
-}
-
-/**
- * Domain invariant: a stored `reasoning_effort` must be `null` (unset) OR a
- * token this runtime/model pair actually supports (per its catalog options).
- * The UI picker only offers valid values, but this is the AUTHORITATIVE check
- * every write boundary enforces — create/switch (schema superRefine) and
- * update (`normalizeRuntimeTuning`) — so a direct-API call or a runtime switch
- * can't persist e.g. qoder's `none` onto a codex agent (which would then
- * forward an out-of-range token to the codex driver). Keeping the rule here —
- * beside the options it reads — means every write boundary shares one
- * definition instead of hand-copied allowlists.
- */
+/** Null delegates to the runtime default. Any well-formed token is admitted on a
+ * runtime with a Reasoning control; the CLI decides what a model accepts. */
 export function reasoningEffortValidForRuntime(
   kind: RuntimeKind,
   value: ReasoningEffort | null | undefined,
-  model?: string | null,
 ): boolean {
   if (value === null || value === undefined) return true;
-  return reasoningEffortOptionsForRuntime(kind, model).includes(value);
-}
-
-/** True when `value` is part of the runtime's HISTORICAL baseline — the set
- *  every daemon (old or new) accepts without any capability proof. A
- *  non-baseline value (e.g. Codex `ultra`) is an EXTENSION the backend only
- *  sends when the target host's daemon advertises `runtime.codex.reasoning.v1`;
- *  product validity (which model may use it) is enforced by the static product
- *  table (`reasoningEffortOptionsByModel`). */
-export function isBaselineReasoningEffort(kind: RuntimeKind, value: ReasoningEffort): boolean {
-  return CATALOG[kind].reasoningEffortOptions.includes(value);
+  return (
+    runtimeSupportsReasoningEffort(kind) && ReasoningEffortTokenSchema.safeParse(value).success
+  );
 }
 
 /** Generic display label for a reasoning-effort value (title-cased):

@@ -9,6 +9,7 @@ import {
   type ParsedEvent,
   type ToolOutcome,
 } from './index.js';
+import { codexFileChange, codexTool } from './tools.js';
 
 /**
  * Codex CLI driver.
@@ -93,14 +94,6 @@ export class CodexDriver implements Driver {
     const args = ['app-server', '--listen', 'stdio://'];
     if (ctx.reasoningEffort) {
       args.push('-c', `model_reasoning_effort=${JSON.stringify(ctx.reasoningEffort)}`);
-    }
-    // fast_mode is a codex feature flag (`codex features list` →
-    // `fast_mode  stable`). NULL leaves the catalog default in place;
-    // explicit true/false maps to the `--enable` / `--disable` pair.
-    if (ctx.fastMode === true) {
-      args.push('--enable', 'fast_mode');
-    } else if (ctx.fastMode === false) {
-      args.push('--disable', 'fast_mode');
     }
     return args;
   }
@@ -244,6 +237,7 @@ export class CodexDriver implements Driver {
         const resumeTarget = this.io?.spawnCtx.cliSessionId;
 
         if (typeof id === 'string' && id.length > 0 && (!resumeTarget || resumeTarget === id)) {
+          this.nameThreadIfUnnamed(id, message.result.thread.name);
           this.handleThreadReady(id, events);
         } else {
           events.push({ kind: 'error', message: 'Codex returned an invalid thread identity' });
@@ -473,6 +467,7 @@ export class CodexDriver implements Driver {
             kind: 'tool_call',
             name: 'shell',
             input: { command: item.command },
+            tool: codexTool('command', item.command),
             ...(callId ? { toolCallId: callId } : {}),
           });
         }
@@ -502,6 +497,7 @@ export class CodexDriver implements Driver {
               kind: 'tool_call',
               name: 'file_change',
               input: { path: change?.path, kind: change?.kind },
+              tool: codexFileChange(change),
               ...(callId ? { toolCallId: callId } : {}),
             });
           }
@@ -533,6 +529,10 @@ export class CodexDriver implements Driver {
             kind: 'tool_call',
             name: toolName,
             input: item.arguments,
+            tool:
+              typeof item.server === 'string' && typeof item.tool === 'string'
+                ? { type: 'mcp', server: item.server, tool: item.tool }
+                : { type: 'other' },
             ...(callId ? { toolCallId: callId } : {}),
           });
         }
@@ -552,6 +552,7 @@ export class CodexDriver implements Driver {
             kind: 'tool_call',
             name: 'web_search',
             input: { query: item.query },
+            tool: codexTool('web_search', item.query),
             ...(typeof item.id === 'string' ? { toolCallId: item.id } : {}),
           });
           if (typeof item.id === 'string') this.pendingWebSearchIds.add(item.id);
@@ -573,6 +574,14 @@ export class CodexDriver implements Driver {
         }
         break;
     }
+  }
+
+  // Titles the native thread in Codex's own session list. A title the thread
+  // already has (including a user rename) is kept; the reply is ignored.
+  private nameThreadIfUnnamed(threadId: string, name: unknown): void {
+    const agentName = this.io?.spawnCtx.agentName.trim();
+    if (!agentName || (typeof name === 'string' && name.trim())) return;
+    this.sendRequest('thread/name/set', { threadId, name: `Silverhand - ${agentName}` });
   }
 
   private handleThreadReady(threadId: string, events: ParsedEvent[]): void {
@@ -609,6 +618,8 @@ export class CodexDriver implements Driver {
     // A hidden Silverhand fallback would pin new agents to an older model and
     // make model-specific capabilities such as Ultra fail unexpectedly.
     if (ctx.model) params.model = ctx.model;
+    // Codex falls back to Standard when the model lacks the tier.
+    if (ctx.serviceTier) params.serviceTier = ctx.serviceTier;
     if (ctx.cliSessionId) {
       return {
         method: 'thread/resume',

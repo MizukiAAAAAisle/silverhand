@@ -7,13 +7,13 @@ import {
   ConversationAgentStatusSchema,
   ConversationPlacementKindSchema,
   ConversationRosterPolicySchema,
-  FastModeSchema,
   ReasoningEffortTokenSchema,
   RuntimeKindSchema,
+  ServiceTierSchema,
 } from '../db/schema.js';
 import { DisplayNameSchema } from './user.js';
 import { ParticipantNameSchema } from './name.js';
-import { reasoningEffortValidForRuntime, runtimeSupportsFastMode } from '../runtime-catalog.js';
+import { reasoningEffortValidForRuntime, serviceTierValidForRuntime } from '../runtime-catalog.js';
 
 export const AgentDtoSchema = z.object({
   id: z.string(),
@@ -22,7 +22,7 @@ export const AgentDtoSchema = z.object({
   runtime: RuntimeKindSchema,
   model: z.string().nullable(),
   reasoning_effort: ReasoningEffortTokenSchema.nullable(),
-  fast_mode: FastModeSchema.nullable(),
+  service_tier: ServiceTierSchema.nullable(),
   host_id: z.string(),
   // Server-resolved computer name (`hosts.display_label ?? hosts.name`), null
   // only when the host row is gone. Denormalized here because `GET /api/hosts`
@@ -94,7 +94,7 @@ export const AgentPublicDtoSchema = AgentDtoSchema.pick({
   runtime: true,
   model: true,
   reasoning_effort: true,
-  fast_mode: true,
+  service_tier: true,
   host_id: true,
   host_label: true,
   description: true,
@@ -126,31 +126,25 @@ export const CreateAgentInputSchema = z
     runtime: RuntimeKindSchema,
     model: z.string().optional(),
     reasoning_effort: ReasoningEffortTokenSchema.optional(),
-    fast_mode: FastModeSchema.optional(),
+    service_tier: ServiceTierSchema.optional(),
     host_id: z.string().optional(), // defaults to the current user's owned local host
     description: z.string().optional(),
     /** Defaults to the established one-runtime-per-conversation model. */
     session_scope: AgentSessionScopeSchema.optional(),
   })
-  // reasoning_effort is a bounded opaque token (see ReasoningEffortTokenSchema):
-  // the schema accepts ANY structurally-valid token, and the SOLE legality gate
-  // is per-runtime/model via `reasoningEffortValidForRuntime`. So a token like
-  // Qoder's `none` parses structurally but is simply not in Codex's catalog set,
-  // while Codex `max`/`ultra` are legal only on a verified 5.6 model. All fields
-  // are present in the create payload, so the authoritative gate closes here.
   .superRefine((val, ctx) => {
-    if (!reasoningEffortValidForRuntime(val.runtime, val.reasoning_effort, val.model)) {
+    if (!reasoningEffortValidForRuntime(val.runtime, val.reasoning_effort)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['reasoning_effort'],
         message: `reasoning_effort '${val.reasoning_effort}' is not valid for runtime '${val.runtime}' and model '${val.model ?? 'driver default'}'`,
       });
     }
-    if (!runtimeSupportsFastMode(val.runtime) && val.fast_mode !== undefined) {
+    if (!serviceTierValidForRuntime(val.runtime, val.service_tier)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ['fast_mode'],
-        message: `fast_mode is not supported by runtime '${val.runtime}'`,
+        path: ['service_tier'],
+        message: `service_tier is not supported by runtime '${val.runtime}'`,
       });
     }
   });
@@ -175,7 +169,7 @@ export const UpdateAgentInputSchema = z
     runtime: z.never().optional(),
     model: z.string().nullable().optional(),
     reasoning_effort: ReasoningEffortTokenSchema.nullable().optional(),
-    fast_mode: FastModeSchema.nullable().optional(),
+    service_tier: ServiceTierSchema.nullable().optional(),
   })
   .refine((v) => Object.keys(v).length > 0, { message: 'no fields to update' });
 export type UpdateAgentInput = z.infer<typeof UpdateAgentInputSchema>;
@@ -190,22 +184,21 @@ export const SwitchAgentRuntimeInputSchema = z
     runtime: RuntimeKindSchema,
     model: z.string().trim().min(1).nullable(),
     reasoning_effort: ReasoningEffortTokenSchema.nullable(),
-    fast_mode: FastModeSchema.nullable(),
+    service_tier: ServiceTierSchema.nullable(),
   })
-  .strict()
   .superRefine((val, ctx) => {
-    if (!reasoningEffortValidForRuntime(val.runtime, val.reasoning_effort, val.model)) {
+    if (!reasoningEffortValidForRuntime(val.runtime, val.reasoning_effort)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['reasoning_effort'],
         message: `reasoning_effort '${val.reasoning_effort}' is not valid for runtime '${val.runtime}' and model '${val.model ?? 'driver default'}'`,
       });
     }
-    if (!runtimeSupportsFastMode(val.runtime) && val.fast_mode !== null) {
+    if (!serviceTierValidForRuntime(val.runtime, val.service_tier)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ['fast_mode'],
-        message: `fast_mode is not supported by runtime '${val.runtime}'`,
+        path: ['service_tier'],
+        message: `service_tier is not supported by runtime '${val.runtime}'`,
       });
     }
   });
@@ -218,6 +211,51 @@ export const SwitchAgentRuntimeResponseSchema = z.object({
   restart_failures: z.number().int().nonnegative(),
 });
 export type SwitchAgentRuntimeResponse = z.infer<typeof SwitchAgentRuntimeResponseSchema>;
+
+export const MAX_AGENT_ENV_VARS = 64;
+export const MAX_AGENT_ENV_VAR_NAME_LENGTH = 128;
+export const MAX_AGENT_ENV_VAR_VALUE_LENGTH = 8192;
+export const AGENT_ENV_VAR_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+export const AgentEnvVarSchema = z.object({
+  name: z
+    .string()
+    .min(1)
+    .max(MAX_AGENT_ENV_VAR_NAME_LENGTH)
+    .regex(AGENT_ENV_VAR_NAME_PATTERN, 'invalid environment variable name'),
+  value: z
+    .string()
+    .max(MAX_AGENT_ENV_VAR_VALUE_LENGTH)
+    .refine((v) => !v.includes('\0'), 'environment variable value cannot contain NUL'),
+});
+export type AgentEnvVar = z.infer<typeof AgentEnvVarSchema>;
+
+const UniqueAgentEnvVarListSchema = z
+  .array(AgentEnvVarSchema)
+  .max(MAX_AGENT_ENV_VARS)
+  .superRefine((items, ctx) => {
+    const seen = new Set<string>();
+    items.forEach((item, index) => {
+      if (seen.has(item.name)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [index, 'name'],
+          message: `duplicate environment variable '${item.name}'`,
+        });
+      }
+      seen.add(item.name);
+    });
+  });
+
+export const AgentEnvResponseSchema = z.object({
+  env_vars: z.array(AgentEnvVarSchema),
+});
+export type AgentEnvResponse = z.infer<typeof AgentEnvResponseSchema>;
+
+export const UpdateAgentEnvInputSchema = z.object({
+  env_vars: UniqueAgentEnvVarListSchema,
+});
+export type UpdateAgentEnvInput = z.infer<typeof UpdateAgentEnvInputSchema>;
 
 // ── Self-profile (`silverhand profile get|update`, #task:1178) ─────────
 //

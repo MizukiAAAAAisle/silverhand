@@ -16,8 +16,8 @@
 //!     found"}`, so the surface is never an existence oracle.
 //!  2. AUTHORITY ([`can_edit_agent`]) — only the creator (or system) may change it;
 //!     anyone who could merely see it gets `403 {"error":"forbidden"}`.
-//!  3. WIRE ADMISSION — `SwitchAgentRuntimeInputSchema`: `.strict()` (serde
-//!     `deny_unknown_fields`), all four tuning keys REQUIRED (each nullable via the
+//!  3. WIRE ADMISSION — `SwitchAgentRuntimeInputSchema`: unknown keys ignored,
+//!     `model`/`reasoning_effort` REQUIRED (each nullable via the
 //!     frozen [`RequiredNullable`] wire arm, so a missing key is a native decode fault
 //!     that cannot silently select a default, while an explicit `null` is the caller's
 //!     "target driver's default"), `model` trimmed and non-empty-or-null, plus the two
@@ -81,7 +81,10 @@ use silverhand_backend_core::{
     identity_access::agent_profile_write::{AgentChangedAnnounce, AgentChangedSink},
     identity_access::agents::{
         runtime::RuntimeKind,
-        runtime_capability::{reasoning_effort_valid_for_runtime, runtime_supports_fast_mode},
+        runtime_capability::{
+            is_reasoning_effort_token, reasoning_effort_valid_for_runtime,
+            service_tier_valid_for_runtime,
+        },
     },
     identity_access::capability::{
         agent_authority::{AgentAuthority, can_edit_agent},
@@ -107,9 +110,6 @@ const FORBIDDEN: &str = "forbidden";
 const INTERNAL_ERROR_BODY: &str = "Internal Server Error";
 
 /// `ReasoningEffortTokenSchema` bounds: `.min(1).max(32)` code units.
-const REASONING_TOKEN_MIN: usize = 1;
-const REASONING_TOKEN_MAX: usize = 32;
-
 #[allow(clippy::type_complexity)]
 struct SwitchState<Reads, Snap, Avail, Coord, W, Seats, Inboxes, Cust, Focus, P, Changed, C> {
     reads: Reads,
@@ -330,7 +330,7 @@ where
     }
 
     // WIRE ADMISSION (semantic): the body was already decoded + structurally validated by
-    // the framework-owned `ValidatedJson` extractor (strict unknown keys, required keys,
+    // the framework-owned `ValidatedJson` extractor (required keys,
     // present-null vs value, types → native 400/422/415). The cross-field `TryFrom` settles
     // the runtime enum, `model` trim/non-empty normalization, the reasoning-token shape, and
     // the two target-runtime tuning-legality refinements; any fault is the one terminal 422.
@@ -421,20 +421,17 @@ where
 // Wire admission — `SwitchAgentRuntimeInputSchema`
 // ===========================================================================
 
-/// The raw JSON shape of `SwitchAgentRuntimeInputSchema.strict()`. `deny_unknown_fields`
-/// is the `.strict()` policy; every field is a REQUIRED key (no `#[serde(default)]`), so a
-/// missing key is the native serde data fault, never a silent default. `runtime` is a
-/// required non-null enum (decoded as a string, mapped by the closed-set `TryFrom`); the
-/// three tuning keys are required-AND-nullable, the frozen [`RequiredNullable`] arm —
-/// decoded via [`RequiredNullable::deserialize_present`] on a field that is deliberately
-/// NOT `#[serde(default)]` so the derive owns the "missing key" verdict.
+/// The raw JSON shape of `SwitchAgentRuntimeInputSchema`; unknown keys are ignored. `runtime` is a
+/// required non-null enum (decoded as a string, mapped by the closed-set `TryFrom`);
+/// `model`/`reasoning_effort` are required-AND-nullable via
+/// [`RequiredNullable::deserialize_present`], so a missing key is a native data fault.
+/// Clients predating `service_tier` omit it: the tier then defaults to null.
 ///
 /// Every remaining rule is normalization or cross-field (the runtime enum, `model`
 /// trim/non-empty, the reasoning-token shape, and the two target-runtime tuning-legality
 /// refinements), so all of it lives in `TryFrom`; there is no stateless single-field garde
 /// rule, hence every field is `#[garde(skip)]`.
 #[derive(Debug, Deserialize, Validate)]
-#[serde(deny_unknown_fields)]
 struct SwitchBodyRaw {
     #[garde(skip)]
     runtime: String,
@@ -444,9 +441,9 @@ struct SwitchBodyRaw {
     #[serde(deserialize_with = "RequiredNullable::deserialize_present")]
     #[garde(skip)]
     reasoning_effort: RequiredNullable<String>,
-    #[serde(deserialize_with = "RequiredNullable::deserialize_present")]
+    #[serde(default)]
     #[garde(skip)]
-    fast_mode: RequiredNullable<bool>,
+    service_tier: Option<String>,
 }
 
 impl TryFrom<SwitchBodyRaw> for SwitchAgentRuntimeConfig {
@@ -477,27 +474,19 @@ impl TryFrom<SwitchBodyRaw> for SwitchAgentRuntimeConfig {
         // a string must clear the token SHAPE (per-runtime legality is the refine below).
         let reasoning_effort = match raw.reasoning_effort {
             RequiredNullable::Null => None,
-            RequiredNullable::Value(token) if is_reasoning_token(&token) => Some(token),
+            RequiredNullable::Value(token) if is_reasoning_effort_token(&token) => Some(token),
             RequiredNullable::Value(_) => return Err(()),
         };
 
-        // `fast_mode: FastModeSchema.nullable()` — `null` → default; a boolean carries.
-        let fast_mode = match raw.fast_mode {
-            RequiredNullable::Null => None,
-            RequiredNullable::Value(value) => Some(value),
-        };
+        let service_tier = raw.service_tier;
 
         // `.superRefine`: reasoning-effort must be valid for the TARGET runtime + model, and
-        // fast-mode may be set only on a runtime that supports it (an explicit null — now
+        // service-tier may be set only on a runtime that supports it (an explicit null — now
         // `None` — is always allowed, matching the schema's `!== null` guard).
-        if !reasoning_effort_valid_for_runtime(
-            runtime,
-            reasoning_effort.as_deref(),
-            model.as_deref(),
-        ) {
+        if !reasoning_effort_valid_for_runtime(runtime, reasoning_effort.as_deref()) {
             return Err(());
         }
-        if !runtime_supports_fast_mode(runtime) && fast_mode.is_some() {
+        if !service_tier_valid_for_runtime(runtime, service_tier.as_deref()) {
             return Err(());
         }
 
@@ -505,27 +494,9 @@ impl TryFrom<SwitchBodyRaw> for SwitchAgentRuntimeConfig {
             runtime,
             model,
             reasoning_effort,
-            fast_mode,
+            service_tier,
         })
     }
-}
-
-/// `ReasoningEffortTokenSchema`: `.min(1).max(32).regex(/^[a-z][a-z0-9_-]*$/)`. The regex
-/// admits only ASCII `[a-z0-9_-]`, so a code-unit count equals the char count; the first
-/// char must be `[a-z]`, the rest `[a-z0-9_-]`.
-fn is_reasoning_token(value: &str) -> bool {
-    let length = value.chars().count();
-    if !(REASONING_TOKEN_MIN..=REASONING_TOKEN_MAX).contains(&length) {
-        return false;
-    }
-    let mut chars = value.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !first.is_ascii_lowercase() {
-        return false;
-    }
-    chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
 // ===========================================================================
@@ -983,7 +954,7 @@ mod tests {
             runtime: RuntimeKind::Codex,
             model: Some("gpt-5.6-sol".to_owned()),
             reasoning_effort: Some("ultra".to_owned()),
-            fast_mode: Some(true),
+            service_tier: Some("priority".into()),
             host_id: "h1".to_owned(),
             host_display_label: Some("Host One".to_owned()),
             host_name: Some("host-one".to_owned()),
@@ -1080,7 +1051,7 @@ mod tests {
     }
 
     fn valid_body() -> &'static str {
-        r#"{"runtime":"claude","model":null,"reasoning_effort":null,"fast_mode":null}"#
+        r#"{"runtime":"claude","model":null,"reasoning_effort":null,"service_tier":null}"#
     }
 
     fn absent_snap() -> FakeSnap {
@@ -1233,21 +1204,19 @@ mod tests {
             "[]", // top-level array — wrong shape
             "5",  // scalar — wrong shape
             // Field-aligned and well-typed, this array would positionally bind
-            // runtime="claude"/model=Null/reasoning_effort=Null/fast_mode=Null — a switch
+            // runtime="claude"/model=Null/reasoning_effort=Null/service_tier=Null — a switch
             // that WOULD reach the snapshot/transition — under a bare derive. The shared
             // object-only floor (#2246) makes it a native 422 before the ladder, so the
             // ACL read (reads==0 below) and every transition port are never touched.
             r#"["claude",null,null,null]"#,
             "{}",                     // no keys — every required key missing
-            r#"{"runtime":"codex"}"#, // model/reasoning_effort/fast_mode keys missing
-            r#"{"model":null,"reasoning_effort":null,"fast_mode":null}"#,
-            r#"{"runtime":"codex","reasoning_effort":null,"fast_mode":null}"#,
-            r#"{"runtime":"codex","model":null,"fast_mode":null}"#,
-            r#"{"runtime":"codex","model":null,"reasoning_effort":null}"#,
-            r#"{"runtime":"codex","model":null,"reasoning_effort":null,"fast_mode":null,"x":1}"#, // deny_unknown_fields
-            r#"{"runtime":"codex","model":5,"reasoning_effort":null,"fast_mode":null}"#, // model wrong type
-            r#"{"runtime":"codex","model":null,"reasoning_effort":5,"fast_mode":null}"#, // token wrong type
-            r#"{"runtime":"codex","model":null,"reasoning_effort":null,"fast_mode":"yes"}"#, // fast_mode wrong type
+            r#"{"runtime":"codex"}"#, // model/reasoning_effort/service_tier keys missing
+            r#"{"model":null,"reasoning_effort":null,"service_tier":null}"#,
+            r#"{"runtime":"codex","reasoning_effort":null,"service_tier":null}"#,
+            r#"{"runtime":"codex","model":null,"service_tier":null}"#,
+            r#"{"runtime":"codex","model":5,"reasoning_effort":null,"service_tier":null}"#, // model wrong type
+            r#"{"runtime":"codex","model":null,"reasoning_effort":5,"service_tier":null}"#, // token wrong type
+            r#"{"runtime":"codex","model":null,"reasoning_effort":null,"service_tier":true}"#, // service_tier wrong type
         ] {
             let (status, text, reads) = run(
                 FakeReads::new(present(creator_facts())),
@@ -1273,11 +1242,12 @@ mod tests {
     #[tokio::test]
     async fn every_semantic_body_fault_is_one_terminal_invalid_input_after_the_ladder() {
         for body in [
-            r#"{"runtime":"bogus","model":null,"reasoning_effort":null,"fast_mode":null}"#, // bad enum
-            r#"{"runtime":"codex","model":"   ","reasoning_effort":null,"fast_mode":null}"#, // trims empty
-            r#"{"runtime":"codex","model":null,"reasoning_effort":"BAD","fast_mode":null}"#, // token regex
-            r#"{"runtime":"claude","model":null,"reasoning_effort":"high","fast_mode":null}"#, // valid shape, wrong runtime allowlist
-            r#"{"runtime":"claude","model":null,"reasoning_effort":null,"fast_mode":true}"#, // fast-mode refine
+            r#"{"runtime":"bogus","model":null,"reasoning_effort":null,"service_tier":null}"#, // bad enum
+            r#"{"runtime":"codex","model":"   ","reasoning_effort":null,"service_tier":null}"#, // trims empty
+            r#"{"runtime":"codex","model":null,"reasoning_effort":"BAD","service_tier":null}"#, // token regex
+            r#"{"runtime":"opencode","model":null,"reasoning_effort":"high","service_tier":null}"#, // valid shape, wrong runtime allowlist
+            r#"{"runtime":"claude","model":null,"reasoning_effort":null,"service_tier":"priority"}"#, // service-tier refine
+            r#"{"runtime":"codex","model":null,"reasoning_effort":null,"service_tier":"Bad Tier"}"#, // tier shape
         ] {
             let (status, text, reads) = run(
                 FakeReads::new(present(creator_facts())),
@@ -1376,7 +1346,7 @@ mod tests {
     #[test]
     fn a_valid_body_trims_the_model_and_carries_the_tuning() {
         let config = admit(
-            r#"{"runtime":"codex","model":"  gpt-5  ","reasoning_effort":null,"fast_mode":true}"#,
+            r#"{"runtime":"codex","model":"  gpt-5  ","reasoning_effort":null,"service_tier":"priority"}"#,
         )
         .expect("valid");
         assert_eq!(
@@ -1385,18 +1355,26 @@ mod tests {
                 runtime: RuntimeKind::Codex,
                 model: Some("gpt-5".to_owned()),
                 reasoning_effort: None,
-                fast_mode: Some(true),
+                service_tier: Some("priority".into()),
             }
         );
     }
 
     #[test]
-    fn a_null_model_and_null_fast_mode_are_the_driver_default() {
+    fn a_null_model_and_null_service_tier_are_the_driver_default() {
         let config = admit(valid_body()).expect("valid");
         assert_eq!(config.runtime, RuntimeKind::Claude);
         assert_eq!(config.model, None);
-        assert_eq!(config.fast_mode, None);
+        assert_eq!(config.service_tier, None);
         assert_eq!(config.reasoning_effort, None);
+    }
+
+    #[test]
+    fn a_pre_service_tier_body_ignores_fast_mode() {
+        let config =
+            admit(r#"{"runtime":"codex","model":null,"reasoning_effort":null,"fast_mode":true}"#)
+                .expect("valid");
+        assert_eq!(config.service_tier, None);
     }
 
     // ===================================================================
@@ -1408,7 +1386,7 @@ mod tests {
             runtime,
             model: None,
             reasoning_effort: None,
-            fast_mode: None,
+            service_tier: None,
         }
     }
 

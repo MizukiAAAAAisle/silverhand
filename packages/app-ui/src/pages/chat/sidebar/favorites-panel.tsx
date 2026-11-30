@@ -8,8 +8,6 @@ import type {
   FavoriteRowDto,
 } from "@silverhand/shared";
 import { useSortable } from "@dnd-kit/sortable";
-import { ChannelRow } from "./channel-row";
-import { AppContextMenu } from "@/components/menus/app-context-menu";
 import { ChannelRowMenuItems } from "./channel-row-menu-items";
 import { useFavorites, useUnstarFavorite } from "@/features/workspaces/favorites";
 import { useAttentionModesAcrossWorkspaces } from "@/features/attention/hooks";
@@ -22,15 +20,16 @@ import { SortModeMenu } from "@/components/layout/sort-mode-menu";
 import {
   SortableGroup,
   animateLayoutChanges,
-  sortableItemStyle,
+  useSortableRowChrome,
 } from "@/components/layout/list-drag-sort";
 import { useListDragSort } from "@/features/workspaces/use-list-drag-sort";
 import { SidebarSection, SidebarEmptyRow } from "../../../components/layout/sidebar-shared";
 import { useAgentAvatarObjectUrls } from "@/features/agents/hooks/avatar-hooks";
 import { useUserAvatarObjectUrls } from "@/features/users/avatar-hooks";
 import { collectCounterpartAvatarSources } from "@/features/direct-pairs/counterpart-presentation";
-import { DirectLineRowView, DirectPairStarMenuItem } from "./direct-messages-panel";
-import { directRowBadge } from "@/features/attention/row-badges";
+import { directConversation } from "./direct-messages-panel";
+import { SidebarConversationRow, type SidebarConversation } from "./sidebar-conversation";
+import { ChannelIcon } from "@/components/channel-icon";
 import { t } from "@/lib/i18n";
 
 /** One STARRED row: a starred channel or a starred direct pair, one sort group. */
@@ -121,39 +120,65 @@ export function FavoritesGroup(props: {
   const ordered = orderedGroups[FAVORITES_GROUP];
   const mode = sortModeOf(viewerSort);
 
+  const sidebarOf = (row: StarredRow): SidebarConversation => {
+    if (row.kind === "direct") {
+      return directConversation(
+        row.pair.conversation_id,
+        { counterpart: row.pair.counterpart, unread: row.pair.unread_count },
+        { agentAvatarUrls: avatars.agents, humanAvatarUrls: avatars.humans },
+        true,
+        () => props.onSelectDirectPair(row.pair.conversation_id),
+      );
+    }
+    const { item } = row;
+    const attention = byChannel.get(item.entity_id);
+    return {
+      id: item.entity_id,
+      workspaceId: item.workspace_id,
+      face: {
+        glyph: (
+          <ChannelIcon
+            variant="sticker"
+            visibility={item.roster_policy === "open" ? item.visibility : undefined}
+          />
+        ),
+        title: item.title,
+        badge: favoriteRowBadge(item, attention),
+      },
+      muted: attention?.mode === "mute",
+      tooltip: `${item.title} — ${item.parent_title}`,
+      open: () => props.onSelectConversation(item.workspace_id, item.entity_id),
+      menu: (
+        <FavoriteMenuItems
+          item={item}
+          attention={attention}
+          workspaceMuted={mutedByWorkspace.get(item.workspace_id)}
+          onUnstar={() => unstar.mutate(item)}
+        />
+      ),
+    };
+  };
+  const lines = ordered.map((row) => ({ row, conversation: sidebarOf(row) }));
+
   // Revealed rows keep the full-list order, but cannot reorder a partial set.
-  const revealed = collapsedRevealRows(ordered, {
+  const revealed = collapsedRevealRows(lines, {
     pokeUnread: true,
-    isSelected: (row) =>
-      (row.kind === "channel" ? row.item.entity_id : row.pair.conversation_id) ===
-      props.selectedChannelId,
-    isLoud: (row) =>
-      (row.kind === "channel"
-        ? favoriteRowBadge(row.item, byChannel.get(row.item.entity_id))
-        : directRowBadge(row.pair.unread_count)
-      )?.tier === "loud",
+    isSelected: ({ row }) => conversationOf(row) === props.selectedChannelId,
+    isLoud: ({ conversation }) => conversation.face.badge?.tier === "loud",
   });
 
-  const renderRow = (row: StarredRow, draggable: boolean): JSX.Element =>
-    row.kind === "channel" ? (
-      <FavoriteRow
-        item={row.item}
-        selectedChannelId={props.selectedChannelId}
-        attention={byChannel.get(row.item.entity_id)}
-        workspaceMuted={mutedByWorkspace.get(row.item.workspace_id)}
-        onSelectConversation={props.onSelectConversation}
-        onUnstar={() => unstar.mutate(row.item)}
-        draggable={draggable}
-      />
-    ) : (
-      <DirectFavoriteRow
-        pair={row.pair}
-        selectedChannelId={props.selectedChannelId}
-        avatars={avatars}
-        onSelectDirectPair={props.onSelectDirectPair}
-        draggable={draggable}
-      />
-    );
+  const renderLine = (
+    { row, conversation }: (typeof lines)[number],
+    sortable: boolean,
+  ): JSX.Element => (
+    <SidebarConversationRow
+      conversation={conversation}
+      selected={
+        conversationSelectionTier(conversationOf(row), props.selectedChannelId) === "primary"
+      }
+      draggable={sortable}
+    />
+  );
 
   return (
     <SidebarSection
@@ -166,8 +191,8 @@ export function FavoritesGroup(props: {
       persistId="starred"
       collapsedContent={
         <SidebarReveal>
-          {revealed.map((row) => (
-            <SidebarRevealRow key={row.key}>{renderRow(row, false)}</SidebarRevealRow>
+          {revealed.map((line) => (
+            <SidebarRevealRow key={line.row.key}>{renderLine(line, false)}</SidebarRevealRow>
           ))}
         </SidebarReveal>
       }
@@ -188,12 +213,12 @@ export function FavoritesGroup(props: {
         )
       ) : null}
       <SortableGroup
-        ids={ordered.map((r) => r.key)}
-        onReorder={(o) => onReorder(FAVORITES_GROUP, o)}
+        ids={lines.map(({ row }) => row.key)}
+        onReorder={(next) => onReorder(FAVORITES_GROUP, next)}
       >
-        {ordered.map((row) => (
-          <SortableStarredRow key={row.key} id={row.key}>
-            {renderRow(row, true)}
+        {lines.map((line) => (
+          <SortableStarredRow key={line.row.key} id={line.row.key}>
+            {renderLine(line, true)}
           </SortableStarredRow>
         ))}
       </SortableGroup>
@@ -201,9 +226,11 @@ export function FavoritesGroup(props: {
   );
 }
 
-interface FavoriteRowProps {
+const conversationOf = (row: StarredRow): string =>
+  row.kind === "channel" ? row.item.entity_id : row.pair.conversation_id;
+
+interface FavoriteMenuProps {
   item: FavoriteRowDto;
-  selectedChannelId: string | null;
   /** This conversation's tier row from its parent's batch. Absent ≡ no tier of its
    *  own (a `dm_channel`, a browse-only public channel, or the batch hasn't landed) —
    *  never defaulted here. */
@@ -211,12 +238,7 @@ interface FavoriteRowProps {
   /** The parent workspace's suppressor, `undefined` until its batch resolves. Only
    *  reaches the Notifications sub-menu, which needs it to explain a checked row. */
   workspaceMuted: boolean | undefined;
-  onSelectConversation: (workspaceId: string, conversationId: string) => void;
   onUnstar: () => void;
-  /** Paint the grab cursor so the row reads as draggable (shiki 2026-08-10 — the
-   *  in-tree `ChannelRow` already does). Set by the sortable wrapper ALONE: the
-   *  collapsed-reveal row has nothing to reorder. */
-  draggable?: boolean;
 }
 
 /** The drag wrapper: an `<li>` bound to dnd-kit by `favorite_key` (the same id in
@@ -229,93 +251,11 @@ function SortableStarredRow(props: { id: string; children: JSX.Element }): JSX.E
     id: props.id,
     animateLayoutChanges,
   });
+  const chrome = useSortableRowChrome({ transform, transition, isDragging });
   return (
-    <li
-      ref={setNodeRef}
-      data-sidebar-sort-dragging={isDragging || undefined}
-      style={sortableItemStyle({ transform, transition, isDragging })}
-      className="touch-manipulation"
-      {...attributes}
-      {...listeners}
-    >
+    <li ref={setNodeRef} {...chrome} className="touch-manipulation" {...attributes} {...listeners}>
       {props.children}
     </li>
-  );
-}
-
-function DirectFavoriteRow({
-  pair,
-  selectedChannelId,
-  avatars,
-  onSelectDirectPair,
-  draggable,
-}: {
-  pair: DirectPairFavoriteRowDto;
-  selectedChannelId: string | null;
-  avatars: AvatarUrls;
-  onSelectDirectPair: (conversationId: string) => void;
-  draggable: boolean;
-}): JSX.Element {
-  const row = (
-    <DirectLineRowView
-      counterpart={pair.counterpart}
-      unread={pair.unread_count}
-      selected={conversationSelectionTier(pair.conversation_id, selectedChannelId) === "primary"}
-      draggable={draggable}
-      agentAvatarUrls={avatars.agents}
-      humanAvatarUrls={avatars.humans}
-      onSelect={() => onSelectDirectPair(pair.conversation_id)}
-    />
-  );
-  return (
-    <AppContextMenu trigger={row}>
-      <DirectPairStarMenuItem conversationId={pair.conversation_id} starred />
-    </AppContextMenu>
-  );
-}
-
-function FavoriteRow({
-  item,
-  selectedChannelId,
-  attention,
-  workspaceMuted,
-  onSelectConversation,
-  onUnstar,
-  draggable,
-}: FavoriteRowProps): JSX.Element {
-  const isPrimary = conversationSelectionTier(item.entity_id, selectedChannelId) === "primary";
-  const archive = useArchiveChannel(item.workspace_id);
-
-  const badge = favoriteRowBadge(item, attention);
-  const isSilenced = attention?.mode === "mute";
-
-  const row = (
-    <ChannelRow
-      selected={isPrimary}
-      column="nested"
-      draggable={draggable}
-      title={`${item.title} — ${item.parent_title}`}
-      onSelect={() => onSelectConversation(item.workspace_id, item.entity_id)}
-      channelTitle={item.title}
-      visibility={item.roster_policy === "open" ? item.visibility : undefined}
-      muted={isSilenced}
-      badge={badge}
-    />
-  );
-
-  return (
-    <AppContextMenu trigger={row}>
-      <FavoriteMenuItems
-        item={item}
-        attention={attention}
-        workspaceMuted={workspaceMuted}
-        onUnstar={onUnstar}
-        archivePending={archive.isPending}
-        onArchive={(archived) =>
-          archive.mutate({ channelId: item.entity_id, archived, workspaceId: item.workspace_id })
-        }
-      />
-    </AppContextMenu>
   );
 }
 
@@ -325,13 +265,9 @@ function FavoriteMenuItems({
   attention,
   workspaceMuted,
   onUnstar,
-  onArchive,
-  archivePending,
-}: Pick<FavoriteRowProps, "item" | "attention" | "workspaceMuted" | "onUnstar"> & {
-  onArchive: (archived: boolean) => void;
-  archivePending: boolean;
-}): JSX.Element {
+}: FavoriteMenuProps): JSX.Element {
   const { data } = useChannelDetail(item.entity_id);
+  const archive = useArchiveChannel(item.workspace_id);
   const isArchived = data?.channel.archived_at != null;
   return (
     <ChannelRowMenuItems
@@ -344,8 +280,14 @@ function FavoriteMenuItems({
       attention={attention}
       workspaceMuted={workspaceMuted}
       onStar={onUnstar}
-      onArchive={() => onArchive(!isArchived)}
-      archivePending={archivePending}
+      onArchive={() =>
+        archive.mutate({
+          channelId: item.entity_id,
+          archived: !isArchived,
+          workspaceId: item.workspace_id,
+        })
+      }
+      archivePending={archive.isPending}
     />
   );
 }

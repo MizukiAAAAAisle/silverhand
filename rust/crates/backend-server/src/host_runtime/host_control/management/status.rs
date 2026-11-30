@@ -292,7 +292,7 @@ fn agent_rows(
             runtime: agent.runtime.as_str(),
             model: agent.model.clone(),
             reasoning_effort: agent.reasoning_effort.clone(),
-            fast_mode: agent.fast_mode,
+            service_tier: agent.service_tier.clone(),
             avatar_url: agent
                 .avatar_storage_key
                 .as_deref()
@@ -480,7 +480,7 @@ struct AgentOnHost {
     runtime: &'static str,
     model: Option<String>,
     reasoning_effort: Option<String>,
-    fast_mode: Option<bool>,
+    service_tier: Option<String>,
     avatar_url: Option<String>,
     online: &'static str,
 }

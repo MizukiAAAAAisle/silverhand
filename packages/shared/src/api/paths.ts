@@ -129,6 +129,7 @@ export const apiPaths = {
    *  against its own wall clock. Invalidated ONLY by `agent_presence_changed`. */
   agentPresence: (id: string) => `/api/agents/${id}/presence`,
   agentRuntime: (id: string) => `/api/agents/${id}/runtime`,
+  agentEnv: (id: string) => `/api/agents/${id}/env`,
   agentStop: (id: string) => `/api/agents/${id}/stop`,
   /** "Message this agent" — a human opens (or reuses) their DirectPair with an
    *  AGENT-SCOPED agent and posts a message, in one call (#task:2036). Keyed by
@@ -463,6 +464,8 @@ export const apiPaths = {
    *  (`{emoji, reactors:[{kind,id,display_name}]}[]`) for hover, kept off the
    *  message-window DTO per §6 perf. */
   messageReactions: (id: string) => `/api/messages/${id}/reactions`,
+  /** Answer a message's options (#task:3143); POST `{option_ids?, other?}`. */
+  messageAnswer: (id: string) => `/api/messages/${id}/answer`,
 
   // single message lookup — used by thread anchor preview to backfill
   // old rows whose metadata snapshot is missing (pre-PR4-fix data).
@@ -589,11 +592,16 @@ export const internalPaths = {
    *  `{message_id, emoji}` body). Requires the `send_messages` capability —
    *  reaction is a write (docs/reactions-design.md §1). */
   agentReactMessage: (aid: string) => `/internal/agents/${aid}/react-message`,
+  /** Agent answers a message's options (#task:3143). */
+  agentAnswerMessage: (aid: string) => `/internal/agents/${aid}/answer-message`,
+  /** Agent replaces the options of its own unanswered message. */
+  agentUpdateMessageOptions: (aid: string) => `/internal/agents/${aid}/message-options`,
 
   // Canonical task endpoints used by the Silverhand CLI.
   agentListConversationTasks: (aid: string) => `/internal/agents/${aid}/tasks`,
   agentCreateConversationTasks: (aid: string) => `/internal/agents/${aid}/tasks/create`,
   agentClaimConversationTasks: (aid: string) => `/internal/agents/${aid}/tasks/claim`,
+  agentAssignConversationTask: (aid: string) => `/internal/agents/${aid}/tasks/assign`,
   agentUnclaimConversationTask: (aid: string) => `/internal/agents/${aid}/tasks/unclaim`,
   agentUpdateConversationTaskStatus: (aid: string) => `/internal/agents/${aid}/tasks/update-status`,
   /** Agent edits a task's title/content (optimistic-concurrency CAS). */

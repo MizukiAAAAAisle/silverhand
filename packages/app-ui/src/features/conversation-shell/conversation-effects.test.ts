@@ -1,22 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChannelListItem, WorkspaceListItem } from "@/features/workspaces/hooks";
+import type { RouteState } from "@/router";
+import { makeRouteState } from "@/test-support/route-state";
 
 const h = vi.hoisted(() => ({
   compact: false,
-  route: {
-    section: "chat",
-    chatView: "channel",
-    workspaceId: "w",
-    channelId: "c" as string | null,
-    directConversationId: null,
-    directDraftTarget: null,
-    sideConversationId: null,
-    threadRootId: null,
-    threadsListOpen: false,
-  },
+  route: {} as RouteState,
+
   effects: [] as Array<() => void>,
   removal: undefined as undefined | ((id: string) => void),
   go: vi.fn(),
+  navigate: vi.fn(),
   toChannel: vi.fn(),
   toWorkspace: vi.fn(),
   persist: vi.fn(),
@@ -34,7 +28,12 @@ vi.mock("react", async (importOriginal) => ({
 vi.mock("@/router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/router")>()),
   useRouteState: () => h.route,
-  useNav: () => ({ go: h.go, toChannel: h.toChannel, toWorkspace: h.toWorkspace }),
+  useNav: () => ({
+    go: h.go,
+    navigate: h.navigate,
+    toChannel: h.toChannel,
+    toWorkspace: h.toWorkspace,
+  }),
 }));
 vi.mock("@/features/channels/use-viewer-channel-removal-sync", () => ({
   useViewerChannelRemovalSync: (p: { onVisibilityLoss: (id: string) => void }) => {
@@ -50,10 +49,6 @@ vi.mock("@/features/app-shell/place-memory", () => ({
   persistLastChannel: h.persist,
   getLastWorkspaceId: () => null,
   getLastChatPlace: () => null,
-  getChannelLayout: () => null,
-  getCloseWatermark: () => null,
-  recordChannelLayout: vi.fn(),
-  recordCloseWatermark: vi.fn(),
 }));
 import { useConversationInvalidation } from "./use-conversation-invalidation";
 import { useChatRouteRecovery } from "@/features/app-shell/use-chat-route-recovery";
@@ -104,10 +99,8 @@ function recover(
     workspaces: [workspace],
     channels: ids.map(channel),
     memberActiveChannels: ids.map(channel),
-    messageUnreadData: undefined,
     directPairAuthority: { status: "ready", conversationIds: new Set() },
     jumpTarget: null,
-    onJump: vi.fn(),
     recentlyRemovedPrimaryRef: removed,
     compact: h.compact,
   });
@@ -118,13 +111,7 @@ beforeEach(() => {
   h.effects = [];
   h.removal = undefined;
   h.memory.clear();
-  Object.assign(h.route, {
-    section: "chat",
-    chatView: "channel",
-    workspaceId: "w",
-    channelId: "c" as string | null,
-    directConversationId: null,
-  });
+  Object.assign(h.route, makeRouteState("/chat/w/w/c/c"));
 });
 
 describe("shared conversation invalidation", () => {
@@ -182,6 +169,9 @@ describe("Chat recovery boundary", () => {
     h.route.channelId = null;
     recover({ current: null });
     h.effects.forEach((e) => e());
-    expect(h.go).toHaveBeenCalledExactlyOnceWith("/chat/w/w/c/c", { replace: true });
+    expect(h.navigate).toHaveBeenCalledExactlyOnceWith(
+      { kind: "conversation", workspaceId: "w", conversationId: "c" },
+      { replace: true },
+    );
   });
 });

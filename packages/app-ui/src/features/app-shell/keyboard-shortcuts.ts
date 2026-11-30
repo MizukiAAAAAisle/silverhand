@@ -3,6 +3,7 @@ import { useEffect, useRef, type RefObject } from "react";
 import { usePageLive } from "@/navigation/page-stack";
 import type { AppSection } from "@/components/layout/nav-rail";
 import type { RouteState } from "@/router";
+import { paneKey, type Pane, type Panes } from "@/navigation/panes";
 
 /**
  * App-wide keyboard shortcuts. Deliberately a SMALL, fixed set —
@@ -145,6 +146,9 @@ export function useTabCycleShortcut(
   rootRef: RefObject<HTMLElement | null>,
   enabled: boolean,
   onStep: (step: -1 | 1) => void,
+  /** Only the pane holding focus cycles; the primary pane also takes the chord
+   *  while focus is nowhere in particular. */
+  isPrimary: boolean,
 ): void {
   const live = usePageLive();
   const stepRef = useRef(onStep);
@@ -158,13 +162,18 @@ export function useTabCycleShortcut(
       const step = tabCycleStep(event);
       if (step === 0) return;
       if (event.key === "Tab" && !event.ctrlKey && bareTabExempt(event.target)) return;
-      if (!rootRef.current || rootRef.current.getClientRects().length === 0) return;
+      const root = rootRef.current;
+      if (!root || root.getClientRects().length === 0) return;
+      const active = document.activeElement;
+      const inThisPane = active instanceof Node && root.contains(active);
+      const focusOutside = !active || active === document.body;
+      if (!inThisPane && !(isPrimary && focusOutside)) return;
       event.preventDefault();
       stepRef.current(step);
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [rootRef, enabled, live]);
+  }, [rootRef, enabled, live, isPrimary]);
 }
 
 // ── ⌘W contextual close ──────────────────────────────────────────────────────
@@ -182,42 +191,19 @@ export function useTabCycleShortcut(
 export type ContextualCloseOutcome = "closed-panel" | "background-app";
 
 /** Which surface to peel this press, or none. */
-type CloseTarget =
-  | "human"
-  | "agent"
-  | "settings"
-  | "files"
-  | "task"
-  | "side"
-  | "thread"
-  | "threads"
-  | "activity-channel"
-  | null;
+type CloseTarget = { pane: Pane } | "activity-channel" | null;
 
-/** The authoritative slice of state the ⌘W ladder reads at keypress time. ⌘W
- *  acts purely on this explicit panel allowlist — a surface is closeable only
- *  if it appears here. */
+/** The authoritative slice of state the ⌘W ladder reads at keypress time. */
 export interface ContextualCloseState {
-  /** Agent side-panel (`?agent`). The topmost overlay — the render layer draws
-   *  it above every other pane (`agent > files > task > side > thread > threads`), so
-   *  ⌘W peels it first; closing it reveals whatever pane it covered. */
-  agentPanelId: string | null;
-  humanPanelId?: string | null;
-  filesListOpen: boolean;
-  channelSettingsId?: string | null;
-  /** Task detail is showing as the OVERLAY SIDE PANE (`?task`, #task:1721), not
-   *  the app-level modal. Only the pane is a ⌘W peel target — the modal (board /
-   *  Tasks-tab entry) is a Radix Dialog that owns its own dismissal. Sits just below
-   *  files in the ladder, mirroring the render order `agent > files > task > side
-   *  > thread > threads`. */
+  /** The open panes in display order. */
+  panes: Panes;
+  /** Task detail is showing as a pane (`?task`), not the modal; the modal is a
+   *  Radix Dialog that owns its own dismissal. */
   taskPaneOpen: boolean;
-  sideConversationId: string | null;
-  threadRootId: string | null;
-  threadsListOpen: boolean;
   /** A channel drilled into from the Activity list (`/activity/.../c/:id`) — a
-   *  closeable detail that ⌘W (once every overlay above is peeled) pops back to
-   *  the full-screen Activity list. The Chat section's main channel is NOT a
-   *  peel target, so callers set this only for the Activity section. */
+   *  closeable detail that ⌘W (once every pane is closed) pops back to the
+   *  full-screen Activity list. The Chat section's main channel is NOT a peel
+   *  target, so callers set this only for the Activity section. */
   activityChannelOpen: boolean;
 }
 
@@ -227,43 +213,15 @@ export interface ContextualCloseResolution {
 }
 
 /**
- * The ⌘W ladder — one layer peeled per press, top surface first. Pure so the
- * layer order is unit-testable without IPC/DOM.
- *
- * Layer 1  ?agent (Agent panel)    → close the agent side-panel (topmost overlay)
- * Layer 2  ?files (Attachments)    → close files
- * Layer 3  ?task pane              → close the task detail side pane (#task:1721;
- *          the modal entry is not a target — Radix owns its dismissal)
- * Layer 4  secondary pane          → close side / thread / threads-list, in the
- *          SAME priority the render layer resolves (`side > thread > threads`,
- *          see `layoutMemoryFromRoute`), so we peel whichever pane is actually
- *          visible when a malformed URL sets more than one.
- * Layer 5  Activity channel detail → pop back to the full-screen Activity list
- * Layer 6  nothing left            → background-app (main hides the app)
- *
- * The order mirrors the render-layer priority `agent > files > task > side >
- * thread > threads`, then the Activity channel underneath, so ⌘W always peels
- * the surface actually on top. The Chat section's main ChannelView is not a
- * target — when only it remains, ⌘W backgrounds the app.
+ * The ⌘W ladder — one pane closed per press, the last one first. Pure so the
+ * order is unit-testable without IPC/DOM. Below the panes, an Activity channel
+ * detail pops back to the Activity list; with nothing left, ⌘W backgrounds the
+ * app. The route's own conversation is never a target.
  */
 export function resolveContextualClose(state: ContextualCloseState): ContextualCloseResolution {
-  if (state.agentPanelId != null) {
-    return { outcome: "closed-panel", target: "agent" };
-  }
-  if (state.humanPanelId != null) {
-    return { outcome: "closed-panel", target: "human" };
-  }
-  if (state.channelSettingsId) return { outcome: "closed-panel", target: "settings" };
-  if (state.filesListOpen) return { outcome: "closed-panel", target: "files" };
-  if (state.taskPaneOpen) return { outcome: "closed-panel", target: "task" };
-  if (state.sideConversationId != null) {
-    return { outcome: "closed-panel", target: "side" };
-  }
-  if (state.threadRootId != null) {
-    return { outcome: "closed-panel", target: "thread" };
-  }
-  if (state.threadsListOpen) {
-    return { outcome: "closed-panel", target: "threads" };
+  const pane = state.panes.findLast((p) => p.kind !== "task" || state.taskPaneOpen);
+  if (pane) {
+    return { outcome: "closed-panel", target: { pane } };
   }
   if (state.activityChannelOpen) {
     return { outcome: "closed-panel", target: "activity-channel" };
@@ -273,31 +231,14 @@ export function resolveContextualClose(state: ContextualCloseState): ContextualC
 
 /** The close half of `useNav()` this feature drives. Structural, as above. */
 export interface ContextualCloseNav {
-  closeAgentPanel: () => void;
-  closeHumanPanel: () => void;
-  closeFilesList: () => void;
-  closeChannelSettings: () => void;
-  /** Clear `?task` — closes the task detail side pane (#task:1721). */
+  closePane: (key: string) => void;
+  /** Clear `?task`, guarded while the task is being edited. */
   closeTask: () => void;
-  closeSide: () => void;
-  closeThread: () => void;
-  closeThreadsList: () => void;
   /** Pop an Activity channel detail back to the full-screen Activity list. */
   toActivity: () => void;
 }
 
-type ContextualCloseRoute = Pick<
-  RouteState,
-  | "section"
-  | "channelId"
-  | "agentPanelId"
-  | "humanPanelId"
-  | "filesListOpen"
-  | "channelSettingsId"
-  | "sideConversationId"
-  | "threadRootId"
-  | "threadsListOpen"
->;
+type ContextualCloseRoute = Pick<RouteState, "section" | "channelId" | "panes">;
 
 /**
  * Answer main's per-keypress ⌘W request with the authoritative outcome, peeling
@@ -323,50 +264,20 @@ export function useContextualCloseResponder(
     return api.onContextualClose((reqId) => {
       const { route, nav, taskPaneOpen } = stateRef.current;
       const { outcome, target } = resolveContextualClose({
-        agentPanelId: route.agentPanelId,
-        humanPanelId: route.humanPanelId,
-        filesListOpen: route.filesListOpen,
-        channelSettingsId: route.channelSettingsId,
+        panes: route.panes,
         taskPaneOpen,
-        sideConversationId: route.sideConversationId,
-        threadRootId: route.threadRootId,
-        threadsListOpen: route.threadsListOpen,
         // Only the Activity section's drilled-in channel is a peel target; the
         // Chat section's main channel is not (⌘W backgrounds the app there).
         activityChannelOpen: route.section === "activity" && route.channelId != null,
       });
-      switch (target) {
-        case "agent":
-          nav.closeAgentPanel();
-          break;
-        case "human":
-          nav.closeHumanPanel();
-          break;
-        case "settings":
-          nav.closeChannelSettings();
-          break;
-        case "files":
-          nav.closeFilesList();
-          break;
-        case "task":
-          nav.closeTask();
-          break;
-        case "side":
-          nav.closeSide();
-          break;
-        case "thread":
-          nav.closeThread();
-          break;
-        case "threads":
-          nav.closeThreadsList();
-          break;
-        case "activity-channel":
-          // Base-view drill-in: navigate back to the list, NOT an overlay-param
-          // clear — this is the one rung that changes the path.
-          nav.toActivity();
-          break;
-        case null:
-          break;
+      if (target === "activity-channel") {
+        // Base-view drill-in: navigate back to the list, NOT a pane close —
+        // this is the one rung that changes the path.
+        nav.toActivity();
+      } else if (target?.pane.kind === "task") {
+        nav.closeTask();
+      } else if (target) {
+        nav.closePane(paneKey(target.pane));
       }
       api.respondContextualClose(reqId, outcome);
     });

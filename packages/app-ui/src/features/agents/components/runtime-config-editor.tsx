@@ -1,9 +1,12 @@
+import { useRuntimeModels } from "../hooks/use-runtime-models";
+import { ModelRefreshButton } from "./model-refresh-button";
 import { useEffect, useMemo, useRef, useState, type JSX } from "react";
 import * as Select from "@radix-ui/react-select";
 import { ChevronDownIcon, RefreshIcon } from "@/icons";
 import { toast } from "@/lib/toast";
 import type {
   AgentDto,
+  AgentEnvVar,
   ReasoningEffort,
   RuntimeAvailabilityState,
   RuntimeKind,
@@ -13,20 +16,33 @@ import type {
 import {
   RUNTIME_CATALOG,
   reasoningEffortLabel,
-  reasoningEffortOptionsForRuntime,
   reasoningEffortValidForRuntime,
-  runtimeCatalogEntry,
   runtimeCliLabel,
-  runtimeSupportsFastMode,
   runtimeSupportsReasoningEffort,
+  runtimeSupportsServiceTier,
 } from "@silverhand/shared";
+import { serviceTierLabel } from "../model/service-tier";
 import { Combobox } from "@/components/ui/combobox";
 import { Label } from "@/components/ui/input";
 import { cn } from "@/lib/cn";
 import { describeApiError } from "@/lib/api-error-message";
 import { CancelButton, SaveButton } from "@/components/common/edit-toolbar-buttons";
 import { SwitchRuntimeConfirmDialog } from "./switch-runtime-confirm-dialog";
-import { useSwitchAgentRuntime, useUpdateAgent } from "../hooks/hooks";
+import {
+  AgentEnvEditList,
+  AgentEnvReadOnly,
+  envDraftFromVars,
+  envDraftIsDirty,
+  normalizeEnvDraft,
+  validateEnvDraft,
+  type EnvDraftRow,
+} from "./agent-env-editor";
+import {
+  useAgentEnv,
+  useSwitchAgentRuntime,
+  useUpdateAgent,
+  useUpdateAgentEnv,
+} from "../hooks/hooks";
 import { useHostAvailabilityMap, useHostRuntimeCatalog } from "@/features/computers/hooks/hooks";
 import { isComputerAvailable } from "@/features/computers/model/host-display";
 import {
@@ -38,7 +54,7 @@ import { t } from "@/lib/i18n";
 
 /**
  * Runtime configuration section — one edit affordance covering all four
- * coupled fields (runtime, model, reasoning_effort, fast_mode).
+ * coupled fields (runtime, model, reasoning_effort, service_tier).
  *
  * Shiki 2026-07-12: "整个 runtime config 给一个 edit icon" — one pencil
  * enters an edit session over the whole group; leaving the section either
@@ -52,7 +68,7 @@ import { t } from "@/lib/i18n";
  *    lazily route everything through PATCH.
  *
  * Runtime change resets tuning: picking a new target inside edit mode drops
- * the model/reasoning/fast_mode drafts back to the "unset" pre-choice state
+ * the model/reasoning/service-tier drafts back to the "unset" pre-choice state
  * so the user must positively pick fresh values (matches shiki's "no silent
  * default selection" rule — same discipline as the previous transition
  * dialog).
@@ -65,7 +81,8 @@ export interface RuntimeConfigDraft {
   modelChoice: "unset" | "default" | "specify";
   modelValue: string;
   reasoning: "" | "__default__" | ReasoningEffort;
-  fastMode: "" | "__default__" | "true" | "false";
+  /** `""` = unset, `__default__` = follow the CLI, otherwise a tier id. */
+  serviceTier: string;
 }
 
 /** Seed a draft from the persisted agent — used on `enterEdit` and on
@@ -77,7 +94,9 @@ export function draftFromAgent(agent: AgentDto): RuntimeConfigDraft {
     modelChoice: agent.model === null ? "default" : "specify",
     modelValue: agent.model ?? "",
     reasoning: reasoningToDraft(agent.runtime, agent.reasoning_effort),
-    fastMode: fastModeToDraft(agent.runtime, agent.fast_mode),
+    serviceTier: runtimeSupportsServiceTier(agent.runtime)
+      ? (agent.service_tier ?? "__default__")
+      : "",
   };
 }
 
@@ -89,13 +108,12 @@ function reasoningToDraft(
   return value ?? "__default__";
 }
 
-function fastModeToDraft(
-  runtime: RuntimeKind,
-  value: boolean | null,
-): RuntimeConfigDraft["fastMode"] {
-  if (!runtimeSupportsFastMode(runtime)) return "";
-  if (value === null) return "__default__";
-  return value ? "true" : "false";
+function serviceTierFromDraft(draft: RuntimeConfigDraft): string | null {
+  return !runtimeSupportsServiceTier(draft.runtime) ||
+    draft.serviceTier === "" ||
+    draft.serviceTier === "__default__"
+    ? null
+    : draft.serviceTier;
 }
 
 /** Return the draft after a runtime pick. When the target differs from the
@@ -115,7 +133,7 @@ export function draftAfterRuntimeChange(agent: AgentDto, target: RuntimeKind): R
     modelChoice: "unset",
     modelValue: "",
     reasoning: "",
-    fastMode: "",
+    serviceTier: "",
   };
 }
 
@@ -128,7 +146,7 @@ export function draftIsDirty(agent: AgentDto, draft: RuntimeConfigDraft): boolea
     draft.modelChoice !== base.modelChoice ||
     draft.modelValue.trim() !== base.modelValue.trim() ||
     draft.reasoning !== base.reasoning ||
-    draft.fastMode !== base.fastMode
+    draft.serviceTier !== base.serviceTier
   );
 }
 
@@ -136,8 +154,7 @@ export function draftIsDirty(agent: AgentDto, draft: RuntimeConfigDraft): boolea
  *  driver default"). Same discipline as the old transition dialog:
  *  the system NEVER picks a default silently.
  *
- *  Reasoning validity uses the static product table (`reasoningEffortValidForRuntime`),
- *  which encodes the model-specific rules (e.g. Codex `ultra` only on sol). */
+ *  Reasoning admission checks token shape only; the CLI decides what a model accepts. */
 export function canSaveRuntimeConfig(agent: AgentDto, draft: RuntimeConfigDraft): boolean {
   if (!draftIsDirty(agent, draft)) return false;
   if (draft.modelChoice === "unset") return false;
@@ -147,13 +164,12 @@ export function canSaveRuntimeConfig(agent: AgentDto, draft: RuntimeConfigDraft)
   if (runtimeSupportsReasoningEffort(draft.runtime) && draft.reasoning === "") {
     return false;
   }
-  const model = draft.modelChoice === "specify" ? draft.modelValue.trim() : null;
   const reasoning =
     draft.reasoning === "" || draft.reasoning === "__default__" ? null : draft.reasoning;
-  if (!reasoningEffortValidForRuntime(draft.runtime, reasoning, model)) {
+  if (!reasoningEffortValidForRuntime(draft.runtime, reasoning)) {
     return false;
   }
-  if (runtimeSupportsFastMode(draft.runtime) && draft.fastMode === "") {
+  if (runtimeSupportsServiceTier(draft.runtime) && draft.serviceTier === "") {
     return false;
   }
   return true;
@@ -169,16 +185,11 @@ export function buildSwitchPayload(draft: RuntimeConfigDraft): SwitchAgentRuntim
     : draft.reasoning === "__default__" || draft.reasoning === ""
       ? null
       : (draft.reasoning as ReasoningEffort);
-  const fast_mode: boolean | null = !runtimeSupportsFastMode(draft.runtime)
-    ? null
-    : draft.fastMode === "__default__" || draft.fastMode === ""
-      ? null
-      : draft.fastMode === "true";
   return {
     runtime: draft.runtime,
     model,
     reasoning_effort,
-    fast_mode,
+    service_tier: serviceTierFromDraft(draft),
   };
 }
 
@@ -199,10 +210,9 @@ export function buildTuningPatch(agent: AgentDto, draft: RuntimeConfigDraft): Up
       patch.reasoning_effort = nextReasoning;
     }
   }
-  if (runtimeSupportsFastMode(draft.runtime)) {
-    const nextFastMode: boolean | null =
-      draft.fastMode === "__default__" || draft.fastMode === "" ? null : draft.fastMode === "true";
-    if (nextFastMode !== agent.fast_mode) patch.fast_mode = nextFastMode;
+  if (runtimeSupportsServiceTier(draft.runtime)) {
+    const nextServiceTier = serviceTierFromDraft(draft);
+    if (nextServiceTier !== agent.service_tier) patch.service_tier = nextServiceTier;
   }
   return patch;
 }
@@ -241,8 +251,13 @@ export function describeSwitchToast(
   return { tone: "success", message: t("agents.switched", { runtime: label }) };
 }
 
+const EMPTY_ENV_VARS: readonly AgentEnvVar[] = [];
+
 interface RuntimeConfigEditorProps {
   agent: AgentDto;
+  /** Owner-only affordance gate: environment variables are fetched and shown
+   *  exclusively to the agent's human creator. */
+  canEdit: boolean;
   /** Editing state, owned by the parent so the section's header slot can
    *  render the pencil trigger next to the section title. */
   editing: boolean;
@@ -251,14 +266,22 @@ interface RuntimeConfigEditorProps {
 
 export function RuntimeConfigEditor({
   agent,
+  canEdit,
   editing,
   onExitEdit,
 }: RuntimeConfigEditorProps): JSX.Element {
   const [draft, setDraft] = useState<RuntimeConfigDraft>(() => draftFromAgent(agent));
   const [pendingSwitch, setPendingSwitch] = useState<SwitchAgentRuntimeInput | null>(null);
+  const envQuery = useAgentEnv(agent.id, { enabled: canEdit });
+  const savedEnvVars = envQuery.data ?? EMPTY_ENV_VARS;
+  const [envDraft, setEnvDraft] = useState<EnvDraftRow[]>(() => envDraftFromVars(savedEnvVars));
+  const [envHydratedForEdit, setEnvHydratedForEdit] = useState(false);
+
   const switchMut = useSwitchAgentRuntime(agent.id);
   const patchMut = useUpdateAgent(agent.id);
-  const pending = switchMut.isPending || patchMut.isPending;
+  const envMut = useUpdateAgentEnv(agent.id);
+  const pending = switchMut.isPending || patchMut.isPending || envMut.isPending;
+
   // Owned by the parent so the confirm dialog can restore focus here on
   // close — Radix Dialog has no `DialogTrigger` in the controlled open
   // pattern and would otherwise drop focus to `<body>`, breaking the
@@ -269,14 +292,32 @@ export function RuntimeConfigEditor({
   // realtime update, or agent switch). Only meaningful when NOT editing —
   // an in-flight edit shouldn't be clobbered by an unrelated invalidation.
   useEffect(() => {
-    if (!editing) setDraft(draftFromAgent(agent));
+    if (!editing) {
+      setDraft(draftFromAgent(agent));
+    }
   }, [agent, editing]);
+
+  // Keep env draft aligned with server state while read-only, or hydrate once
+  // if the initial owner env query finishes after entering edit mode.
+  useEffect(() => {
+    if (!editing) {
+      setEnvDraft(envDraftFromVars(savedEnvVars));
+      setEnvHydratedForEdit(envQuery.isSuccess);
+      return;
+    }
+    if (!envHydratedForEdit && envQuery.isSuccess) {
+      setEnvDraft(envDraftFromVars(savedEnvVars));
+      setEnvHydratedForEdit(true);
+    }
+  }, [editing, envHydratedForEdit, envQuery.isSuccess, savedEnvVars]);
 
   // Enter-edit: pull focus into the Runtime Select trigger so the parent
   // capture handler receives Escape (otherwise the section pencil retains
   // focus and Esc fires on `<body>`).
   useEffect(() => {
-    if (editing) runtimeTriggerRef.current?.focus({ preventScroll: true });
+    if (editing) {
+      runtimeTriggerRef.current?.focus({ preventScroll: true });
+    }
   }, [editing]);
 
   // Reset in-flight mutation state whenever the parent enters edit. The
@@ -290,14 +331,22 @@ export function RuntimeConfigEditor({
     if (editing) {
       switchMut.reset();
       patchMut.reset();
+      envMut.reset();
       setPendingSwitch(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editing]);
 
   const targets = useMemo(() => RUNTIME_CATALOG.filter((entry) => entry.selectable), []);
-
-  const catalogEntry = runtimeCatalogEntry(draft.runtime);
+  const envValidation = useMemo(() => validateEnvDraft(envDraft), [envDraft]);
+  const envReady = canEdit && envQuery.isSuccess;
+  const envDirty = envReady && envDraftIsDirty(savedEnvVars, envDraft);
+  const runtimeDirty = draftIsDirty(agent, draft);
+  const runtimeCanSave = canSaveRuntimeConfig(agent, draft);
+  const canSave =
+    (runtimeDirty || envDirty) &&
+    (!runtimeDirty || runtimeCanSave) &&
+    (!envDirty || envValidation.ok);
 
   // The host runtime catalog + availability are fetched HERE (the parent that
   // owns Save/canSave) and passed to EditForm for the runtime install display.
@@ -314,13 +363,21 @@ export function RuntimeConfigEditor({
   function cancel() {
     if (pending) return;
     setDraft(draftFromAgent(agent));
+    setEnvDraft(envDraftFromVars(savedEnvVars));
     switchMut.reset();
     patchMut.reset();
+    envMut.reset();
     setPendingSwitch(null);
     onExitEdit();
   }
+
   async function runSwitch(payload: SwitchAgentRuntimeInput) {
     try {
+      // Save env changes before switching so restarted runtimes on the new
+      // CLI immediately spawn with the updated environment variables.
+      if (envDirty) {
+        await envMut.mutateAsync(normalizeEnvDraft(envDraft));
+      }
       const result = await switchMut.mutateAsync(payload);
       const t = describeSwitchToast(payload.runtime, result.restart_failures);
       if (t.tone === "warning") toast.warning(t.message);
@@ -332,21 +389,27 @@ export function RuntimeConfigEditor({
       // error surfaces inline inside the dialog for retry or Cancel.
     }
   }
+
   async function onSave() {
     const route = routeRuntimeConfigSave(agent, draft);
-    if (route.kind === "nothing") {
-      onExitEdit();
-      return;
-    }
     if (route.kind === "switch") {
       setPendingSwitch(route.payload);
       return;
     }
+    if (route.kind === "nothing" && !envDirty) {
+      onExitEdit();
+      return;
+    }
     try {
-      await patchMut.mutateAsync(route.payload);
+      if (route.kind === "patch") {
+        await patchMut.mutateAsync(route.payload);
+      }
+      if (envDirty) {
+        await envMut.mutateAsync(normalizeEnvDraft(envDraft));
+      }
       onExitEdit();
     } catch {
-      // Error surfaces inline via `patchMut.error` below.
+      // Error surfaces inline via `patchMut.error` / `envMut.error` below.
     }
   }
 
@@ -356,7 +419,13 @@ export function RuntimeConfigEditor({
         fallbackMessage: t("agents.failedToSwitchRuntime"),
         actionLabel: t("agents.switchRuntime"),
       })
-    : null;
+    : envMut.error && pendingSwitch !== null
+      ? describeApiError(envMut.error, {
+          backendUnreachableMessage: t("agents.saveFailedCannotReach"),
+          fallbackMessage: t("agents.failedToSaveEnv"),
+          actionLabel: t("common.save"),
+        })
+      : null;
 
   return (
     <div
@@ -373,19 +442,42 @@ export function RuntimeConfigEditor({
       }}
     >
       {editing ? (
-        <EditForm
-          agent={agent}
-          draft={draft}
-          onDraft={setDraft}
-          catalogEntry={catalogEntry}
-          targets={targets}
-          triggerRef={runtimeTriggerRef}
-          allSettled={allSettled}
-          hostAvailable={hostAvailable}
-          runtimeCatalog={runtimeCatalog}
-        />
+        <>
+          <EditForm
+            agent={agent}
+            draft={draft}
+            onDraft={setDraft}
+            targets={targets}
+            triggerRef={runtimeTriggerRef}
+            allSettled={allSettled}
+            hostAvailable={hostAvailable}
+            runtimeCatalog={runtimeCatalog}
+          />
+          {canEdit ? (
+            <AgentEnvEditList
+              rows={envDraft}
+              onChange={setEnvDraft}
+              validation={envValidation}
+              loading={envQuery.isPending}
+              error={envQuery.isError}
+              onRetry={() => void envQuery.refetch()}
+              disabled={pending}
+            />
+          ) : null}
+        </>
       ) : (
-        <ReadOnlyGrid agent={agent} />
+        <>
+          <ReadOnlyGrid agent={agent} />
+          {canEdit ? (
+            <AgentEnvReadOnly
+              key={agent.id}
+              vars={savedEnvVars}
+              loading={envQuery.isPending}
+              error={envQuery.isError}
+              onRetry={() => void envQuery.refetch()}
+            />
+          ) : null}
+        </>
       )}
 
       {editing && patchMut.error ? (
@@ -398,14 +490,20 @@ export function RuntimeConfigEditor({
         </div>
       ) : null}
 
+      {editing && envMut.error && pendingSwitch === null ? (
+        <div className="text-xs text-error">
+          {describeApiError(envMut.error, {
+            backendUnreachableMessage: t("agents.saveFailedCannotReach"),
+            fallbackMessage: t("agents.failedToSaveEnv"),
+            actionLabel: t("common.save"),
+          })}
+        </div>
+      ) : null}
+
       {editing ? (
         <div className="flex items-center justify-end gap-1.5">
           <CancelButton onClick={cancel} disabled={pending} />
-          <SaveButton
-            onClick={() => void onSave()}
-            disabled={!canSaveRuntimeConfig(agent, draft)}
-            pending={pending}
-          />
+          <SaveButton onClick={() => void onSave()} disabled={!canSave} pending={pending} />
         </div>
       ) : null}
 
@@ -415,6 +513,7 @@ export function RuntimeConfigEditor({
           if (!next && !pending) {
             setPendingSwitch(null);
             switchMut.reset();
+            envMut.reset();
           }
         }}
         targetRuntime={pendingSwitch?.runtime ?? draft.runtime}
@@ -436,10 +535,10 @@ const RUNTIME_GRID_CLASS = "grid grid-cols-[repeat(auto-fit,minmax(9rem,1fr))] g
 export function ReadOnlyGrid({
   agent,
 }: {
-  agent: Pick<AgentDto, "runtime" | "model" | "reasoning_effort" | "fast_mode">;
+  agent: Pick<AgentDto, "runtime" | "model" | "reasoning_effort" | "service_tier">;
 }): JSX.Element {
   const supportsReasoning = runtimeSupportsReasoningEffort(agent.runtime);
-  const supportsFastMode = runtimeSupportsFastMode(agent.runtime);
+  const supportsServiceTier = runtimeSupportsServiceTier(agent.runtime);
   return (
     <div data-runtime-summary className={RUNTIME_GRID_CLASS}>
       <ReadOnlyRow label={t("agents.runtime")} value={runtimeCliLabel(agent.runtime)} />
@@ -455,16 +554,10 @@ export function ReadOnlyGrid({
           placeholder={t("agents.driverDefault")}
         />
       ) : null}
-      {supportsFastMode ? (
+      {supportsServiceTier ? (
         <ReadOnlyRow
-          label={t("agents.fastMode")}
-          value={
-            agent.fast_mode === null || agent.fast_mode === undefined
-              ? null
-              : agent.fast_mode
-                ? "Enabled"
-                : "Disabled"
-          }
+          label={t("agents.speed")}
+          value={agent.service_tier ? serviceTierLabel(agent.service_tier) : null}
           placeholder={t("agents.driverDefault")}
         />
       ) : null}
@@ -504,7 +597,6 @@ function EditForm({
   agent,
   draft,
   onDraft,
-  catalogEntry,
   targets,
   triggerRef,
   allSettled,
@@ -514,7 +606,6 @@ function EditForm({
   agent: AgentDto;
   draft: RuntimeConfigDraft;
   onDraft: (next: RuntimeConfigDraft) => void;
-  catalogEntry: ReturnType<typeof runtimeCatalogEntry>;
   targets: readonly { kind: RuntimeKind }[];
   triggerRef: React.Ref<HTMLButtonElement>;
   // Availability + runtime catalog are lifted to the parent (which owns
@@ -523,8 +614,9 @@ function EditForm({
   hostAvailable: boolean;
   runtimeCatalog: ReturnType<typeof useHostRuntimeCatalog>;
 }): JSX.Element {
+  const modelDiscovery = useRuntimeModels(agent.host_id, draft.runtime, hostAvailable);
   const supportsReasoning = runtimeSupportsReasoningEffort(draft.runtime);
-  const supportsFastMode = runtimeSupportsFastMode(draft.runtime);
+  const supportsServiceTier = runtimeSupportsServiceTier(draft.runtime);
 
   const runtimeStateByKind = useMemo(() => {
     const map = new Map<RuntimeKind, RuntimeAvailabilityState>();
@@ -533,21 +625,24 @@ function EditForm({
     }
     return map;
   }, [runtimeCatalog.data]);
-  // Reasoning options come from the static product table (model-aware): the
-  // per-model allowlist encodes extensions like Codex Ultra (sol only). The
-  // open wire token + daemon capability keep this from bumping the protocol.
+  // Native metadata supplies suggestions, not a whitelist for the stored value.
   const reasoningModel = draft.modelChoice === "specify" ? draft.modelValue : null;
-  const reasoningOptions = reasoningEffortOptionsForRuntime(draft.runtime, reasoningModel);
-  // Re-add an already-selected value when it isn't in the current options — a
-  // legal persisted value must not vanish from the picker (e.g. after a model
-  // change the commit path clears it into a positive re-pick; this is the
-  // load-time guard so the stored value stays visible until then).
+  const { options: reasoningOptions, defaultEffort } =
+    modelDiscovery.reasoningForModel(reasoningModel);
+  // Refreshing capabilities must never hide a saved or in-progress selection.
   const reasoningDisplayOptions =
     draft.reasoning !== "" &&
     draft.reasoning !== "__default__" &&
     !reasoningOptions.includes(draft.reasoning)
       ? [...reasoningOptions, draft.reasoning]
       : reasoningOptions;
+  const serviceTierOptions = modelDiscovery.serviceTiersForModel(reasoningModel);
+  const serviceTierDisplayOptions =
+    draft.serviceTier !== "" &&
+    draft.serviceTier !== "__default__" &&
+    !serviceTierOptions.some((tier) => tier.id === draft.serviceTier)
+      ? [...serviceTierOptions, { id: draft.serviceTier }]
+      : serviceTierOptions;
   const mode = deriveRuntimePickerMode({
     // Agent always has a host — probing only skips when the host itself
     // is offline / probe errored (mode → 'offline' / 'probe-failed').
@@ -565,7 +660,7 @@ function EditForm({
       <div className={RUNTIME_GRID_CLASS}>
         <div className="flex min-w-0 flex-col gap-1.5">
           {/* All four label rows in this grid are fixed h-5 (see Model /
-           * Reasoning / Fast mode wrappers below). Recheck lives INSIDE
+           * Reasoning / Speed wrappers below). Recheck lives INSIDE
            * that height: `size-5 p-0` = 20×20 button, icon `size-3.5` =
            * 14px, box never exceeds row height so its show/hide can't
            * move the Select trigger top (Cindy round-8 #1). shiki
@@ -606,13 +701,15 @@ function EditForm({
         </div>
 
         <div className="flex min-w-0 flex-col gap-1.5">
-          <div className="flex h-5 items-center">
+          <div className="flex h-5 items-center justify-between gap-2">
             <Label required>{t("agents.model")}</Label>
+            <ModelRefreshButton discovery={modelDiscovery} />
           </div>
           <ModelPicker
             id="rc-model"
             draft={draft}
-            suggestions={catalogEntry.modelSuggestions}
+            suggestions={modelDiscovery.suggestions}
+            modelName={modelDiscovery.modelName}
             onDraft={onDraft}
           />
         </div>
@@ -629,7 +726,12 @@ function EditForm({
               value={draft.reasoning}
               placeholder={t("agents.choose")}
               options={[
-                { value: "__default__", label: t("agents.useDriverDefault") },
+                {
+                  value: "__default__",
+                  label: defaultEffort
+                    ? `${t("agents.useDriverDefault")} (${reasoningEffortLabel(defaultEffort)})`
+                    : t("agents.useDriverDefault"),
+                },
                 ...reasoningDisplayOptions.map((v) => ({
                   value: v,
                   label: reasoningEffortLabel(v),
@@ -645,28 +747,25 @@ function EditForm({
           </div>
         ) : null}
 
-        {supportsFastMode ? (
+        {supportsServiceTier ? (
           <div className="flex min-w-0 flex-col gap-1.5">
             <div className="flex h-5 items-center">
-              <Label htmlFor="rc-fastmode" required>
-                {t("agents.fastMode")}
+              <Label htmlFor="rc-speed" required>
+                {t("agents.speed")}
               </Label>
             </div>
             <ChoicePickerSelect
-              id="rc-fastmode"
-              value={draft.fastMode}
+              id="rc-speed"
+              value={draft.serviceTier}
               placeholder={t("agents.choose")}
               options={[
                 { value: "__default__", label: t("agents.useCodexDefault") },
-                { value: "true", label: t("agents.enabled") },
-                { value: "false", label: t("agents.disabled") },
+                ...serviceTierDisplayOptions.map((tier) => ({
+                  value: tier.id,
+                  label: serviceTierLabel(tier.id, tier.name),
+                })),
               ]}
-              onChange={(v) =>
-                onDraft({
-                  ...draft,
-                  fastMode: v as RuntimeConfigDraft["fastMode"],
-                })
-              }
+              onChange={(v) => onDraft({ ...draft, serviceTier: v })}
             />
           </div>
         ) : null}
@@ -826,11 +925,13 @@ function ModelPicker({
   id,
   draft,
   suggestions,
+  modelName,
   onDraft,
 }: {
   id: string;
   draft: RuntimeConfigDraft;
   suggestions: readonly string[];
+  modelName: (model: string) => string | undefined;
   onDraft: (next: RuntimeConfigDraft) => void;
 }): JSX.Element {
   const inputValue = draft.modelChoice === "specify" ? draft.modelValue : "";
@@ -844,6 +945,7 @@ function ModelPicker({
       value={inputValue}
       placeholder={placeholder}
       suggestions={items}
+      labelFor={modelName}
       onChange={(next) => {
         // Keystrokes go straight into `specify`. When the user picks the
         // driver-default item from the dropdown, `pick()` fires onChange
@@ -877,11 +979,11 @@ function ModelPicker({
  *  cleared their typed value — that is a real transition to unset. */
 export function modelDraftAfterCommit(draft: RuntimeConfigDraft, next: string): RuntimeConfigDraft {
   if (next === modelDefaultLabel()) {
-    return clearIncompatibleReasoning({
+    return {
       ...draft,
       modelChoice: "default",
       modelValue: "",
-    });
+    };
   }
   const trimmed = next.trim();
   if (trimmed.length === 0) {
@@ -889,33 +991,17 @@ export function modelDraftAfterCommit(draft: RuntimeConfigDraft, next: string): 
     // design); collapse `specify` to `unset` (user cleared what they
     // typed); leave `unset` unchanged.
     if (draft.modelChoice === "default") return draft;
-    return clearIncompatibleReasoning({
+    return {
       ...draft,
       modelChoice: "unset",
       modelValue: "",
-    });
+    };
   }
-  return clearIncompatibleReasoning({
+  return {
     ...draft,
     modelChoice: "specify",
     modelValue: trimmed,
-  });
-}
-
-/** Clear an effort the newly-chosen model can no longer support per the static
- *  product table (e.g. switching off a sol model clears Ultra), forcing a
- *  positive re-pick instead of leaving a stale selection Save would reject. A
- *  baseline value stays valid for any model. */
-function clearIncompatibleReasoning(draft: RuntimeConfigDraft): RuntimeConfigDraft {
-  if (!runtimeSupportsReasoningEffort(draft.runtime)) return draft;
-  if (draft.reasoning === "" || draft.reasoning === "__default__") return draft;
-  const model = draft.modelChoice === "specify" ? draft.modelValue.trim() : null;
-  if (reasoningEffortValidForRuntime(draft.runtime, draft.reasoning, model)) {
-    return draft;
-  }
-  // Force a positive re-pick instead of silently downgrading (Ultra→…) when the
-  // model changes to one the product table excludes.
-  return { ...draft, reasoning: "" };
+  };
 }
 
 function triggerClass(): string {

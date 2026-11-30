@@ -55,6 +55,12 @@
   },
   {
     "method": "POST",
+    "suffix": "tasks/assign",
+    "noun": "task",
+    "verb": "assign"
+  },
+  {
+    "method": "POST",
     "suffix": "tasks/unclaim",
     "noun": "task",
     "verb": "unclaim"
@@ -190,5 +196,23 @@
     "suffix": "peer-profile",
     "noun": "profile",
     "verb": "get"
+  },
+  {
+    "method": "POST",
+    "suffix": "answer-message",
+    "noun": "message",
+    "verb": "answer"
+  },
+  {
+    "method": "DELETE",
+    "suffix": "answer-message",
+    "noun": "message",
+    "verb": "answer"
+  },
+  {
+    "method": "POST",
+    "suffix": "message-options",
+    "noun": "message",
+    "verb": "options update"
   }
 ]

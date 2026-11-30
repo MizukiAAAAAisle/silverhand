@@ -133,7 +133,7 @@ fn attach_for_command_test(
                 AttachedDaemon {
                     daemon_instance: instance,
                     host_name: host.as_str().to_owned(),
-                    reports_machine_facts: false,
+                    features: DaemonFeatures::default(),
                 },
             )
             .unwrap()
@@ -179,7 +179,7 @@ async fn command_metrics_observe_timeout_success_and_disconnection_once() {
         connection_id: "private-connection-id".to_owned(),
         daemon_instance: DaemonInstanceId::parse("instance-test").unwrap(),
         host_name: "private-name".into(),
-        reports_machine_facts: false,
+        features: DaemonFeatures::default(),
         commands,
     };
     let encode = || command::host_status(json!({}));
@@ -225,7 +225,7 @@ async fn production_dequeue_to_wire_gate_drops_a_queued_set_after_its_budget_exp
         connection_id: "connection-1".to_owned(),
         daemon_instance: DaemonInstanceId::parse("instance-1").unwrap(),
         host_name: "host".to_owned(),
-        reports_machine_facts: false,
+        features: DaemonFeatures::default(),
         commands,
     };
 
@@ -321,7 +321,7 @@ async fn production_status_adapter_never_re_resolves_captured_custody_by_host_an
                 AttachedDaemon {
                     daemon_instance: instance.clone(),
                     host_name: "host-a".to_owned(),
-                    reports_machine_facts: false,
+                    features: DaemonFeatures::default(),
                 },
             )
             .unwrap()
@@ -348,7 +348,7 @@ async fn production_status_adapter_never_re_resolves_captured_custody_by_host_an
                 AttachedDaemon {
                     daemon_instance: instance,
                     host_name: "host-b".to_owned(),
-                    reports_machine_facts: false,
+                    features: DaemonFeatures::default(),
                 },
             )
             .unwrap()
@@ -475,7 +475,7 @@ mod scope_runtime_stop_adapter {
                     AttachedDaemon {
                         daemon_instance: instance,
                         host_name: host.as_str().to_owned(),
-                        reports_machine_facts: false,
+                        features: DaemonFeatures::default(),
                     },
                 )
                 .unwrap()
@@ -2556,8 +2556,9 @@ async fn runtime_control_start_traverses_typed_codec_and_production_fifo() {
                 runtime: RuntimeKind::Codex,
                 model: None,
                 reasoning_effort: None,
-                fast_mode: None,
+                service_tier: None,
                 cli_session_id: None,
+                env_vars: Vec::new(),
             },
             workspace: None,
             workspace_memory_index: Vec::new(),
@@ -3324,7 +3325,7 @@ fn attach_generation(
             AttachedDaemon {
                 daemon_instance: instance.clone(),
                 host_name: host.to_owned(),
-                reports_machine_facts: false,
+                features: DaemonFeatures::default(),
             },
         )
         .expect("attach");
@@ -3379,7 +3380,7 @@ async fn a_generation_pinned_purge_refuses_a_reused_connection_with_a_new_instan
             AttachedDaemon {
                 daemon_instance: DaemonInstanceId::parse("instance-2").expect("instance"),
                 host_name: "host-1".to_owned(),
-                reports_machine_facts: false,
+                features: DaemonFeatures::default(),
             },
         )
         .expect("re-attach");

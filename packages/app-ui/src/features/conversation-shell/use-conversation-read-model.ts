@@ -6,10 +6,7 @@ import {
   directPairPaneDescriptor,
   type ConversationPaneDescriptor,
 } from "@/features/conversations/pane-descriptor";
-import {
-  inheritedComposerDirectory,
-  inheritedPaneCapabilities,
-} from "@/features/conversations/pane-mode";
+import { useColumnFacts } from "./conversation-column";
 import { presentCounterpart } from "@/features/direct-pairs/counterpart-presentation";
 import {
   directPairPaneProps,
@@ -21,27 +18,35 @@ import {
   useChannelsForWorkspace,
   useWorkspaces,
   type ChannelListItem,
+  type WorkspaceListPayload,
 } from "@/features/workspaces/hooks";
 import { isAgentSpace } from "@/features/workspaces/workspace-ownership";
 import {
   directPairAuthorityFromQuery,
   type DirectPairAuthority,
 } from "@/features/app-shell/chat-place-restore";
-import { type ConversationPointer } from "@/features/conversation-shell/model/secondary-pane";
+import type { ConversationPointer } from "./conversation-shell-models";
 import { useRouteState } from "@/router";
 import { isWorkspacePlaced } from "@silverhand/shared";
 import { useCallback, useDeferredValue, useMemo } from "react";
 import { useCompactLayout } from "@/navigation/layout";
 
+// Shared fallbacks for reads with no data (a DM has no workspace, so its channel
+// reads stay disabled): a fresh `[]` per render would recompute every memo below.
+const NO_WORKSPACES: WorkspaceListPayload["items"] = [];
+const NO_CHANNELS: ChannelListItem[] = [];
+
 /** Carrier authority only; navigation and read-cursor writes belong to the coordinators. */
 export function useConversationReadModel() {
   const {
+    section,
     workspaceId: selectedWorkspaceId,
     channelId: selectedChannelId,
     directConversationId,
+    panes,
   } = useRouteState();
 
-  const { data: workspaces = [], isLoading: workspacesLoading } = useWorkspaces();
+  const { data: workspaces = NO_WORKSPACES, isLoading: workspacesLoading } = useWorkspaces();
 
   const visibleWorkspaceIds = useMemo(
     () => workspaces.map((workspace) => workspace.id),
@@ -76,14 +81,14 @@ export function useConversationReadModel() {
   const workspaceResolved = !!selectedWorkspace;
 
   const {
-    data: activeChannels = [] as ChannelListItem[],
+    data: activeChannels = NO_CHANNELS,
     isLoading: activeChannelsLoading,
     status: activeChannelsStatus,
     fetchStatus: activeChannelsFetchStatus,
   } = useChannelsForWorkspace(selectedWorkspaceId, workspaceResolved);
 
   const {
-    data: archivedChannels = [] as ChannelListItem[],
+    data: archivedChannels = NO_CHANNELS,
     status: archivedChannelsStatus,
     fetchStatus: archivedChannelsFetchStatus,
   } = useArchivedChannelsForWorkspace(selectedWorkspaceId, workspaceResolved);
@@ -219,11 +224,6 @@ export function useConversationReadModel() {
     [],
   );
 
-  const selectedChannelDescriptor = useMemo(
-    () => buildChannelDescriptor(selectedChannel),
-    [buildChannelDescriptor, selectedChannel],
-  );
-
   const deferredParentDescriptor = useMemo(
     () => buildChannelDescriptor(deferredSelectedChannel),
     [buildChannelDescriptor, deferredSelectedChannel],
@@ -239,23 +239,29 @@ export function useConversationReadModel() {
 
   const primaryPaneDescriptor = directPairDescriptor ?? deferredParentDescriptor;
 
-  const primaryPaneCapabilities = useMemo(
-    () => inheritedPaneCapabilities(primaryPaneDescriptor),
-    [primaryPaneDescriptor],
-  );
-
   const hasChannelNamespace = workspaceResolved;
 
   const primaryPaneHasChannelNamespace = directPairDescriptor ? false : hasChannelNamespace;
 
-  const primaryThreadComposerDirectory = useMemo(
-    () =>
-      inheritedComposerDirectory(primaryPaneDescriptor, {
-        workspaceName: workspaceNameById(primaryPaneDescriptor?.workspace_id ?? null),
-        hasChannelNamespace: primaryPaneHasChannelNamespace,
-      }),
-    [primaryPaneDescriptor, workspaceNameById, primaryPaneHasChannelNamespace],
+  // The column reads the CURRENT channel; only the route conversation's own view
+  // defers (`primaryPaneDescriptor`), so the panes it owns never show the
+  // previous channel's facts.
+  const currentDescriptor = useMemo(
+    () => directPairDescriptor ?? buildChannelDescriptor(selectedChannel),
+    [directPairDescriptor, buildChannelDescriptor, selectedChannel],
   );
+  const primaryColumn = useColumnFacts({
+    id: selectedChannelId ?? "",
+    descriptor: currentDescriptor,
+    status: currentDescriptor ? "resolved" : "loading",
+    membership: parentMembership,
+    hasChannelNamespace: primaryPaneHasChannelNamespace,
+    pair: directPair,
+    workspaceId: selectedWorkspaceId,
+    workspaceNameById,
+  });
+  const primary = selectedChannelId ? primaryColumn : null;
+
   return {
     workspaces,
     workspacesLoading,
@@ -280,12 +286,10 @@ export function useConversationReadModel() {
     deferredChannelId,
     parentChannelResolving,
     conversationRefsById,
-    selectedChannelDescriptor,
     primaryPaneDescriptor,
-    primaryPaneCapabilities,
     hasChannelNamespace,
-    primaryPaneHasChannelNamespace,
-    primaryThreadComposerDirectory,
+    primary,
+    buildChannelDescriptor,
     resolveNavWorkspaceId,
     activeSettled: activeChannelsStatus === "success" && activeChannelsFetchStatus === "idle",
     archivedSettled: archivedChannelsStatus === "success" && archivedChannelsFetchStatus === "idle",

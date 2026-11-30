@@ -1,12 +1,13 @@
 import { useCompactLayout } from "@/navigation/layout";
 import { MobileNavigationSlot } from "@/components/layout/mobile-header-slot";
+import { PaneGrip } from "@/components/layout/side-panel-header";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AttachmentIcon,
   CloseIcon,
-  CollapseIcon,
-  ExpandIcon,
+  FilterIcon,
   MoreIcon,
+  PlusIcon,
   SearchIcon,
   SettingsIcon,
   ThreadIcon,
@@ -15,15 +16,11 @@ import { Composer } from "@/features/messages/components/composer";
 import { SelectionQuoteToolbar } from "@/features/messages/components/selection-quote-toolbar";
 import { ChannelJoinBar } from "@/features/messages/components/channel-join-bar";
 import { QuotedMessagePreview } from "@/features/messages/components/quoted-message-preview";
-import { openAttachmentExternally } from "@/features/messages/model/open-attachment";
-import {
-  attachmentPreviewKind,
-  resolveAttachmentOpenRoute,
-} from "@/features/attachments/attachment-preview";
 import { ConversationViewSkeleton } from "@/features/conversation-shell/components/conversation-view-skeleton";
 import { AddConversationMemberPopover } from "@/features/conversations/add-conversation-member-popover";
 import { TaskRefContextProvider } from "@/features/tasks/components/task-ref-context";
 import { useNav, useRouteState } from "@/router";
+import { hostsViewTabs } from "@/features/conversation-shell/model/view-tabs";
 import { useAgents } from "@/features/agents/hooks/hooks";
 import { useAgentAvatarObjectUrls } from "@/features/agents/hooks/avatar-hooks";
 import {
@@ -72,7 +69,7 @@ import {
   useNativeBarPlatform,
   type PageBarDeclaration,
 } from "@/components/layout/native-page-bar";
-import { ChannelTasksTab } from "./channel-view/channel-tasks-tab";
+import { ChannelTasksTab, type ChannelTasksBarActions } from "./channel-view/channel-tasks-tab";
 import { ChannelAttachmentTab } from "./channel-view/channel-attachment-tab";
 import { ConversationPanelTab } from "./channel-view/conversation-panel-tab";
 import { useConversationTabs } from "@/features/conversations/use-conversation-tabs";
@@ -144,34 +141,31 @@ interface ChannelViewProps {
   jumpPrimePending?: boolean;
   onJumped?: () => void;
   /** Called when the user clicks Thread / the reply badge on a main-line
-   *  message — opens that message's thread (reply cluster) in the right
+   *  message — opens that message's thread (reply cluster) in its Threads
    *  pane. Receives the root message id. When undefined the Thread action
-   *  is hidden (secondary panes can't open nested threads). */
+   *  is hidden (a thread view can't open nested threads). */
   onOpenThread?: (rootMessageId: string, jumpToMessageId?: string) => void;
   /** Toggle the channel Threads-list pane (#task:1073) — opens when
    *  closed, closes when open (#task:1126 follow-up). When set, the header
-   *  renders a Threads toggle. Only the primary channel pane passes this —
-   *  thread/dm/side panes have no channel-scoped thread index. */
+   *  renders a Threads toggle. A thread view doesn't pass it — it has no
+   *  thread index of its own. */
   onToggleThreadsList?: () => void;
   /** Whether the Threads-list pane is currently open (drives the toggle's
    *  active styling + aria-pressed). */
   threadsListActive?: boolean;
   /** Toggle the channel Attachments-list pane — opens when
    *  closed, closes when open. When set, the header renders an Attachments
-   *  toggle. Only the primary channel pane passes this — thread/dm/side
-   *  panes have no channel-scoped attachments index. */
+   *  toggle. A thread view doesn't pass it — it has no attachments index of
+   *  its own. */
   onToggleFilesList?: () => void;
   /** Whether the Attachments-list pane is currently open (drives the
    *  toggle's active styling + aria-pressed). */
   filesListActive?: boolean;
   /** When set, renders an X button in the header that calls this back.
-   *  Used by the right-side secondary pane to close itself. */
+   *  An attached pane uses it to close itself. */
   onCloseChild?: () => void;
-  /** Localized aria/title text for the close button. Defaults to
-   *  `'关闭 Thread'` for back-compat. PR-1 secondary pane is generic
-   *  (channel/thread/dm), so the caller decides — `'关闭 Thread'` for
-   *  thread panes, `'关闭侧栏'` for `?side=<channel>` panes. Ignored
-   *  when `onCloseChild` is undefined. */
+  /** Localized aria/title text for the close button. Ignored when
+   *  `onCloseChild` is undefined. */
   closeLabel?: string;
   /** "View in channel" handler — for thread panes, jumps the parent
    *  pane to the original anchor message. Receives the original
@@ -185,12 +179,6 @@ interface ChannelViewProps {
    *  frame — used by the parent pane to surface "the message a thread
    *  is anchored to". */
   highlightedMessageId?: string | null;
-  /** Toggle thread fullscreen (parent pane hidden). Only meaningful
-   *  alongside `onCloseChild` (i.e. when this view is the thread pane). */
-  onToggleFullscreen?: () => void;
-  /** Whether the thread pane is currently fullscreen. Drives the icon
-   *  toggle (Maximize2 ↔ Minimize2). */
-  isFullscreen?: boolean;
   /** Current-workspace top-level conversation id map for inline `#conv:<id>` refs. */
   conversationRefsById?: Map<string, WorkspaceChannelReference>;
   onOpenConversationRef?: (id: string) => void;
@@ -208,7 +196,7 @@ interface ChannelViewProps {
    *  a search-toggle icon that opens the inline find bar below it. The callback
    *  navigates to a prev/next match in THIS channel via App's shared jump/prime
    *  path (`handleJumpToMessage`) — so off-window matches are materialised, not
-   *  skipped. Absent → no find affordance (e.g. secondary panes, which don't
+   *  skipped. Absent → no find affordance (a thread view, which doesn't
    *  support being jumped into). */
   onJumpToMessage?: (params: MessageJumpTarget) => void;
   /** Opens the advanced `SearchPanel` with this pane's own coordinate translated
@@ -221,23 +209,9 @@ interface ChannelViewProps {
    *  inline. Only the PRIMARY pane passes it: a thread / side pane is a child
    *  view of the same container and gets no tab strip of its own. */
   viewTabsEnabled?: boolean;
-  /** One-shot request to open an attachment from a SIBLING pane (the Attachments
-   *  list, #task:2122) into THIS primary pane. The list can't reach this pane's
-   *  tab controller directly, so it hands the attachment up to App, which relays
-   *  it here. The request carries the conversation it was ISSUED from; the
-   *  consumer runs `resolveAttachmentOpenRoute` against the conversation actually
-   *  mounted now, so a request from A that lands after a switch to B is DROPPED,
-   *  never routed into B's tabs or OS-opened on B. Where the source matches it
-   *  uses the SAME rule the message card does — `attachmentPreviewKind` + the
-   *  tab-strip gate — so md/html land in the previewer tab where this pane hosts
-   *  tabs, and everything else falls back to open-with-OS. A fresh object per
-   *  click (App wraps it) so re-clicking the same file re-fires. */
-  openAttachmentRequest?: {
-    conversationId: string;
-    attachment: AttachmentSnapshot;
-  } | null;
-  /** Clear the one-shot above once consumed. */
-  onAttachmentRequestConsumed?: () => void;
+  /** Preview a md/html attachment in this conversation's Files pane. Absent
+   *  in a thread view, where md/html open in a tab or with the system. */
+  onOpenAttachmentPanel?: (attachmentId: string) => void;
 }
 
 export const ChannelView = memo(function ChannelView(props: ChannelViewProps): JSX.Element {
@@ -324,8 +298,6 @@ function ActiveChannelView({
   onJumpToOriginal,
   onThreadAnchorResolved,
   highlightedMessageId,
-  onToggleFullscreen,
-  isFullscreen,
   conversationRefsById,
   onOpenConversationRef,
   onOpenChannelRef,
@@ -333,8 +305,7 @@ function ActiveChannelView({
   onJumpToMessage,
   onOpenAdvancedSearch,
   viewTabsEnabled = false,
-  openAttachmentRequest,
-  onAttachmentRequestConsumed,
+  onOpenAttachmentPanel,
 }: ChannelViewProps & { conversation: ConversationPaneDescriptor }): JSX.Element {
   // Per-viewer membership gate. A PUBLIC channel is readable by a
   // workspace user who has not joined it: they browse (message history + thread
@@ -400,7 +371,7 @@ function ActiveChannelView({
       }),
     [paneMode, conversation.id],
   );
-  const viewTabsShown = viewTabsEnabled && gate.allowMemberEffects && taskBoardContainer !== null;
+  const viewTabsShown = viewTabsEnabled && hostsViewTabs(conversation, gate.allowMemberEffects);
   const tasksTabActive = viewTabsShown && tabController.activeKey === "tasks";
   // Chat owns the surface when there is no tab strip at all, or its tab is the
   // front one. A front Tasks/attachment tab is an opaque overlay over the still-
@@ -467,40 +438,16 @@ function ActiveChannelView({
     },
     [tabController.openTab],
   );
-
-  // Consume a sibling pane's one-shot request to open an attachment here
-  // (#task:2122): the Attachments list can't reach this pane's tab controller, so
-  // it relays the file up through App. `resolveAttachmentOpenRoute` decides the
-  // destination against the conversation MOUNTED NOW versus the one the request
-  // was issued from — a request from A that lands after a switch to B resolves to
-  // `reject`, so we clear it WITHOUT acting (never route A's file into B's tabs,
-  // never OS-open A's file on B; the OS-open fallback is only for the matching
-  // source). Where the source matches it's the same rule the message card makes:
-  // previewable md/html + a hosting tab strip → previewer tab; else open-with-OS
-  // (its own toast on failure). Clearing is signalled back so a re-click re-fires.
-  useEffect(() => {
-    const req = openAttachmentRequest;
-    if (!req) return;
-    const att = req.attachment;
-    const route = resolveAttachmentOpenRoute({
-      requestConversationId: req.conversationId,
-      currentConversationId: conversation.id,
-      previewKind: attachmentPreviewKind(att.content_type, att.filename),
-      tabStripShown: viewTabsShown,
-    });
-    if (route === "preview") {
-      handleOpenAttachment(att);
-    } else if (route === "os-open") {
-      void openAttachmentExternally(att);
-    }
-    onAttachmentRequestConsumed?.();
-  }, [
-    openAttachmentRequest,
-    conversation.id,
-    viewTabsShown,
-    handleOpenAttachment,
-    onAttachmentRequestConsumed,
-  ]);
+  // A card previews beside the conversation when this pane has a side panel,
+  // else in a tab; Expand is offered only when both destinations exist.
+  const previewInPanel = useMemo(
+    () =>
+      onOpenAttachmentPanel
+        ? (attachment: AttachmentSnapshot) => onOpenAttachmentPanel(attachment.id)
+        : undefined,
+    [onOpenAttachmentPanel],
+  );
+  const previewInTab = viewTabsShown ? handleOpenAttachment : undefined;
 
   // Per-viewer server-scored unread for this conversation's reply-clusters
   // (#task:1226). The SINGLE source of the chip's "N new" + first-unread —
@@ -540,7 +487,9 @@ function ActiveChannelView({
     canAddMember(conversation, closed) && gate.allowMutations ? paneCaps.workspaceScope : null;
   const nav = useNav();
   const route = useRouteState();
-  const settingsActive = route.channelSettingsId === conversation.id;
+  const settingsActive = route.panes.some(
+    (pane) => pane.kind === "settings" && pane.of === conversation.id,
+  );
   // The header roster/agent strip reads only member-visible channels.
   // `rosterTarget` is null for a non-member and for a placement with no roster
   // (a `direct_pair`), and a null id disables the query AND the WS interest — so
@@ -591,9 +540,8 @@ function ActiveChannelView({
   }, [effectiveJumpMessageId, tabController.setActive]);
 
   // The reply affordance (open thread + per-root reply badge) is
-  // actionable only on the parent pane, gated by `onOpenThread` being
-  // passed. The secondary `?side` pane passes it undefined
-  // so the action is hidden. Per-root reply counts come from the message
+  // actionable only where `onOpenThread` is passed; a thread view passes it
+  // undefined so the action is hidden. Per-root reply counts come from the message
   // window's cut3-6 sidecar (`replyCountsByRoot`) — there is no separate
   // threads query anymore.
 
@@ -601,8 +549,8 @@ function ActiveChannelView({
   // chips inside this pane resolve their numeric reference against
   // `conversation.id` — the message's conversation, not the primary-selected
   // one. The server derives that conversation's board (workspace OR DirectPair)
-  // and point-reads by number, so cross-workspace `?side` panes and DM panes
-  // both resolve transparently; the click hands up the resolved id, which
+  // and point-reads by number, so cross-workspace conversation panes and DM
+  // panes both resolve transparently; the click hands up the resolved id, which
   // needs no scope. `workspace_id` (null for a DM) is the CACHE-scope coord —
   // it collapses this channel and its siblings onto one by-number cell.
   const taskRefContext = useMemo(
@@ -632,7 +580,7 @@ function ActiveChannelView({
   //     `searchActiveMessageId` (no prime, no list remount → no white flash).
   //   • match off the loaded window → App's jump/prime path materialises it.
   // Offered only when the pane supports being jumped into (`onJumpToMessage`
-  // present) — secondary `?side` panes don't, so they show no find affordance.
+  // present) — a thread view doesn't, so it shows no find affordance.
   const findEnabled = !!onJumpToMessage;
   // In-channel find is a member surface — the allowlist restores it
   // only on join. Gate the toggle, the ⌘F hotkey, and the overlay together.
@@ -713,11 +661,25 @@ function ActiveChannelView({
       ? t("conversationShell.opensChannelSettings")
       : (openCounterpart?.hint ?? null);
   const locale = useLocale();
+  // The Tasks tab's filter and create actions, while it shows and its filters
+  // live in the native sheet.
+  const [taskBar, setTaskBar] = useState<ChannelTasksBarActions | null>(null);
   const nativeBar = useMemo<PageBarDeclaration | null>(() => {
     if (!nativeBarAvailable) {
       return null;
     }
 
+    const taskActions = taskBar
+      ? [
+          {
+            id: "task-filter",
+            label: t("tasks.filterTasks"),
+            icon: iconMarkup(FilterIcon),
+            dot: taskBar.filtered,
+          },
+          { id: "task-create", label: t("tasks.newTask"), icon: iconMarkup(PlusIcon) },
+        ]
+      : [];
     const actions = [
       findAvailable
         ? {
@@ -748,15 +710,6 @@ function ActiveChannelView({
             selected: filesListActive,
           }
         : null,
-      onToggleFullscreen
-        ? {
-            id: "fullscreen",
-            label: isFullscreen
-              ? t("conversationShell.exitFullScreen")
-              : t("conversationShell.fullScreen"),
-            icon: iconMarkup(isFullscreen ? CollapseIcon : ExpandIcon),
-          }
-        : null,
       onCloseChild ? { id: "close", label: closeLabel, icon: iconMarkup(CloseIcon) } : null,
     ].filter((action) => action !== null);
 
@@ -771,9 +724,9 @@ function ActiveChannelView({
             : undefined,
       titleAction,
       titleIcon: titleAction ? nativeTitleIcon : undefined,
-      actions: actions.length > 0 ? [actions] : [],
+      actions: [taskActions, actions].filter((group) => group.length > 0),
       overflow:
-        actions.length > 1
+        taskActions.length + actions.length > 1
           ? { label: t("conversationShell.more"), icon: iconMarkup(MoreIcon) }
           : undefined,
       tabs: viewTabsShown
@@ -807,19 +760,18 @@ function ActiveChannelView({
     };
   }, [
     locale,
+    taskBar,
     nativeBarAvailable,
     nativeTitle,
     findAvailable,
     find.open,
     onToggleThreadsList,
     onToggleFilesList,
-    onToggleFullscreen,
     onCloseChild,
     gate.allowMemberEffects,
     hasFollowedThreadUnread,
     threadsListActive,
     filesListActive,
-    isFullscreen,
     closeLabel,
     isArchived,
     closed,
@@ -850,10 +802,12 @@ function ActiveChannelView({
         onToggleThreadsList?.();
       } else if (id === "files") {
         onToggleFilesList?.();
-      } else if (id === "fullscreen") {
-        onToggleFullscreen?.();
       } else if (id === "close") {
         onCloseChild?.();
+      } else if (id === "task-filter") {
+        taskBar?.openFilters();
+      } else if (id === "task-create") {
+        taskBar?.create();
       }
     },
     tab: ({ id }) => tabController.setActive(id),
@@ -871,8 +825,12 @@ function ActiveChannelView({
     },
   });
   const nativeHeader = native.active;
-  useTabCycleShortcut(findRootRef, viewTabsShown && !nativeHeader, (step) =>
-    tabController.setActive(adjacentTabKey(tabController.tabs, tabController.activeKey, step)),
+  useTabCycleShortcut(
+    findRootRef,
+    viewTabsShown && !nativeHeader,
+    (step) =>
+      tabController.setActive(adjacentTabKey(tabController.tabs, tabController.activeKey, step)),
+    true,
   );
 
   return (
@@ -893,6 +851,7 @@ function ActiveChannelView({
                 className="flex h-12 min-w-0 shrink-0 items-center gap-2 border-b border-border-subtle px-4"
               >
                 <MobileNavigationSlot />
+                <PaneGrip />
                 {showThreadHeader ? (
                   <>
                     <ThreadIcon className="size-4 shrink-0 text-text-muted" />
@@ -1089,32 +1048,6 @@ function ActiveChannelView({
                       <SettingsIcon className="size-3.5" />
                     </button>
                   ) : null}
-                  {onToggleFullscreen ? (
-                    <button
-                      type="button"
-                      data-sticker
-                      data-sticker-size="md"
-                      data-sticker-tone="neutral"
-                      onClick={onToggleFullscreen}
-                      aria-label={
-                        isFullscreen
-                          ? t("conversationShell.exitFullScreen")
-                          : t("conversationShell.fullScreen")
-                      }
-                      title={
-                        isFullscreen
-                          ? t("conversationShell.exitFullScreen")
-                          : t("conversationShell.fullScreen")
-                      }
-                      className="flex size-7 shrink-0 items-center justify-center rounded text-text-secondary hover:bg-bg-hover hover:text-text-primary"
-                    >
-                      {isFullscreen ? (
-                        <CollapseIcon className="size-3.5" />
-                      ) : (
-                        <ExpandIcon className="size-3.5" />
-                      )}
-                    </button>
-                  ) : null}
                   {onCloseChild ? (
                     <button
                       type="button"
@@ -1124,7 +1057,7 @@ function ActiveChannelView({
                       onClick={onCloseChild}
                       aria-label={closeLabel}
                       title={closeLabel}
-                      className="flex size-7 shrink-0 items-center justify-center rounded text-text-secondary hover:bg-bg-hover hover:text-text-primary"
+                      className="flex size-7 shrink-0 items-center justify-center rounded-(--control-radius) text-text-secondary hover:bg-bg-hover hover:text-text-primary"
                     >
                       <CloseIcon className="size-3.5" />
                     </button>
@@ -1202,6 +1135,7 @@ function ActiveChannelView({
               <MessageList
                 channelId={conversation.id}
                 workspaceId={conversation.workspace_id}
+                onLocateOffWindow={inlineFindNavigate}
                 exportHeader={exportHeader}
                 {...messageWindow.listProps}
                 canReact={!closed && !isArchived && gate.allowMutations}
@@ -1229,7 +1163,8 @@ function ActiveChannelView({
                 threadUnreadByRoot={threadUnreadByRoot}
                 conversationRefsById={conversationRefsById}
                 onOpenConversationRef={onOpenConversationRef}
-                onOpenAttachment={viewTabsShown ? handleOpenAttachment : undefined}
+                onOpenAttachment={previewInPanel ?? previewInTab}
+                onExpandAttachment={previewInPanel && previewInTab}
                 onOpenChannelRef={
                   // A `#channel` chip resolves inside a workspace, so a
                   // workspace-less pane offers no navigation for one (it still
@@ -1282,7 +1217,11 @@ function ActiveChannelView({
                 data-conversation-overlay
                 className="absolute inset-0 z-(--z-raised) bg-(--pane-bg,var(--bg-base))"
               >
-                <ChannelTasksTab container={taskBoardContainer} onOpenTask={onOpenTask} />
+                <ChannelTasksTab
+                  container={taskBoardContainer}
+                  onOpenTask={onOpenTask}
+                  onBarActions={nativeHeader ? setTaskBar : undefined}
+                />
               </div>
             ) : null}
 
@@ -1301,6 +1240,15 @@ function ActiveChannelView({
                   attachmentId={activeAttachmentTab.attachmentId}
                   filename={activeAttachmentTab.filename}
                   contentType={activeAttachmentTab.contentType}
+                  onCollapse={
+                    onOpenAttachmentPanel && !compact
+                      ? () => {
+                          tabController.closeTab(tabKey(activeAttachmentTab));
+                          tabController.setActive("chat");
+                          onOpenAttachmentPanel(activeAttachmentTab.attachmentId);
+                        }
+                      : undefined
+                  }
                 />
               </div>
             ) : null}

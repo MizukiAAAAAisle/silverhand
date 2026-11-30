@@ -71,6 +71,8 @@ function harness() {
     avatarMakerEdit: vi.fn(async () => ({})),
     authScreenShow: vi.fn(async () => {}),
     authScreenHide: vi.fn(async () => {}),
+    filterSheetShow: vi.fn(async () => {}),
+    filterSheetHide: vi.fn(async () => {}),
     contextMenuAvailable: vi.fn(async () => ({ available: true })),
     contextMenuShow: vi.fn(async () => ({})),
     openExternal: vi.fn(),
@@ -129,6 +131,13 @@ describe("iOS platform", () => {
     await failed;
     await reset;
     expect(native.navigationReset).toHaveBeenCalledExactlyOnceWith({ session: "s" });
+  });
+
+  it("offers image export through the share sheet only", () => {
+    const { platform } = harness();
+    expect(platform.files.sharePngExport).toBeTypeOf("function");
+    expect(platform.files).not.toHaveProperty("copyPngExport");
+    expect(platform.files).not.toHaveProperty("savePngExport");
   });
 
   it("shares exact image bytes and distinguishes cancellation and failure", async () => {

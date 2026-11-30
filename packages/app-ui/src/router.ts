@@ -1,5 +1,20 @@
 import type { MainTab } from "@/navigation/history";
+import {
+  movePane,
+  closePane,
+  editPanesUrl,
+  openPane,
+  ownedPane,
+  paneKey,
+  paneParent,
+  panesUrl,
+  parsePanes,
+  type Pane,
+  type Panes,
+} from "@/navigation/panes";
 import { useNavigationDriver, useNavigationReader, type Driver } from "@/navigation/provider";
+import { readLayoutClass } from "@/navigation/layout";
+import { rememberedPanes } from "@/navigation/pane-memory";
 import type { DirectMessageTarget } from "@/features/direct-pairs/target";
 import { useCallback, useMemo } from "react";
 import { matchPath, useLocation } from "react-router-dom";
@@ -14,22 +29,9 @@ import type { LocatorTarget } from "@/features/conversations/locator-target";
  * Naming: workspace (outer container) → channel (conversation). The base
  * path is `/chat/w/:workspaceId/c/:channelId`. There is no path-level
  * thread segment — the legacy isolated-thread `/t/<threadId>` fossil pane
- * was retired (the reply-cluster model replaces it). The right-hand
- * "secondary" pane is driven entirely by query params:
- *
- *   1. `?side=<conversation_id>`  — opens that conversation in the right
- *      pane as an *overlay* on top of the current base path. The base
- *      path is NOT touched, so closing the side pane simply removes
- *      `?side`.
- *   2. `?thread=<root_message_id>`  — opens that main-line message's
- *      thread (reply cluster) in the right pane.
- *   3. `?threads=1`  — opens the channel Threads-list pane.
- *   4. `?fullscreen=1`  — applies to whichever pane is "secondary" by the
- *      priority side > thread > threads-list. When fullscreen is set with
- *      no secondary pane, it is a no-op (primary already fills the viewport).
- *
- * Closing the secondary pane clears its query param (and `?fullscreen`);
- * the base path is untouched.
+ * was retired (the reply-cluster model replaces it). Everything beside the
+ * route's conversation is the pane list in repeated `?pane=` params
+ * (`navigation/panes.ts`); the base path is untouched by any pane.
  */
 export const routes = {
   home: () => "/",
@@ -81,8 +83,8 @@ export const routes = {
    * on `chatChannel`: an optional segment would make "which container is this
    * pane in" a runtime question at every consumer, whereas two patterns let
    * `parseRouteState` answer it once (`directConversationId`) and let the
-   * secondary-pane query writers — which operate on the current pathname, never
-   * on a rebuilt one — carry over untouched.
+   * pane query writers — which operate on the current pathname, never on a
+   * rebuilt one — carry over untouched.
    */
   chatDirect: (conversationId: string) => `/chat/d/${conversationId}`,
   /**
@@ -111,9 +113,9 @@ export const routes = {
   // `/activity/w/:wid` route: a workspace with no channel would be a selection
   // state with a titlebar/ws-scoped queries but no Activity item behind it
   // (Cindy, #task:1394 review). The DM route names a whole conversation, so it
-  // does not reintroduce that empty-selection problem. Secondary panes
-  // (`?thread=<root>`) ride the shared query helpers, which operate on the
-  // current pathname and thus stay in-section automatically.
+  // does not reintroduce that empty-selection problem. Panes ride the shared
+  // query helpers, which operate on the current pathname and thus stay
+  // in-section automatically.
   activity: () => "/activity",
   activityChannel: (workspaceId: string, channelId: string) =>
     `/activity/w/${workspaceId}/c/${channelId}`,
@@ -202,7 +204,7 @@ export interface RouteState {
    * their first workspace. Without a positive marker, landing on a pair would be
    * indistinguishable from landing nowhere and would be redirected away
    * immediately. `channelId` is populated as usual, so every consumer that only
-   * needs "which conversation is open" (the secondary panes, read cursors,
+   * needs "which conversation is open" (the panes, read cursors,
    * notification suppression) needs no new branch.
    */
   directConversationId: string | null;
@@ -213,90 +215,19 @@ export interface RouteState {
    *
    * A sibling discriminator to `directConversationId`, never live at the same
    * time: this arm has no conversation at all, so `channelId` stays null and
-   * every conversation-keyed consumer (read cursors, secondary panes,
+   * every conversation-keyed consumer (read cursors, panes,
    * notification suppression) needs no new branch. What it DOES need to reach is
    * the workspace auto-restore effect, which reads "chat section + no workspace"
    * as a gap to fill and would otherwise navigate the draft away.
    */
   directDraftTarget: DirectMessageTarget | null;
-  /** Generic side-pane pointer (`?side=<conversation_id>`). May be any
-   *  conversation id (channel/thread/dm). PR-1 only resolves ids that
-   *  exist in the current workspace's channels union; cross-workspace
-   *  resolution lands in PR-2 with `useConversationById`. */
-  sideConversationId: string | null;
-  /** Reply-cluster (thread) pane pointer (`?thread=<root_message_id>`).
-   *  When set, the right pane shows that main-line message's thread (root +
-   *  replies sharing the parent channel context). A thread is NOT a
-   *  conversation, so this is a message id, not a conversation id — it is
-   *  resolved against the current channel (`channelId`), never the
-   *  workspace conversation union. Mutually exclusive with
-   *  `sideConversationId` at the nav layer (opening one clears the other);
-   *  `?side` wins if both somehow coexist. (Internally the message group
-   *  is still a "reply cluster"; the URL/router speaks the user-facing
-   *  "thread" word — `?cluster=` was retired with the legacy `/t/` viewer.) */
-  threadRootId: string | null;
-  /** Channel Threads-list pane flag (`?threads=1`). When set, the right
-   *  pane shows the list of every thread in the current channel (newest
-   *  activity first) so threaded messages are discoverable without
-   *  scrolling the whole stream (#task:1073, P2). Like a single thread it
-   *  is NOT a conversation — it is a channel-scoped index resolved against
-   *  `channelId` — and it is mutually exclusive with `sideConversationId`
-   *  and `threadRootId` at the nav layer (opening any one clears the
-   *  others). */
-  threadsListOpen: boolean;
-  /** Channel Attachments panel flag (`?files=1`). An OVERLAY utility pane,
-   *  NOT a mutually-exclusive secondary-family peer: opening it clears
-   *  `?side` / `?agent` / `?fullscreen` but PRESERVES `?thread` /
-   *  `?threads`, so closing it (deleting `?files`) reveals whatever
-   *  conversation pane was underneath — the URL itself is the restore
-   *  stack, no memory needed (same model as `?agent`, #task:1433). The
-   *  render layer honours priority `agent > files > task > side > thread >
-   *  threads`. `?side` is cleared on open because a secondary CONVERSATION
-   *  feeds notification suppression and must not stay "visible" while
-   *  covered. It is NOT a conversation — a channel-scoped index resolved
-   *  against `channelId` — and is deliberately absent from `ChannelLayout`
-   *  persistence: a transient overlay should not resurrect on channel
-   *  re-entry (only the underlying thread/threads pane persists). The URL
-   *  uses `?files` (matching `?threads=1`) rather than the product-facing
-   *  word "Attachments" for symmetry; the panel title is "Attachments". */
-  filesListOpen: boolean;
-  /** Settings is channel-keyed, including when opened from a secondary channel. */
-  channelSettingsId?: string | null;
-  channelSettingsPage?: "members" | "add" | null;
-  /** Open task-detail pointer (`?task=<task_id>`). When set, the app-level
-   *  detail modal is open on that task (#task:1715).
-   *
-   *  The value is a task ID, not the `#<n>` the user reads in chat: a
-   *  task_number is only unique inside a workspace, so it would need a
-   *  second workspace axis to resolve — and the route's own workspace can't
-   *  supply it (the global Tasks section is a cross-workspace aggregate, so a
-   *  card it shows may belong to another workspace). One id is the whole
-   *  coordinate: `GET /api/tasks/:taskId` gates a human read on
-   *  conversation access alone, with no workspace term. Same shape as
-   *  `?side=<conversation_id>` / `?agent=<agent_id>`; `task_number` stays a
-   *  display name. */
-  taskDetailId: string | null;
-  /** Raw `?fullscreen=1` flag. Applies to whichever pane is secondary
-   *  by the side > thread > threads-list priority. */
-  fullscreen: boolean;
   agentId: string | null;
   /** Set when the URL is `/members/u/:userId`. Mutually exclusive with
    *  `agentId` (the patterns are disjoint by segment count). The
    *  members section's right-pane branches on whichever is non-null. */
   userId: string | null;
-  /** Agent side-panel pointer (`?agent=<agentId>`). Opens that agent's
-   *  compact panel in the chat section's right pane so a channel and an
-   *  agent's Activity can be read side-by-side (#task:1189). It is NOT a
-   *  conversation — it is an agent id rendered by `AgentView variant="side"`.
-   *  It OVERLAYS the thread panes rather than excluding them: `?agent` can
-   *  coexist with `?thread` / `?threads` in the URL (App renders the agent
-   *  ahead of them by precedence, and closing it restores the covered pane
-   *  — #task:1433). Only `?side` is cleared on open, because a secondary
-   *  conversation enters the focus/notification-suppression model and must
-   *  not stay "visible" while covered. Distinct from `agentId`, which is the
-   *  `/members/:agentId` *full-page* route segment. */
-  agentPanelId: string | null;
-  humanPanelId: string | null;
+  /** The pane list in display order. */
+  panes: Panes;
 }
 
 /**
@@ -358,38 +289,7 @@ export function parseRouteState(pathname: string, search: string): RouteState {
       : null;
   const channelId = mChannel?.params.channelId ?? directConversationId ?? null;
   const searchParams = new URLSearchParams(search);
-  const fullscreen = searchParams.get("fullscreen") === "1";
-  const rawSide = searchParams.get("side");
-  // Defensive: empty string treated as unset; prevents `?side=` from
-  // forcing an "unresolved secondary" placeholder.
-  const sideConversationId = rawSide && rawSide.length > 0 ? rawSide : null;
-  const rawThread = searchParams.get("thread");
-  // Defensive: empty string treated as unset (mirrors `?side`). The value
-  // is a main-line message id whose thread (reply cluster) the right pane
-  // shows.
-  const threadRootId = rawThread && rawThread.length > 0 ? rawThread : null;
-  // Channel Threads-list pane: a simple boolean flag (`?threads=1`). The
-  // list is channel-scoped (resolved against `channelId`), so no id is
-  // carried — the flag alone is enough to switch the right pane to the
-  // index view.
-  const threadsListOpen = searchParams.get("threads") === "1";
-  // Channel Attachments panel: same shape as `?threads=1` (a boolean
-  // flag; the panel scopes to `channelId`). Fourth secondary-family axis.
-  // Any value other than exactly `'1'` treated as absent.
-  const filesListOpen = searchParams.get("files") === "1";
-  // Agent side-panel pane (`?agent=<agentId>`). Empty string treated as
-  // unset (mirrors `?side`). Carries an agent id, not a conversation id —
-  // the chat-section right pane renders it as `AgentView variant="side"`.
-  const rawAgentPanel = searchParams.get("agent");
-  const agentPanelId = rawAgentPanel && rawAgentPanel.length > 0 ? rawAgentPanel : null;
-  const humanPanelId = searchParams.get("human") || null;
-  const rawTask = searchParams.get("task");
-  // Opaque id, treated exactly like `?side` / `?agent`: non-empty or null.
-  // An unresolvable value is NOT filtered out here — the modal host resolves
-  // it and renders a "Task not found" terminal state, because silently
-  // dropping a pointer the user clicked leaves them with no explanation
-  // (the `?side` placeholder settled this).
-  const taskDetailId = rawTask !== null && rawTask.length > 0 ? rawTask : null;
+  const panes = parsePanes(searchParams, channelId);
 
   // Advanced-search prefill query (`?q=`); empty treated as unset.
   const rawSearchQuery = searchParams.get("q");
@@ -431,128 +331,15 @@ export function parseRouteState(pathname: string, search: string): RouteState {
     channelId: channelId ?? null,
     directConversationId,
     directDraftTarget,
-    sideConversationId,
-    threadRootId,
-    threadsListOpen,
-    filesListOpen,
-    channelSettingsId: searchParams.get("settings") || null,
-    channelSettingsPage:
-      searchParams.has("settings") &&
-      ["members", "add"].includes(searchParams.get("settingsPage") ?? "")
-        ? (searchParams.get("settingsPage") as "members" | "add")
-        : null,
-    taskDetailId,
-    fullscreen,
     agentId: mAgent?.params.agentId ?? null,
     userId: mUser?.params.userId ?? null,
-    agentPanelId,
-    humanPanelId,
+    panes,
   };
 }
 
 export function useRouteState(): RouteState {
   const { pathname, search } = useLocation();
   return useMemo(() => parseRouteState(pathname, search), [pathname, search]);
-}
-
-/**
- * The remembered secondary-pane layout of a single channel. The right
- * pane is driven by three mutually-exclusive query params (`?side` /
- * `?thread` / `?threads`); this captures whichever one is open so a
- * channel can be re-entered with the same layout.
- *
- * `none` is a first-class value, NOT "no memory": when a user explicitly
- * closes the secondary pane we record `none` so re-entering the channel
- * keeps it closed rather than resurrecting a stale pane.
- *
- * The Attachments panel (`?files=1`) is deliberately ABSENT here: it is a
- * transient OVERLAY (see `RouteState.filesListOpen`), and resurrecting a
- * utility overlay on channel re-entry is not the intent. When it covers a
- * thread/threads pane, that underlying pane is what persists.
- *
- * Fullscreen is deliberately NOT part of this model: no UI affordance
- * writes `?fullscreen=1` today (the `/t/` viewer that owned the only
- * fullscreen toggle was retired), and the render gate only honours
- * fullscreen for a resolved `?side`. Persisting a fullscreen bit would be
- * speculative generality ahead of the product — re-add it together with a
- * real unified secondary-fullscreen affordance when that lands.
- */
-export type ChannelLayout =
-  | { kind: "none" }
-  | { kind: "threads-list" }
-  | { kind: "thread"; rootId: string }
-  | { kind: "side"; id: string };
-
-/**
- * The secondary-pane slice of a RouteState that determines a channel's
- * layout. Narrower than the full RouteState so callers (and the layout
- * write-effect) depend only on these primitives, not route identity.
- * `filesListOpen` is intentionally NOT here — the Attachments overlay does
- * not persist (see {@link ChannelLayout}).
- */
-export type SecondaryRouteFields = Pick<
-  RouteState,
-  "sideConversationId" | "threadRootId" | "threadsListOpen"
->;
-
-/**
- * Project the secondary-pane fields of a RouteState down to the persisted
- * {@link ChannelLayout}. The three persisted panes are mutually exclusive
- * at the nav layer, but we resolve in the same priority the render layer
- * uses (side > thread > threads-list) so a malformed URL with more than
- * one set maps deterministically. The Attachments overlay (`?files`) is
- * not projected here: when it covers a thread/threads pane, that pane's
- * query param is still present and wins; when it is open alone the layout
- * is `none`, so a bare channel + Files does not resurrect on re-entry.
- */
-export function layoutMemoryFromRoute(route: SecondaryRouteFields): ChannelLayout {
-  if (route.sideConversationId) {
-    return { kind: "side", id: route.sideConversationId };
-  }
-  if (route.threadRootId) {
-    return { kind: "thread", rootId: route.threadRootId };
-  }
-  if (route.threadsListOpen) {
-    return { kind: "threads-list" };
-  }
-  return { kind: "none" };
-}
-
-/**
- * Build the channel URL that restores a remembered {@link ChannelLayout}.
- * `none`/absent memory yields the bare channel path; an open pane appends
- * its query param. Mirrors the `withSide/Thread/ThreadsQuery` writers but
- * composes the layout from scratch onto a fresh path so it is independent
- * of whatever query the previous channel carried.
- *
- * `workspaceId` is NON-NULL by contract: layout memory is a channel-restore
- * mechanism, and the workspace-less `direct_pair` route (#task:2035) is
- * deliberately outside it — nothing records layout for a pair (see App's
- * layout-memory effect), so there is no null caller to serve here. Do NOT widen
- * this to `string | null` to make a test compile. A pair is opened with
- * `routes.chatDirect`, and the one pane it does restore by URL is written by
- * {@link buildLocatorTargetUrl}.
- */
-export function buildChannelLayoutUrl(
-  workspaceId: string,
-  channelId: string,
-  layout: ChannelLayout | null | undefined,
-): string {
-  const base = routes.chatChannel(workspaceId, channelId);
-  if (!layout || layout.kind === "none") return base;
-  const params = new URLSearchParams();
-  switch (layout.kind) {
-    case "threads-list":
-      params.set("threads", "1");
-      break;
-    case "thread":
-      params.set("thread", layout.rootId);
-      break;
-    case "side":
-      params.set("side", layout.id);
-      break;
-  }
-  return `${base}?${params.toString()}`;
 }
 
 /**
@@ -570,10 +357,10 @@ export function buildChannelLayoutUrl(
  * resolver returns `null` for everything else), so a new arm has to answer this
  * question rather than inherit a guess.
  *
- * The thread leaf appends `?thread=` on both container routes, including the
+ * The thread leaf opens the Threads pane on both container routes, including the
  * workspace-less pair route — a pair's reply cluster resolves through the same
  * channel-like index and its pane mounts with a null workspace (#task:2096), so
- * `/chat/d/:id?thread=<root>` is a real destination. Whether that root message
+ * `/chat/d/:id?pane=threads.<root>` is a real destination. Whether that root message
  * exists is the pane's answer, not this writer's.
  */
 export function buildLocatorTargetUrl(target: LocatorTarget): string {
@@ -581,402 +368,55 @@ export function buildLocatorTargetUrl(target: LocatorTarget): string {
     case "workspace":
       return routes.chatWorkspace(target.workspaceId);
     case "channel":
-      return buildChannelLayoutUrl(
-        target.workspaceId,
-        target.conversationId,
-        target.threadRootId === null
-          ? { kind: "none" }
-          : { kind: "thread", rootId: target.threadRootId },
-      );
     case "direct_pair": {
-      const base = routes.chatDirect(target.conversationId);
-      return target.threadRootId === null
-        ? base
-        : `${base}?${new URLSearchParams({ thread: target.threadRootId }).toString()}`;
+      const base =
+        target.kind === "channel"
+          ? routes.chatChannel(target.workspaceId, target.conversationId)
+          : routes.chatDirect(target.conversationId);
+      return target.threadRootId
+        ? paneUrl(base, [
+            { kind: "threads", of: target.conversationId, thread: target.threadRootId },
+          ])
+        : base;
     }
   }
 }
 
-/**
- * Behavior registry for the right-pane "secondary family" — the SINGLE source
- * of truth for how opening one pane treats the panes beneath it. `PaneKind`
- * and the opener's clear-list both derive from this one object, so adding a
- * pane forces a behavior declaration in exactly one place; the runtime set and
- * the type can't drift apart.
- *
- * `mode` is an intrinsic property of the pane KIND, never a caller argument —
- * so the illegal "open `side` as an overlay" combination has no API surface at
- * all (it's unconstructable, not merely gated).
- *
- *  - `mode: 'replace'` — conversation-context panes (`side`/`thread`/`threads`).
- *    Opening one writes itself and clears EVERY other secondary param (+
- *    `fullscreen`): one conversation context at a time, no restore stack.
- *  - `mode: 'overlay'` — utility/inspector panes (`agent`/`files`/`task`).
- *    Opening one writes itself, drops `fullscreen`, clears `?side` and the
- *    OTHER overlays, but PRESERVES every pane flagged `survivesOverlay` as the
- *    URL restore stack — closing brings the covered pane back with no in-memory
- *    state.
- *
- * `survivesOverlay` is a second axis because `mode` alone underdetermines the
- * restore stack: `side` is `replace` yet must NOT survive being covered. The
- * two `false` values are NOT the same kind of `false` — do not "unify" them:
- *  - `side: false` is a HARD CORRECTNESS invariant, never flippable to `true`.
- *    A hidden `?side` still feeds `useSecondaryPaneModel`'s visible/focused set
- *    (driving notification suppression + read-advance), so leaving it set while
- *    invisible is data corruption. The runtime matrix test locks this — it is a
- *    gate, not a style choice; do not remove it.
- *  - `agent`/`files`/`task` `false` is a SOFT TOPOLOGY choice — "one overlay on
- *    top at a time." These panes are visually neutral (no visible/focused
- *    side-effect), so this could flip to `true` later (e.g. if an agent panel
- *    is allowed to coexist with another overlay) without hurting correctness.
- *  - `thread`/`threads` `true`: pure render panes with no visibility
- *    side-effect, so an overlay preserves them as the restore stack.
- */
-const SECONDARY_PANES = {
-  // `replace` conversation-context panes.
-  //   side: covered-but-in-URL is data corruption → false is a HARD invariant.
-  side: { mode: "replace", survivesOverlay: false },
-  //   thread/threads: pure render, safe to keep under an overlay (restore stack).
-  thread: { mode: "replace", survivesOverlay: true },
-  threads: { mode: "replace", survivesOverlay: true },
-  // `overlay` utility/inspector panes. survivesOverlay:false here is a SOFT
-  // topology choice ("one overlay at a time"), flippable without correctness risk.
-  agent: { mode: "overlay", survivesOverlay: false },
-  human: { mode: "overlay", survivesOverlay: false },
-  settings: { mode: "overlay", survivesOverlay: false },
-  files: { mode: "overlay", survivesOverlay: false },
-  task: { mode: "overlay", survivesOverlay: false },
-} as const satisfies Record<string, { mode: "overlay" | "replace"; survivesOverlay: boolean }>;
+/** The conversation a URL path opens: the one its panes stand beside. */
+function pathChannelId(pathname: string): string | null {
+  return parseRouteState(pathname, "").channelId;
+}
 
-/** Every secondary-pane query param, derived from the registry. */
-export type SecondaryPane = keyof typeof SECONDARY_PANES;
+/** `pathname` with exactly `panes`. */
+export function paneUrl(pathname: string, panes: Panes): string {
+  return panesUrl(pathname, pathChannelId(pathname), panes);
+}
 
-const SECONDARY_PANE_KEYS = Object.keys(SECONDARY_PANES) as SecondaryPane[];
+/** The URL with its pane list rewritten through `edit`; other params stay. */
+export function editPaneUrl(
+  pathname: string,
+  search: string,
+  edit: (panes: Panes, routeId: string | null) => Panes,
+): string {
+  const routeId = pathChannelId(pathname);
+  return editPanesUrl(pathname, search, routeId, (panes) => edit(panes, routeId));
+}
 
-/**
- * Write an "open pane" transform onto `params` in place. `mode` is looked up
- * from {@link SECONDARY_PANES}, never passed, so `side` can never take overlay
- * semantics. An overlay open preserves the `survivesOverlay` panes (the URL
- * restore stack) and clears everything else; a replace open clears every other
- * secondary param. `fullscreen` is always dropped — a freshly opened pane
- * shows at its normal width.
- */
-function writeSecondaryPaneOpen(params: URLSearchParams, pane: SecondaryPane, value: string): void {
-  params.set(pane, value);
-  params.delete("fullscreen");
-  const overlay = SECONDARY_PANES[pane].mode === "overlay";
-  for (const other of SECONDARY_PANE_KEYS) {
-    if (other === pane) continue;
-    if (overlay && SECONDARY_PANES[other].survivesOverlay) continue;
-    params.delete(other);
-    if (other === "settings") params.delete("settingsPage");
-  }
+/** The URL with the pane `key` names closed. */
+export function closePaneUrl(pathname: string, search: string, key: string): string {
+  return editPaneUrl(pathname, search, (panes) => closePane(panes, key));
 }
 
 /**
- * Write a "close pane" transform onto `params` in place. Only the pane's own
- * param + `fullscreen` are removed; whatever the URL still carries below (the
- * restore stack an overlay preserved) surfaces on the next render — no memory.
+ * A channel URL that keeps the agent panel open across a channel switch: it
+ * follows the new channel. Nothing else carries over.
  */
-function writeSecondaryPaneClose(params: URLSearchParams, pane: SecondaryPane): void {
-  params.delete(pane);
-  if (pane === "settings") params.delete("settingsPage");
-  params.delete("fullscreen");
-}
-
-function serializeQuery(pathname: string, params: URLSearchParams): string {
-  const next = params.toString();
-  return next ? `${pathname}?${next}` : pathname;
-}
-
-/**
- * Build a URL with `?side` written or cleared. Pure helper so the nav
- * hook can stay tiny and tests can assert URL shape without React.
- *
- * Rules:
- *  - `id == null`  → strip `?side` AND `?fullscreen` (closing side removes
- *    both).
- *  - `id !== null` → open `side` (a `replace` pane): set `?side=<id>` and clear
- *    every other secondary pane + `fullscreen`. Unrelated query params (not in
- *    the secondary family) are preserved verbatim.
- */
-export function withSideQuery(pathname: string, search: string, id: string | null): string {
-  const params = new URLSearchParams(search);
-  if (id == null) {
-    writeSecondaryPaneClose(params, "side");
-  } else {
-    writeSecondaryPaneOpen(params, "side", id);
-  }
-  return serializeQuery(pathname, params);
-}
-
-/**
- * Build a base-path navigation URL that preserves the current `?side`
- * overlay. Used by "View in channel" on the secondary pane so jumping
- * the *primary* to the foreign-workspace parent doesn't drop the side
- * conversation the user is reading.
- *
- * Rationale: `nav.toChannel(wid, cid)` calls `routes.chatChannel(...)`
- * which hands `navigate()` a fresh path with no query string, stripping
- * `?side`. For the cross-workspace `?side=<conversation>` flow, the
- * user's intent is "show me the parent channel of this conversation" —
- * the side overlay must survive. PR-2 fix per Cindy review of msg
- * `tEZtWtHiHzpq8PxC`.
- *
- * `?fullscreen` is intentionally NOT preserved — fullscreen + visible
- * primary is contradictory, and the user just asked to see the primary.
- */
-export function buildChannelPathPreservingSide(
+export function channelUrlKeeping(
   workspaceId: string,
   channelId: string,
-  sideConversationId: string,
+  keep: { agent: string },
 ): string {
-  const params = new URLSearchParams();
-  params.set("side", sideConversationId);
-  return `${routes.chatChannel(workspaceId, channelId)}?${params.toString()}`;
-}
-
-/**
- * Build a channel-switch URL that preserves the open agent side panel
- * (`?agent=<id>`, #task:1189). This is what makes A (Activity follows the
- * current channel) actually close the loop: switching the *left* channel keeps
- * the *right* agent panel mounted, and its locked Activity context re-points at
- * the new channel — instead of `buildChannelLayoutUrl` writing a bare path (or
- * restoring a remembered thread/side) and dropping `?agent`, which silently
- * closes the panel.
- *
- * No remembered secondary layout is restored here: while an agent panel is
- * docked it owns the right pane, so a channel switch must not resurrect that
- * channel's old thread/side. `?fullscreen` is not carried (same reasoning as
- * `buildChannelPathPreservingSide`).
- */
-export function buildChannelPathPreservingAgent(
-  workspaceId: string,
-  channelId: string,
-  agentId: string,
-): string {
-  const params = new URLSearchParams();
-  params.set("agent", agentId);
-  return `${routes.chatChannel(workspaceId, channelId)}?${params.toString()}`;
-}
-
-/**
- * Build a URL with `?task` written or cleared. Pure helper so the nav
- * hook can stay tiny and tests can assert URL shape without React.
- *
- * `task` is an OVERLAY pane (utility/inspector): the in-conversation task
- * detail floats over the conversation without replacing the thread beneath it.
- *
- * Rules:
- *  - `taskId == null` → strip `?task` AND `?fullscreen`. Any `?thread` /
- *    `?threads` PRESERVED when the pane opened survive, so the covered thread
- *    pane comes back — the URL is the restore stack, no memory.
- *  - `taskId !== null` → open `task`: set `?task=<task_id>`; strip `?side`, the
- *    other overlays (`?agent` / `?files`) and `?fullscreen`, but PRESERVE
- *    `?thread` / `?threads`. `?side` is cleared for correctness — a covered
- *    secondary conversation still feeds `useSecondaryPaneModel`'s
- *    visible/focused set. Whether the id resolves is the host's business (it
- *    renders a not-found state); this writer is dumb about resolution.
- */
-export function withTaskQuery(pathname: string, search: string, taskId: string | null): string {
-  const params = new URLSearchParams(search);
-  if (taskId == null) {
-    writeSecondaryPaneClose(params, "task");
-  } else {
-    writeSecondaryPaneOpen(params, "task", taskId);
-  }
-  return serializeQuery(pathname, params);
-}
-
-/**
- * Build the URL written by `openTask(taskId)`. Opens the `task` overlay on the
- * current location, preserving the base path and the `?thread` / `?threads`
- * restore stack. The app-level host reads `taskDetailId` from the resulting
- * RouteState and shows the detail pane (in a conversation) or modal (from a
- * board) on that task.
- *
- * Thin wrapper over {@link withTaskQuery}; closing is `withTaskQuery(…, null)`.
- */
-export function buildTaskOpenUrl(pathname: string, search: string, taskId: string): string {
-  return withTaskQuery(pathname, search, taskId);
-}
-
-/**
- * Build the URL written by `openSide(conversationId)`. Opens the `side`
- * conversation pane (a `replace` pane): it clears every other secondary pane
- * and `?fullscreen`. A conversation sigil click reaches this through
- * `onOpenConversationRef`, and that affordance promises a side pane rather than
- * a replacement for the main view; if openSide inherited a stale
- * `?fullscreen=1`, `shouldSecondaryFullscreen` would render ONLY the side,
- * hiding the channel the user was reading (PR-4 review finding by @Cindy).
- * Unrelated query params are preserved so closeSide falls back to whatever was
- * below.
- */
-export function buildSideOpenUrl(pathname: string, search: string, conversationId: string): string {
-  const params = new URLSearchParams(search);
-  writeSecondaryPaneOpen(params, "side", conversationId);
-  return serializeQuery(pathname, params);
-}
-
-/**
- * Build a URL with `?thread` written or cleared. Pure helper mirroring
- * `withSideQuery` so the nav hook stays tiny and tests can assert URL
- * shape without React. NOTE: singular `?thread=<id>` opens one thread;
- * the plural `?threads=1` (see {@link withThreadsQuery}) opens the
- * channel Threads-list — they are distinct panes.
- *
- * Rules:
- *  - `rootMessageId == null` → strip `?thread` AND `?fullscreen` (closing
- *    the thread removes the secondary pane).
- *  - `rootMessageId !== null` → open `thread` (a `replace` pane): set
- *    `?thread=<id>` and clear every other secondary pane + `?fullscreen`.
- *  - Unrelated query params (anything outside the secondary family, e.g.
- *    `?utm_source`) are preserved verbatim; the other secondary panes
- *    (`?task`, …) are same-family and cleared by the rule above.
- */
-export function withThreadQuery(
-  pathname: string,
-  search: string,
-  rootMessageId: string | null,
-): string {
-  const params = new URLSearchParams(search);
-  if (rootMessageId == null) {
-    writeSecondaryPaneClose(params, "thread");
-  } else {
-    writeSecondaryPaneOpen(params, "thread", rootMessageId);
-  }
-  return serializeQuery(pathname, params);
-}
-
-/**
- * Build the URL written by `openThread(rootMessageId)`. Sets
- * `?thread=<id>`, clearing the side overlay + fullscreen so the thread
- * takes the secondary pane cleanly. Thin wrapper over
- * `withThreadQuery` for call-site symmetry with `buildSideOpenUrl`.
- */
-export function buildThreadOpenUrl(
-  pathname: string,
-  search: string,
-  rootMessageId: string,
-): string {
-  return withThreadQuery(pathname, search, rootMessageId);
-}
-
-/**
- * Build a URL with `?threads` written or cleared. Pure helper mirroring
- * `withThreadQuery` for the channel Threads-list pane (#task:1073).
- *
- * Rules:
- *  - `open === false` → strip `?threads` AND `?fullscreen` (closing the
- *    list removes the secondary pane).
- *  - `open === true` → open `threads` (a `replace` pane): set `?threads=1` and
- *    clear every other secondary pane + `?fullscreen`.
- *  - Unrelated query params (anything outside the secondary family, e.g.
- *    `?utm_source`) are preserved verbatim; the other secondary panes
- *    (`?task`, …) are same-family and cleared by the rule above.
- */
-export function withThreadsQuery(pathname: string, search: string, open: boolean): string {
-  const params = new URLSearchParams(search);
-  if (!open) {
-    writeSecondaryPaneClose(params, "threads");
-  } else {
-    writeSecondaryPaneOpen(params, "threads", "1");
-  }
-  return serializeQuery(pathname, params);
-}
-
-/** Settings is a transient utility pane, explicitly bound to the inspected channel. */
-export function withChannelSettingsQuery(
-  pathname: string,
-  search: string,
-  channelId: string | null,
-): string {
-  const params = new URLSearchParams(search);
-  params.delete("settingsPage");
-  if (channelId === null) writeSecondaryPaneClose(params, "settings");
-  else {
-    writeSecondaryPaneOpen(params, "settings", channelId);
-  }
-  return serializeQuery(pathname, params);
-}
-
-/**
- * Build a URL with `?files` written or cleared. The Attachments panel is an
- * OVERLAY (`mode: 'overlay'` in {@link SECONDARY_PANES}), not a
- * mutually-exclusive conversation-context peer.
- *
- * Rules:
- *  - `open === false` → strip `?files` AND `?fullscreen`. Any `?thread` /
- *    `?threads` that were PRESERVED when the panel opened survive, so the
- *    covered conversation pane comes back — the URL is the restore stack, no
- *    memory needed.
- *  - `open === true` → open `files`: set `?files=1`; strip `?side` and the
- *    other overlays (`?agent` / `?task`) + `?fullscreen`, but PRESERVE
- *    `?thread` / `?threads`. `?side` is cleared for correctness (a covered
- *    secondary CONVERSATION still feeds `useSecondaryPaneModel`'s
- *    visible/focused set → notification/read bugs); the other overlays are
- *    cleared because the right pane holds one overlay at a time.
- *  - Unrelated query params (anything outside the secondary family, e.g.
- *    `?utm_source`) are preserved verbatim; the other secondary panes
- *    (`?task`, …) are same-family and cleared by the rule above.
- */
-export function withFilesQuery(pathname: string, search: string, open: boolean): string {
-  const params = new URLSearchParams(search);
-  if (!open) {
-    writeSecondaryPaneClose(params, "files");
-  } else {
-    writeSecondaryPaneOpen(params, "files", "1");
-  }
-  return serializeQuery(pathname, params);
-}
-
-/**
- * Build a URL with `?agent` written or cleared (#task:1189). An OVERLAY pane
- * (`mode: 'overlay'` in {@link SECONDARY_PANES}).
- *
- * Rules:
- *  - `agentId == null` → strip `?agent` AND `?fullscreen` (closing the panel
- *    removes the secondary pane). Any `?thread` / `?threads` PRESERVED when the
- *    panel opened survive, so the covered thread pane comes back (#task:1433).
- *  - `agentId !== null` → open `agent`: set `?agent=<id>`; strip `?side` and
- *    the other overlays (`?files` / `?task`) + `?fullscreen`, but PRESERVE
- *    `?thread` / `?threads`. App's secondary-pane precedence renders the panel
- *    ahead of the thread / threads-list pane; those params survive so closing
- *    restores whatever was open. `?side` is cleared for correctness (a covered
- *    secondary CONVERSATION still feeds `useSecondaryPaneModel`'s
- *    visible/focused set → notification/read bugs).
- *  - Unrelated query params (anything outside the secondary family, e.g.
- *    `?utm_source`) are preserved verbatim; the other secondary panes
- *    (`?task`, …) are same-family and cleared by the rule above.
- */
-export function withAgentQuery(pathname: string, search: string, agentId: string | null): string {
-  const params = new URLSearchParams(search);
-  if (agentId == null) {
-    writeSecondaryPaneClose(params, "agent");
-  } else {
-    writeSecondaryPaneOpen(params, "agent", agentId);
-  }
-  return serializeQuery(pathname, params);
-}
-
-export function withHumanQuery(pathname: string, search: string, userId: string | null): string {
-  const params = new URLSearchParams(search);
-
-  if (userId === null) {
-    writeSecondaryPaneClose(params, "human");
-  } else {
-    writeSecondaryPaneOpen(params, "human", userId);
-  }
-
-  return serializeQuery(pathname, params);
-}
-
-/**
- * Build the URL written by `openAgentPanel(agentId)`. Thin wrapper over
- * `withAgentQuery` for call-site symmetry with `buildSideOpenUrl`.
- */
-export function buildAgentPanelOpenUrl(pathname: string, search: string, agentId: string): string {
-  return withAgentQuery(pathname, search, agentId);
+  return paneUrl(routes.chatChannel(workspaceId, channelId), [{ kind: "agent", id: keep.agent }]);
 }
 
 /**
@@ -989,18 +429,25 @@ export type NavigationTarget =
   | { kind: "section"; tab: MainTab; root?: string }
   | { kind: "url"; url: string }
   | { kind: "conversation"; conversationId: string; workspaceId?: string }
-  | { kind: "thread"; rootMessageId: string; conversationId?: string; workspaceId?: string }
+  | {
+      kind: "thread";
+      rootMessageId: string;
+      conversationId?: string;
+      workspaceId?: string;
+      /** The conversation whose Threads pane opens it; the route's by default. */
+      of?: string;
+    }
   | { kind: "conversation-settings"; conversationId: string }
   | { kind: "conversation-members"; conversationId: string; add?: boolean }
-  | { kind: "attachments" }
-  | { kind: "threads" }
+  | { kind: "attachments"; of?: string }
+  | { kind: "attachment"; attachmentId: string; of?: string }
+  | { kind: "threads"; of?: string }
   | { kind: "task"; taskId: string }
   | { kind: "agent"; agentId: string }
-  | { kind: "human"; userId: string }
-  | { kind: "side-conversation"; conversationId: string };
+  | { kind: "human"; userId: string };
 
 /** Business destinations resolve through the existing URL schema. The shell,
- * never the caller, decides whether a secondary destination fills a page. */
+ * never the caller, decides whether a pane destination fills a page. */
 export function resolveNavigationTarget(
   target: NavigationTarget,
   pathname: string,
@@ -1016,37 +463,76 @@ export function resolveNavigationTarget(
       : routes.chatDirect(target.conversationId);
     search = "";
   }
+  const open = (pane: (routeId: string | null, panes: Panes) => Pane | null) =>
+    editPaneUrl(pathname, search, (panes, routeId) => {
+      const next = pane(routeId, panes);
+      return next ? openPane(panes, next) : panes;
+    });
+  const of = (id: string | undefined) => (routeId: string | null, panes: Panes) =>
+    paneConversation(panes, routeId, id);
   switch (target.kind) {
     case "tab":
     case "section":
       return `/${target.tab}`;
     case "url":
       return target.url;
-    case "conversation":
-      return target.workspaceId
+    case "conversation": {
+      // Every way into a conversation opens the layout it was left in. A
+      // compact screen shows one page at a time, so it opens bare.
+      const base = target.workspaceId
         ? routes.chatChannel(target.workspaceId, target.conversationId)
         : routes.chatDirect(target.conversationId);
-    case "thread":
-      return buildThreadOpenUrl(pathname, search, target.rootMessageId);
-    case "conversation-members": {
-      const url = withChannelSettingsQuery(pathname, search, target.conversationId);
-      return `${url}&settingsPage=${target.add ? "add" : "members"}`;
+      return readLayoutClass() === "compact"
+        ? base
+        : paneUrl(base, rememberedPanes(target.conversationId));
     }
-    case "conversation-settings":
-      return withChannelSettingsQuery(pathname, search, target.conversationId);
-    case "attachments":
-      return withFilesQuery(pathname, search, true);
+    case "thread":
+      return open((routeId, panes) => {
+        const id = of(target.of)(routeId, panes);
+        return id ? { kind: "threads", of: id, thread: target.rootMessageId } : null;
+      });
     case "threads":
-      return withThreadsQuery(pathname, search, true);
+      return open((routeId, panes) => {
+        const id = of(target.of)(routeId, panes);
+        return id ? { kind: "threads", of: id, thread: null } : null;
+      });
+    case "attachments":
+      return open((routeId, panes) => {
+        const id = of(target.of)(routeId, panes);
+        return id ? { kind: "files", of: id, attachment: null } : null;
+      });
+    case "attachment":
+      return open((routeId, panes) => {
+        const id = of(target.of)(routeId, panes);
+        return id ? { kind: "files", of: id, attachment: target.attachmentId } : null;
+      });
+    case "conversation-settings":
+      return open(() => ({ kind: "settings", of: target.conversationId, page: null }));
+    case "conversation-members":
+      return open(() => ({
+        kind: "settings",
+        of: target.conversationId,
+        page: target.add ? "add" : "members",
+      }));
     case "task":
-      return buildTaskOpenUrl(pathname, search, target.taskId);
+      return open(() => ({ kind: "task", id: target.taskId }));
     case "agent":
-      return buildAgentPanelOpenUrl(pathname, search, target.agentId);
+      return open(() => ({ kind: "agent", id: target.agentId }));
     case "human":
-      return withHumanQuery(pathname, search, target.userId);
-    case "side-conversation":
-      return buildSideOpenUrl(pathname, search, target.conversationId);
+      return open(() => ({ kind: "human", id: target.userId }));
   }
+}
+
+/** The conversation a Threads or Files pane opens for: `of` when named,
+ *  otherwise the one whose Threads or Files pane is last, else the route's. */
+function paneConversation(
+  panes: Panes,
+  routeId: string | null,
+  of: string | undefined,
+): string | null {
+  if (of !== undefined) return of;
+  const owned = panes.findLast((p) => p.kind === "threads" || p.kind === "files");
+  return owned && "of" in owned ? owned.of : routeId;
 }
 
 function navigateWith(
@@ -1112,6 +598,35 @@ export function useNav() {
     (url: string, opts?: { replace?: boolean }) => navigate({ kind: "url", url }, opts),
     [navigate],
   );
+  const edit = useCallback(
+    (change: (panes: Panes, routeId: string | null) => Panes) =>
+      drive(editPaneUrl(pathname, search, change), { replace: true }),
+    [drive, pathname, search],
+  );
+  // Close the last pane `match` picks, or step it back to its list.
+  const close = useCallback(
+    (match: (pane: Pane) => boolean, back = false) =>
+      edit((panes) => {
+        const pane = panes.findLast(match);
+        if (!pane) return panes;
+        const parent = back ? paneParent(pane) : null;
+        return parent ? openPane(panes, parent) : closePane(panes, paneKey(pane));
+      }),
+    [edit],
+  );
+  const openIn = (kind: "threads" | "files", of: string | undefined): boolean => {
+    const routeId = pathChannelId(pathname);
+    const panes = parsePanes(new URLSearchParams(search), routeId);
+    const id = paneConversation(panes, routeId, of);
+    return id !== null && ownedPane(panes, kind, id) !== null;
+  };
+  const ofKind =
+    <K extends Pane["kind"]>(
+      kind: K,
+      test: (pane: Extract<Pane, { kind: K }>) => boolean = () => true,
+    ) =>
+    (pane: Pane) =>
+      pane.kind === kind && test(pane as Extract<Pane, { kind: K }>);
   return useMemo(
     () => ({
       navigate,
@@ -1135,35 +650,47 @@ export function useNav() {
       toUtilitySection: (section: "members" | "computers" | "settings") =>
         navigate({ kind: "section", tab: "me", root: routes[section]() }),
       toSettings: () => go(routes.settings()),
-      openSide: (conversationId: string) => navigate({ kind: "side-conversation", conversationId }),
-      closeSide: () => drive(withSideQuery(pathname, search, null), { replace: true }),
-      openThread: (rootMessageId: string) => navigate({ kind: "thread", rootMessageId }),
-      closeThread: () => drive(withThreadQuery(pathname, search, null), { replace: true }),
+      /** Close the pane with `key`. */
+      closePane: (key: string) => edit((panes) => closePane(panes, key)),
+      /** Move the pane with `key` to `index` in the row. */
+      movePane: (key: string, index: number) => edit((panes) => movePane(panes, key, index)),
+      /** Step the pane with `key` back one page, closing it from its first. */
+      backPane: (key: string) => close((pane) => paneKey(pane) === key, true),
+      openThread: (rootMessageId: string, of?: string) =>
+        navigate({ kind: "thread", rootMessageId, of }),
+      closeThread: () => close(ofKind("threads", (p) => p.thread !== null)),
       openThreadsList: () => navigate({ kind: "threads" }),
-      closeThreadsList: () => drive(withThreadsQuery(pathname, search, false), { replace: true }),
-      toggleThreadsList: () =>
-        new URLSearchParams(search).get("threads") === "1"
-          ? drive(withThreadsQuery(pathname, search, false), { replace: true })
-          : navigate({ kind: "threads" }),
+      closeThreadsList: () => close(ofKind("threads")),
+      toggleThreadsList: (of?: string) =>
+        openIn("threads", of)
+          ? close(ofKind("threads", (p) => of === undefined || p.of === of))
+          : navigate({ kind: "threads", of }),
       openFilesList: () => navigate({ kind: "attachments" }),
-      closeFilesList: () => drive(withFilesQuery(pathname, search, false), { replace: true }),
-      toggleFilesList: () =>
-        new URLSearchParams(search).get("files") === "1"
-          ? drive(withFilesQuery(pathname, search, false), { replace: true })
-          : navigate({ kind: "attachments" }),
+      closeFilesList: () => close(ofKind("files")),
+      toggleFilesList: (of?: string) =>
+        openIn("files", of)
+          ? close(ofKind("files", (p) => of === undefined || p.of === of))
+          : navigate({ kind: "attachments", of }),
+      openAttachmentPanel: (attachmentId: string, of?: string) =>
+        navigate({ kind: "attachment", attachmentId, of }),
+      closeAttachmentPanel: () =>
+        close(
+          ofKind("files", (p) => p.attachment !== null),
+          true,
+        ),
       openChannelSettings: (conversationId: string) =>
         navigate({ kind: "conversation-settings", conversationId }),
       openChannelMembers: (conversationId: string, add = false) =>
         navigate({ kind: "conversation-members", conversationId, add }),
-      closeChannelSettings: () =>
-        drive(withChannelSettingsQuery(pathname, search, null), { replace: true }),
+      closeChannelSettings: () => close(ofKind("settings")),
       openTask: (taskId: string) => navigate({ kind: "task", taskId }),
-      closeTask: () => drive(withTaskQuery(pathname, search, null), { replace: true }),
+      closeTask: () => close(ofKind("task")),
       openAgentPanel: (agentId: string) => navigate({ kind: "agent", agentId }),
-      closeAgentPanel: () => drive(withAgentQuery(pathname, search, null), { replace: true }),
+      closeAgentPanel: () => close(ofKind("agent")),
       openHumanPanel: (userId: string) => navigate({ kind: "human", userId }),
-      closeHumanPanel: () => drive(withHumanQuery(pathname, search, null), { replace: true }),
+      closeHumanPanel: () => close(ofKind("human")),
     }),
-    [navigate, go, back, drive, pathname, search],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [navigate, go, edit, close, back, drive, pathname, search],
   );
 }

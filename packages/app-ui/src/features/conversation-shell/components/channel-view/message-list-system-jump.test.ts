@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -87,7 +88,8 @@ const event = (id: string, seq = 1): CachedMessage => ({
 let root: Root,
   container: HTMLDivElement,
   callbacks: Map<number, FrameRequestCallback>,
-  nextFrame: number;
+  nextFrame: number,
+  queryClient: QueryClient;
 let scroll: ReturnType<typeof vi.fn<(arg?: boolean | ScrollIntoViewOptions) => void>>;
 const defaults = {
   channelId: "c",
@@ -104,7 +106,13 @@ const defaults = {
 };
 async function render(messages: CachedMessage[], props = {}) {
   await act(async () =>
-    root.render(React.createElement(MessageList, { ...defaults, messages, ...props })),
+    root.render(
+      React.createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        React.createElement(MessageList, { ...defaults, messages, ...props }),
+      ),
+    ),
   );
 }
 async function frames(count = 1) {
@@ -120,6 +128,7 @@ const row = (id: string) =>
   container.querySelector<HTMLElement>(`[data-system-message-id="${id}"]`);
 const state = () => container.querySelector<HTMLElement>("[data-message-list]")!.dataset;
 beforeEach(() => {
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   vi.useFakeTimers();
   h.mount = true;
   h.visible = true;
@@ -174,6 +183,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  queryClient.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -182,7 +192,11 @@ afterEach(async () => {
 describe("system event jump lifecycle with controlled MessageScroller/geometry", () => {
   it("resolves a non-first cluster member and flashes only that real event", async () => {
     const done = vi.fn();
-    await render([event("a"), event("e", 2), event("b", 3)], { onJumped: done });
+    const messages = [event("a"), event("e", 2), event("b", 3)].map((message) => ({
+      ...message,
+      metadata: { subtype: "task_create", task_number: 42, task_status: "todo" },
+    }));
+    await render(messages, { onJumped: done });
     expect(h.props.items[0].kind).toBe("cluster");
     expect(h.props.initialAnchor).toEqual({
       kind: "key",
@@ -193,11 +207,14 @@ describe("system event jump lifecycle with controlled MessageScroller/geometry",
     expect(state().systemJumpState).toBe("located");
     expect(row("e")!.dataset.messageConversationId).toBe("c");
     expect(row("e")!.classList.contains("msg-jump-flash")).toBe(true);
-    expect(row("a")!.classList.contains("msg-jump-flash")).toBe(false);
-    expect(row("b")!.classList.contains("msg-jump-flash")).toBe(false);
+    expect(row("a")).toBeNull();
+    expect(row("b")).toBeNull();
     expect(done).not.toHaveBeenCalled();
     await act(async () => vi.advanceTimersByTime(3000));
     expect(done).toHaveBeenCalledOnce();
+    await render(messages, { onJumped: done, jumpToMessageId: null });
+    expect(row("e")).toBeNull();
+    expect(row("b")!.classList.contains("msg-jump-flash")).toBe(false);
   });
   it("waits for the member to mount instead of accepting the cluster index", async () => {
     h.mount = false;

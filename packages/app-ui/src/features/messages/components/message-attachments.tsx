@@ -1,7 +1,8 @@
 import { getPlatform } from "@/platform";
 import { fetchAttachmentBytes } from "@/lib/api";
 import { useState, type ReactNode } from "react";
-import { DocumentIcon, ViewIcon } from "@/icons";
+import { DocumentIcon, ExpandIcon } from "@/icons";
+import { useCompactLayout } from "@/navigation/layout";
 import type { AttachmentSnapshot } from "@silverhand/shared";
 import { resolveAttachmentLabels } from "@silverhand/shared";
 import {
@@ -20,6 +21,7 @@ export function AttachmentList({
   lead,
   canExport = true,
   onOpenAttachment,
+  onExpandAttachment,
 }: {
   attachments: AttachmentSnapshot[];
   /** Leads the strip as its first item, so it sits right before the first tile
@@ -31,27 +33,140 @@ export function AttachmentList({
    *  `false` for a non-member browsing a public channel: inline
    *  PREVIEW stays, but the download / open affordances are withheld. */
   canExport?: boolean;
-  /** Open a md/html attachment in its previewer tab (#task:2122). Absent → the
-   *  tile keeps the open-with-OS main click for every type. */
+  /** Preview a md/html attachment beside the conversation. Absent → the tile
+   *  keeps the open-with-OS main click for every type. */
   onOpenAttachment?: (attachment: AttachmentSnapshot) => void;
+  /** Preview a md/html attachment in a main-pane tab. */
+  onExpandAttachment?: (attachment: AttachmentSnapshot) => void;
 }): JSX.Element {
   // Resolve every tile's label once at the list level so ordinals match the
   // agent-facing stdin suffix exactly (same shared resolver). This lets a
   // reader map an agent's "Image #1" back to the actual tile (#task:1324).
   const labels = resolveAttachmentLabels(attachments);
+  const [expanded, setExpanded] = useState(false);
+
+  const images = attachments.filter(isImageAttachment);
+  const stacked = images.length >= STACK_MIN_IMAGES && !expanded;
+
+  const tile = (att: AttachmentSnapshot, i: number): JSX.Element => (
+    <AttachmentTile
+      key={att.id}
+      attachment={att}
+      label={labels[i]}
+      canExport={canExport}
+      onOpenAttachment={onOpenAttachment}
+      onExpandAttachment={onExpandAttachment}
+    />
+  );
+
   return (
-    <div data-attachment-list className="mt-2 flex flex-wrap gap-2">
+    <div data-attachment-list className="mt-2 flex flex-wrap items-start gap-2">
       {lead}
-      {attachments.map((att, i) => (
-        <AttachmentTile
-          key={att.id}
-          attachment={att}
-          label={labels[i]}
-          canExport={canExport}
-          onOpenAttachment={onOpenAttachment}
-        />
-      ))}
+      {stacked ? (
+        <>
+          <ImageStack images={images} onExpand={() => setExpanded(true)} />
+          {attachments.map((att, i) => (isImageAttachment(att) ? null : tile(att, i)))}
+        </>
+      ) : (
+        attachments.map(tile)
+      )}
+      {images.length >= STACK_MIN_IMAGES && expanded ? (
+        <button
+          type="button"
+          onClick={() => setExpanded(false)}
+          className="self-end rounded-(--control-radius) px-1.5 py-0.5 text-(length:--text-meta) text-text-muted hover:bg-bg-hover hover:text-text-primary focus-outline"
+        >
+          {t("messages.showFewerImages")}
+        </button>
+      ) : null}
     </div>
+  );
+}
+
+/** Two or more images in one message fold into a stack; one image stays as is. */
+const STACK_MIN_IMAGES = 2;
+
+function isImageAttachment(attachment: AttachmentSnapshot): boolean {
+  return attachment.content_type.startsWith("image/");
+}
+
+/** Tilt of the cards behind the top picture, nearest first. */
+const STACK_TILTS = [-6, 5];
+
+/**
+ * The folded form: the first picture on top, the next two tilted behind it so
+ * the pile reads as several pictures at a glance.
+ */
+function ImageStack({
+  images,
+  onExpand,
+}: {
+  images: AttachmentSnapshot[];
+  onExpand: () => void;
+}): JSX.Element | null {
+  const first = images[0];
+  const { load, onImageError } = useAttachmentImage(first?.id ?? "", first !== undefined);
+  const imageUrl = attachmentImageUrl(load);
+  const behind = images.slice(1, 1 + STACK_TILTS.length);
+  const label = t("messages.imageCount", { count: images.length });
+
+  if (!first) {
+    return null;
+  }
+
+  // The padding keeps the tilted corners inside the row instead of over the
+  // text above and the reactions below.
+  return (
+    <button
+      type="button"
+      data-image-stack
+      onClick={onExpand}
+      aria-label={label}
+      title={label}
+      className="relative block max-w-[min(340px,100%)] rounded-(--chip-radius) p-2.5 focus-outline"
+    >
+      {behind
+        .map((image, i) => <StackCard key={image.id} attachment={image} tilt={STACK_TILTS[i]!} />)
+        .reverse()}
+      <span className="relative block overflow-hidden rounded-(--chip-radius) bg-bg-floating shadow-[0_2px_8px_rgb(0_0_0/0.18)]">
+        {imageUrl ? (
+          <img
+            src={imageUrl}
+            alt={first.filename}
+            onError={onImageError}
+            className="block max-h-64 max-w-full object-contain"
+          />
+        ) : (
+          <span className="flex h-32 w-48 items-center justify-center text-xs text-text-muted">
+            {load.status === "failed" ? first.filename : t("messages.loading")}
+          </span>
+        )}
+        <span className="absolute bottom-1.5 left-1.5 rounded-full bg-black/60 px-1.5 py-0.5 text-(length:--text-badge) leading-none text-white">
+          {label}
+        </span>
+      </span>
+    </button>
+  );
+}
+
+function StackCard({
+  attachment,
+  tilt,
+}: {
+  attachment: AttachmentSnapshot;
+  tilt: number;
+}): JSX.Element {
+  const { load } = useAttachmentImage(attachment.id, true);
+  const imageUrl = attachmentImageUrl(load);
+
+  return (
+    <span
+      aria-hidden
+      className="absolute inset-2.5 overflow-hidden rounded-(--chip-radius) bg-bg-elevated shadow-[0_2px_8px_rgb(0_0_0/0.18)]"
+      style={{ transform: `rotate(${tilt}deg)` }}
+    >
+      {imageUrl ? <img src={imageUrl} alt="" className="size-full object-cover" /> : null}
+    </span>
   );
 }
 
@@ -60,12 +175,15 @@ export function AttachmentTile({
   label,
   canExport = true,
   onOpenAttachment,
+  onExpandAttachment,
 }: {
   attachment: AttachmentSnapshot;
   label?: string;
   canExport?: boolean;
   onOpenAttachment?: (attachment: AttachmentSnapshot) => void;
+  onExpandAttachment?: (attachment: AttachmentSnapshot) => void;
 }): JSX.Element {
+  const compact = useCompactLayout();
   const isImage = attachment.content_type.startsWith("image/");
   // The owner supplies the destination tab controller, directly or via a sibling
   // pane relay. Legacy generic MIME types still classify by filename suffix.
@@ -194,21 +312,21 @@ export function AttachmentTile({
             {formatBytes(attachment.size)}
           </span>
         </button>
-        {previewable ? (
+        {previewable && onExpandAttachment && !compact ? (
           <button
             type="button"
-            onClick={() => onOpenAttachment?.(attachment)}
-            className="flex shrink-0 items-center justify-center px-2 text-text-muted hover:text-text-primary focus-outline"
-            title={t("messages.view")}
-            aria-label={t("messages.viewFile", { file: attachment.filename })}
+            onClick={() => onExpandAttachment(attachment)}
+            className="flex shrink-0 items-center justify-center px-1 text-text-muted hover:text-text-primary focus-outline"
+            title={t("messages.openInMainPane")}
+            aria-label={t("messages.openFileInMainPane", { file: attachment.filename })}
           >
-            <ViewIcon className="size-3.5" />
+            <ExpandIcon className="size-3.5" />
           </button>
         ) : null}
         <button
           type="button"
           onClick={() => void saveAttachmentToDisk(attachment)}
-          className="flex shrink-0 items-center justify-center px-2 text-text-muted hover:text-text-primary focus-outline"
+          className="flex shrink-0 items-center justify-center pr-2 pl-1 text-text-muted hover:text-text-primary focus-outline"
           title={t("messages.download")}
           aria-label={t("messages.downloadFile", { file: attachment.filename })}
         >

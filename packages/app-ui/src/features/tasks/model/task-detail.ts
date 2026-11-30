@@ -63,7 +63,7 @@ export function resolveTaskJumpTarget(detail: TaskDetailDto): TaskJumpTarget | n
  *     conversation; the route answers 404 for both). TERMINAL: no retry can fix
  *     it. The modal still stays open with an explanation and an explicit Close —
  *     silently stripping a pointer the user just clicked leaves them with no
- *     account of what happened (the `?side` placeholder settled this).
+ *     account of what happened (the conversation-pane placeholder settled this).
  *   - `unreachable` — the request never reached the backend
  *     (`ApiError.kind === 'backend_unreachable'`). The global `AppStatusBanner`
  *     already owns that signal AND its Retry, so the modal only explains itself
@@ -212,6 +212,19 @@ export function shouldRefreshTaskDetail(frame: TaskDetailFrame, openTaskId: stri
       if (frame.kind !== "task_changed") return false;
       if (frame.taskId !== openTaskId) return false;
       return frame.taskKind === "edit";
+    case "other":
+      return false;
+  }
+}
+
+/** Whether the open task's history has to re-read: every committed change to it
+ *  appends an event the `task_changed` frame does not carry. */
+export function shouldRefreshTaskHistory(frame: TaskDetailFrame, openTaskId: string): boolean {
+  switch (frame.type) {
+    case "snapshot_required":
+      return frame.viewerScope;
+    case "event":
+      return frame.viewerScope && frame.kind === "task_changed" && frame.taskId === openTaskId;
     case "other":
       return false;
   }

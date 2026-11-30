@@ -15,23 +15,16 @@
  * Besides the last workspace and last channel per workspace, we also remember
  * which ARM the Chat rail was last on ({@link getLastChatPlace}) so leaving the
  * rail and coming back restores a DIRECT line as faithfully as a workspace
- * channel, plus the last **secondary-pane layout per channel**
- * ({@link lastLayoutByChannel})
- * so switching away from a channel and back restores its threads-list /
- * thread / side overlay instead of dropping to a bare channel, plus a
- * per-channel **explicit-close watermark**
- * ({@link closeWatermarkByChannel}) that lets an unread thread auto-surface
- * without immediately re-surfacing a batch the user just closed. All
- * place-memory state is wiped together on logout.
+ * channel (open panes per conversation live in
+ * `navigation/pane-memory`). All place-memory state, panes included, is wiped
+ * together on logout.
  *
  * Lives in `lib/` (not `app.tsx`) so `useLogout` in
  * `features/session/hooks.ts` can import it without taking a circular
  * dependency on the App module.
  */
 
-import type { ChannelLayout } from "@/router";
-import type { MessageSeq } from "@silverhand/shared";
-import { decodeMessageSeq } from "@silverhand/shared";
+import { clearPaneMemory } from "@/navigation/pane-memory";
 import {
   DEFAULT_TABS,
   firstTabKey,
@@ -46,7 +39,8 @@ import {
 export const LAST_CHANNEL_KEY = "silverhand:layout.last-channel-by-workspace";
 export const LAST_WORKSPACE_KEY = "silverhand:layout.last-workspace";
 export const LAST_CHAT_PLACE_KEY = "silverhand:layout.last-chat-place";
-export const LAST_LAYOUT_KEY = "silverhand:layout.last-layout-by-channel";
+/** No longer written; still cleared on logout so an old value does not linger. */
+const SPLIT_PAIRS_KEY = "silverhand:layout.split-pairs";
 export const CLOSE_WATERMARK_KEY = "silverhand:layout.close-watermark-by-channel";
 export const CONVERSATION_TABS_KEY = "silverhand:layout.conversation-tabs";
 export const FUNCTIONAL_TABS_KEY = "silverhand:layout.functional-tabs";
@@ -87,31 +81,6 @@ function loadStringMap(key: string): Map<string, string> {
 }
 
 function saveStringMap(key: string, map: Map<string, string>): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(Object.fromEntries(map)));
-  } catch {
-    // Quota / disabled storage — fall back to in-memory only.
-  }
-}
-
-function loadNumberMap(key: string): Map<string, number> {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return new Map();
-    const obj = JSON.parse(raw) as Record<string, unknown>;
-    if (!obj || typeof obj !== "object") return new Map();
-    return new Map(
-      Object.entries(obj).filter(
-        (entry): entry is [string, number] =>
-          typeof entry[0] === "string" && typeof entry[1] === "number",
-      ),
-    );
-  } catch {
-    return new Map();
-  }
-}
-
-function saveNumberMap(key: string, map: Map<string, number>): void {
   try {
     localStorage.setItem(key, JSON.stringify(Object.fromEntries(map)));
   } catch {
@@ -205,121 +174,6 @@ export function recordLastChatPlace(place: ChatPlace): void {
   saveStringValue(LAST_CHAT_PLACE_KEY, JSON.stringify(place));
 }
 
-/**
- * Per-channel secondary-pane layout. Hydrated from localStorage at import
- * time and written through on every change so the layout survives both a
- * channel switch and an app restart. Values are validated on load —
- * anything that doesn't match the {@link ChannelLayout} shape is dropped
- * rather than trusted.
- */
-function loadLayoutMap(key: string): Map<string, ChannelLayout> {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return new Map();
-    const obj = JSON.parse(raw) as Record<string, unknown>;
-    if (!obj || typeof obj !== "object") return new Map();
-    const out = new Map<string, ChannelLayout>();
-    for (const [k, v] of Object.entries(obj)) {
-      if (typeof k !== "string") continue;
-      const parsed = parseLayout(v);
-      if (parsed) out.set(k, parsed);
-    }
-    return out;
-  } catch {
-    return new Map();
-  }
-}
-
-/** Validate one persisted layout entry. Returns null for any shape that
- *  doesn't round-trip the {@link ChannelLayout} contract. */
-function parseLayout(value: unknown): ChannelLayout | null {
-  if (!value || typeof value !== "object") return null;
-  const layout = value as { kind?: unknown; rootId?: unknown; id?: unknown };
-  switch (layout.kind) {
-    case "none":
-      return { kind: "none" };
-    case "threads-list":
-      return { kind: "threads-list" };
-    case "thread":
-      return typeof layout.rootId === "string" && layout.rootId.length > 0
-        ? { kind: "thread", rootId: layout.rootId }
-        : null;
-    case "side":
-      return typeof layout.id === "string" && layout.id.length > 0
-        ? { kind: "side", id: layout.id }
-        : null;
-    default:
-      return null;
-  }
-}
-
-export const lastLayoutByChannel = loadLayoutMap(LAST_LAYOUT_KEY);
-
-function persistLastLayout(): void {
-  try {
-    localStorage.setItem(LAST_LAYOUT_KEY, JSON.stringify(Object.fromEntries(lastLayoutByChannel)));
-  } catch {
-    // Quota / disabled storage — fall back to in-memory only.
-  }
-}
-
-/** Read a channel's remembered layout, or null when none is stored. */
-export function getChannelLayout(channelId: string): ChannelLayout | null {
-  return lastLayoutByChannel.get(channelId) ?? null;
-}
-
-/**
- * Record a channel's secondary-pane layout, persisting through to disk.
- * No-ops when the layout is byte-identical to what's already stored so we
- * don't thrash localStorage on every unrelated route change.
- */
-export function recordChannelLayout(channelId: string, layout: ChannelLayout): void {
-  const prev = lastLayoutByChannel.get(channelId);
-  if (prev && JSON.stringify(prev) === JSON.stringify(layout)) return;
-  lastLayoutByChannel.set(channelId, layout);
-  persistLastLayout();
-}
-
-/**
- * Per-channel explicit-close watermark (#task:1082). When the user
- * explicitly closes a channel's secondary pane, we stamp the seq of the
- * unread pointer they just dismissed. The channel-open precedence
- * ({@link resolveChannelOpen}) only auto-surfaces an unread thread when
- * its pointer `seq` exceeds this watermark — so a just-closed batch isn't
- * yanked back, but a genuinely newer reply still re-surfaces.
- */
-export const closeWatermarkByChannel = loadNumberMap(CLOSE_WATERMARK_KEY);
-
-/** Read a channel's explicit-close watermark, or null when none is set.
- *
- *  #task:1267 §3.4: this read is the renderer's SOLE runtime decode boundary —
- *  the raw `number` stored in localStorage crosses back into typed memory here,
- *  so it is validated into a `MessageSeq` through the shared `decodeMessageSeq`
- *  rather than blindly cast. A corrupt stored value (external tampering — the
- *  numbers we WRITE are always valid MessageSeq) is rejected to null ("no
- *  watermark", so unread still surfaces), never laundered through as a real seq. */
-export function getCloseWatermark(channelId: string): MessageSeq | null {
-  const raw = closeWatermarkByChannel.get(channelId);
-  if (raw === undefined) return null;
-  try {
-    return decodeMessageSeq(raw);
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Stamp a channel's explicit-close watermark, persisting through to disk.
- * Monotonic — a smaller seq never lowers an existing watermark, and a
- * byte-identical value no-ops to avoid thrashing localStorage.
- */
-export function recordCloseWatermark(channelId: string, seq: MessageSeq): void {
-  const prev = closeWatermarkByChannel.get(channelId);
-  if (prev !== undefined && prev >= seq) return;
-  closeWatermarkByChannel.set(channelId, seq);
-  saveNumberMap(CLOSE_WATERMARK_KEY, closeWatermarkByChannel);
-}
-
 /** Legacy mixed orders retain attachment positions; functional entries are shared. */
 function loadTabsMap(key: string): Map<string, Tab[]> {
   try {
@@ -379,16 +233,28 @@ const activeTabByConversation = new Map<string, string>(
   }),
 );
 const tabListeners = new Set<() => void>();
-let tabsVersion = 0;
-export const getConversationTabsVersion = (): number => tabsVersion;
+// Shared order and open state reach every conversation; an active-tab choice or
+// a file tab reaches only its own, so the other panes' snapshots stay equal and
+// React skips them.
+let sharedTabsVersion = 0;
+const tabsVersionByConversation = new Map<string, number>();
+export const getConversationTabsVersion = (conversationId: string): string =>
+  `${sharedTabsVersion}.${tabsVersionByConversation.get(conversationId) ?? 0}`;
 export function subscribeConversationTabs(listener: () => void): () => void {
   tabListeners.add(listener);
   return () => {
     tabListeners.delete(listener);
   };
 }
-function notifyConversationTabs(): void {
-  tabsVersion += 1;
+function notifyConversationTabs(conversationId?: string): void {
+  if (conversationId === undefined) {
+    sharedTabsVersion += 1;
+  } else {
+    tabsVersionByConversation.set(
+      conversationId,
+      (tabsVersionByConversation.get(conversationId) ?? 0) + 1,
+    );
+  }
   for (const listener of tabListeners) listener();
 }
 
@@ -435,7 +301,7 @@ export function recordConversationActiveTab(conversationId: string, key: string)
   if (!getConversationTabs(conversationId).some((tab) => tabKey(tab) === key)) return;
   if (activeTabByConversation.get(conversationId) === key) return;
   activeTabByConversation.set(conversationId, key);
-  notifyConversationTabs();
+  notifyConversationTabs(conversationId);
 }
 
 /** Persist shared functional order/open state and this conversation's file positions. */
@@ -443,10 +309,10 @@ export function recordConversationTabs(conversationId: string, tabs: Tab[]): voi
   const normalized = normalizeTabs(tabs);
   const nextFunctional = normalized.filter((tab) => tab.kind !== "attachment");
   const prev = tabsByConversation.get(conversationId);
-  const changed =
-    JSON.stringify(functionalTabs) !== JSON.stringify(nextFunctional) ||
+  const sharedChanged = JSON.stringify(functionalTabs) !== JSON.stringify(nextFunctional);
+  const localChanged =
     JSON.stringify(prev ?? []) !== JSON.stringify(isDefaultTabs(normalized) ? [] : normalized);
-  if (!changed) return;
+  if (!sharedChanged && !localChanged) return;
   functionalTabs = nextFunctional;
   if (isDefaultTabs(normalized)) tabsByConversation.delete(conversationId);
   else tabsByConversation.set(conversationId, normalized);
@@ -454,7 +320,7 @@ export function recordConversationTabs(conversationId: string, tabs: Tab[]): voi
     activeTabByConversation.set(id, resolveActiveTabKey(getConversationTabs(id), key));
   }
   persistConversationTabs();
-  notifyConversationTabs();
+  notifyConversationTabs(sharedChanged ? undefined : conversationId);
 }
 
 /**
@@ -466,8 +332,7 @@ export function clearPlaceMemory(): void {
   lastWorkspaceId = null;
   lastChatPlace = null;
   lastChannelByWorkspace.clear();
-  lastLayoutByChannel.clear();
-  closeWatermarkByChannel.clear();
+  clearPaneMemory();
   tabsByConversation.clear();
   functionalTabs = [...DEFAULT_TABS];
   activeTabByConversation.clear();
@@ -476,8 +341,8 @@ export function clearPlaceMemory(): void {
     localStorage.removeItem(LAST_WORKSPACE_KEY);
     localStorage.removeItem(LAST_CHANNEL_KEY);
     localStorage.removeItem(LAST_CHAT_PLACE_KEY);
-    localStorage.removeItem(LAST_LAYOUT_KEY);
     localStorage.removeItem(CLOSE_WATERMARK_KEY);
+    localStorage.removeItem(SPLIT_PAIRS_KEY);
     localStorage.removeItem(CONVERSATION_TABS_KEY);
     localStorage.removeItem(FUNCTIONAL_TABS_KEY);
   } catch {

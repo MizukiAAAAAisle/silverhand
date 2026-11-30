@@ -1,15 +1,15 @@
 import { SidebarRowsSkeleton } from "@/components/layout/sidebar-skeleton";
 import { SidebarReveal, SidebarRevealRow } from "@/components/layout/sidebar-reveal";
-import { forwardRef, useMemo, type HTMLAttributes } from "react";
+import { useMemo } from "react";
 import type { DirectPairCounterpart } from "@silverhand/shared";
 import { DirectMessageIcon, StarIcon } from "@/icons";
-import { AppContextMenu, AppContextMenuItem } from "@/components/menus/app-context-menu";
+import { AppContextMenuItem } from "@/components/menus/app-context-menu";
+import { SidebarConversationRow, type SidebarConversation } from "./sidebar-conversation";
 import {
   starredConversationIds,
   useFavoritesList,
   useStarDirectPair,
 } from "@/features/workspaces/favorites";
-import { cn } from "@/lib/cn";
 import type { DirectMessageTarget } from "@/features/direct-pairs/target";
 import { useDraftCounterpart } from "@/features/direct-pairs/use-draft-counterpart";
 import { useAgentAvatarObjectUrls } from "@/features/agents/hooks/avatar-hooks";
@@ -26,12 +26,7 @@ import {
 import { mergeDirectLineRows, type DirectLineRow } from "@/features/direct-pairs/direct-line-rows";
 import { directRowBadge } from "@/features/attention/row-badges";
 import { collapsedRevealRows } from "../../../features/workspaces/home-grouping";
-import {
-  ConversationRowLayout,
-  SidebarSection,
-  SidebarEmptyRow,
-  UnreadBadge,
-} from "../../../components/layout/sidebar-shared";
+import { SidebarSection, SidebarEmptyRow } from "../../../components/layout/sidebar-shared";
 import { t } from "@/lib/i18n";
 
 export function DirectMessagesGroup(props: {
@@ -77,6 +72,22 @@ export function DirectMessagesGroup(props: {
   const agentAvatarUrls = useAgentAvatarObjectUrls(agents);
   const humanAvatarUrls = useUserAvatarObjectUrls(users);
 
+  const urls = { agentAvatarUrls, humanAvatarUrls };
+  const conversationOf = (row: DirectLineRow): SidebarConversation =>
+    row.kind === "pair"
+      ? directConversation(row.conversationId, row, urls, false, () =>
+          props.onSelectDirectPair(row.conversationId),
+        )
+      : {
+          // A draft is not a conversation yet: it lists itself without a menu.
+          ...directConversation(row.key, row, urls, false, () =>
+            props.onSelectDirectDraft?.(row.target),
+          ),
+          openable: false,
+        };
+  const line = (row: DirectLineRow): JSX.Element => (
+    <SidebarConversationRow conversation={conversationOf(row)} selected={row.selected} />
+  );
   const revealed = collapsedRevealRows(rows, {
     pokeUnread: true,
     isSelected: (row) => row.selected,
@@ -97,15 +108,7 @@ export function DirectMessagesGroup(props: {
       collapsedContent={
         <SidebarReveal>
           {revealed.map((row) => (
-            <SidebarRevealRow key={row.key}>
-              <DirectMessageRow
-                row={row}
-                agentAvatarUrls={agentAvatarUrls}
-                humanAvatarUrls={humanAvatarUrls}
-                onSelectDirectPair={props.onSelectDirectPair}
-                onSelectDirectDraft={props.onSelectDirectDraft}
-              />
-            </SidebarRevealRow>
+            <SidebarRevealRow key={row.key}>{line(row)}</SidebarRevealRow>
           ))}
         </SidebarReveal>
       }
@@ -120,67 +123,55 @@ export function DirectMessagesGroup(props: {
         )
       ) : null}
       {rows.map((row) => (
-        <li key={row.key}>
-          <DirectMessageRow
-            row={row}
-            agentAvatarUrls={agentAvatarUrls}
-            humanAvatarUrls={humanAvatarUrls}
-            onSelectDirectPair={props.onSelectDirectPair}
-            onSelectDirectDraft={props.onSelectDirectDraft}
-          />
-        </li>
+        <li key={row.key}>{line(row)}</li>
       ))}
     </SidebarSection>
   );
 }
 
-/** One line's row. The counterpart IS the row: its avatar, its name, and — when the
- *  principal is gone — the same quiet deleted marker a byline shows, which is also
- *  the ONLY on-row explanation for the pane's read-only composer.
- *
- *  A pair and a draft differ in exactly one thing — WHAT opening it navigates to —
- *  so they share one component instead of a second row species with its own
- *  painting. */
-function DirectMessageRow({
-  row,
-  agentAvatarUrls,
-  humanAvatarUrls,
-  onSelectDirectPair,
-  onSelectDirectDraft,
-}: {
-  row: DirectLineRow;
+type AvatarUrls = {
   agentAvatarUrls: ReadonlyMap<string, string | null>;
   humanAvatarUrls: ReadonlyMap<string, string | null>;
-  onSelectDirectPair: (conversationId: string) => void;
-  onSelectDirectDraft?: (target: DirectMessageTarget) => void;
-}): JSX.Element {
-  const face = (
-    <DirectLineRowView
-      counterpart={row.counterpart}
-      unread={row.unread}
-      selected={row.selected}
-      agentAvatarUrls={agentAvatarUrls}
-      humanAvatarUrls={humanAvatarUrls}
-      onSelect={() => {
-        // A draft row stays on the draft even when a pair for the same agent
-        // exists: that is what makes it one row instead of two.
-        if (row.kind === "draft") {
-          onSelectDirectDraft?.(row.target);
-          return;
-        }
-        onSelectDirectPair(row.conversationId);
-      }}
-    />
-  );
-  if (row.kind === "draft") return face;
-  return (
-    <AppContextMenu trigger={face}>
-      <DirectPairStarMenuItem conversationId={row.conversationId} starred={false} />
-    </AppContextMenu>
-  );
+};
+
+/** A direct line as a sidebar conversation, shared by DIRECT MESSAGES and
+ *  STARRED. The counterpart IS the row: its avatar, its name, and — when the
+ *  principal is gone — the same quiet deleted marker a byline shows, which is
+ *  also the ONLY on-row explanation for the pane's read-only composer. */
+export function directConversation(
+  id: string,
+  line: { counterpart: DirectPairCounterpart; unread: number },
+  urls: AvatarUrls,
+  starred: boolean,
+  open: () => void,
+): SidebarConversation {
+  // The label is also the pane's title, and both come from the same
+  // presentation rule (see `presentCounterpart`) — so the draft row's face and
+  // name are already the ones the minted pair will wear.
+  const counterpart = presentCounterpart(line.counterpart);
+  return {
+    id,
+    workspaceId: null,
+    face: {
+      glyph: (
+        <AuthorAvatarView
+          avatar={counterpart.avatar}
+          size={16}
+          label={counterpart.label}
+          agentAvatarUrls={urls.agentAvatarUrls}
+          humanAvatarUrls={urls.humanAvatarUrls}
+        />
+      ),
+      title: counterpart.label,
+      badge: directRowBadge(line.unread),
+    },
+    muted: false,
+    marker: counterpart.isDeleted ? <DeletedActorMarker /> : undefined,
+    open,
+    menu: <DirectPairStarMenuItem conversationId={id} starred={starred} />,
+  };
 }
 
-/** The Star / Unstar item of a direct pair's row menu. */
 export function DirectPairStarMenuItem(props: {
   conversationId: string;
   starred: boolean;
@@ -197,50 +188,3 @@ export function DirectPairStarMenuItem(props: {
     </AppContextMenuItem>
   );
 }
-
-/** A direct line's sidebar face, shared by DIRECT MESSAGES and STARRED. Forwards
- *  its ref and extra props so it can be a context-menu trigger. */
-export const DirectLineRowView = forwardRef<
-  HTMLDivElement,
-  Omit<HTMLAttributes<HTMLDivElement>, "children" | "onSelect" | "title"> & {
-    counterpart: DirectPairCounterpart;
-    unread: number;
-    selected: boolean;
-    draggable?: boolean;
-    agentAvatarUrls: ReadonlyMap<string, string | null>;
-    humanAvatarUrls: ReadonlyMap<string, string | null>;
-    onSelect: () => void;
-  }
->(function DirectLineRowView(
-  { counterpart: raw, unread, agentAvatarUrls, humanAvatarUrls, ...layout },
-  ref,
-): JSX.Element {
-  // The label is also the pane's title, and both must come from the same
-  // presentation rule (see `presentCounterpart`) — so the draft row's face and
-  // name are already the ones the minted pair will wear.
-  const counterpart = presentCounterpart(raw);
-  const badge = directRowBadge(unread);
-
-  return (
-    <ConversationRowLayout ref={ref} column="nested" {...layout}>
-      <div className="flex size-5.5 shrink-0 items-center justify-center">
-        <AuthorAvatarView
-          avatar={counterpart.avatar}
-          size={16}
-          label={counterpart.label}
-          agentAvatarUrls={agentAvatarUrls}
-          humanAvatarUrls={humanAvatarUrls}
-        />
-      </div>
-      <span className={cn("min-w-0 truncate", layout.selected && "font-medium")}>
-        {counterpart.label}
-      </span>
-      {counterpart.isDeleted ? (
-        <span className="flex shrink-0 items-center">
-          <DeletedActorMarker />
-        </span>
-      ) : null}
-      {badge ? <UnreadBadge count={badge.count} tier={badge.tier} className="ml-auto" /> : null}
-    </ConversationRowLayout>
-  );
-});

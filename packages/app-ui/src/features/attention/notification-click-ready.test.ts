@@ -1,3 +1,4 @@
+import type { OnScreen } from "@/navigation/panes";
 // @vitest-environment happy-dom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
@@ -128,10 +129,7 @@ async function harness(
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
-  const viewing: { conversationId: string | null; threadRootId: string | null } = {
-    conversationId: "other",
-    threadRootId: null,
-  };
+  const viewing: OnScreen = { conversations: ["other"], threads: [] };
   function Consumer({ jump }: { jump?: Jump }) {
     useNotificationToasts(viewing, jump);
     return null;
@@ -415,8 +413,8 @@ it("keeps focused matching conversations silent without turning that rule into a
   const h = await harness();
   try {
     h.focus.mockReturnValue(true);
-    h.viewing.conversationId = "channel";
-    h.viewing.threadRootId = "thread-root";
+    h.viewing.conversations = [];
+    h.viewing.threads = [{ conversationId: "channel", rootId: "thread-root" }];
     await h.viewer([row()]);
     await h.alert(alert());
     expect(h.bridge.notificationShow).not.toHaveBeenCalled();
@@ -517,7 +515,7 @@ it("opens a displayed alert once before its row refresh, and ignores delayed rea
     expect(jump).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ channelId: "channel", messageId: "message" }),
     );
-    h.viewing.conversationId = "next";
+    h.viewing.conversations = ["next"];
     await h.render(undefined);
     const late = deferred<{ clicks: Array<{ id: string; token: string }> }>();
     h.blockClickDelivery(late.promise);

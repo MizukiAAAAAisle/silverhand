@@ -8,7 +8,7 @@ import { EventEmitter, once } from 'node:events';
 import { mkdtempSync,writeFileSync,rmSync,readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { TaskStatusBadge } from './task-status-badge';
+import { TaskStatusButton } from './task-status-badge';
 import { runT2,T2_CASES } from '../../../../../../apps/android/scripts/acceptance-t2.mjs';
 import { TaskWriteObserver } from '../../../../../../apps/android/scripts/t2-observer.mjs';
 import { AcceptanceRecord } from '../../../../../../apps/android/scripts/acceptance-record.mjs';
@@ -47,7 +47,7 @@ it.each([true,false])('actual driver completes PRE/four cases with independent r
     await frame('GET','/api/tasks/board/column?container=workspace&workspace_id=W&channel_id=C&status='+(qualified?'todo':'done')+'&limit=20',undefined,200,{status:qualified?'todo':'done',items:qualified?[task]:[]});
    }else if(['t2-cancel-edit','t2-cancel-reenter','t2-title-edit','t2-content-edit'].includes(name)){editing=name==='t2-content-edit'?'content':'title';draft=task[editing];}
    else if(name==='t2-status-open'){
-    await act(async()=>root.render(React.createElement(TaskStatusBadge,{status:'todo',onChange:next=>{pending=(async()=>{task.status=next;await frame('POST','/api/tasks/T/status',{status:next},200,{success:true});})();}})));
+    await act(async()=>root.render(React.createElement(TaskStatusButton,{status:'todo',onChange:next=>{pending=(async()=>{task.status=next;await frame('POST','/api/tasks/T/status',{status:next},200,{success:true});})();}})));
     await act(async()=>{(host.querySelector('button[data-task-status="todo"]') as HTMLButtonElement).click();});
     const actual=[...document.querySelectorAll('[data-popover-frame="info"] button')];
     expect(actual.filter(x=>x.textContent!.trim()==='In progress')).toHaveLength(0);

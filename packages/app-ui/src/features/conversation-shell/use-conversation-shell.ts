@@ -1,26 +1,21 @@
 import { hasCollapsibleSidebar } from "@/components/layout/sidebar-slot";
 import { useCompactLayout } from "@/navigation/layout";
-import { buildConversationPanes } from "./build-conversation-panes";
+import { conversationContent } from "./conversation-content";
+import { singlePane } from "@/navigation/panes";
 import { senderFilterToParam } from "@/features/search/sender-filter-select";
 import { useAgents } from "@/features/agents/hooks/hooks";
 import { useLayoutKeyboardShortcuts } from "@/features/app-shell/effects";
-import { useMessageUnreadCounts } from "@/features/channels/hooks";
 import { useChatRouteRecovery } from "@/features/app-shell/use-chat-route-recovery";
 import { findAgentDirectPair } from "@/features/direct-pairs/hooks";
 import { useNotificationToasts } from "@/features/attention/notifications";
 import { useSavedMessages } from "@/features/messages/saved";
 import type { AdvancedSearchSeed } from "@/features/search/advanced-search-seed";
 import { useLayoutSettings } from "@/features/conversation-shell/use-layout-settings";
-import { resolveChannelOpen } from "@/features/conversation-shell/model/channel-open";
-import { getChannelLayout, getCloseWatermark } from "@/features/app-shell/place-memory";
-import {
-  buildChannelLayoutUrl,
-  buildChannelPathPreservingAgent,
-  routes,
-  useNav,
-  useRouteState,
-} from "@/router";
+import { channelUrlKeeping, routes, useNav, useRouteState } from "@/router";
 import { useCallback, useDeferredValue, useMemo } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { channelWorkspaceOf } from "@/features/channels/channel-workspace-index";
+import { conversationRefQueryOptions } from "@/features/conversations/conversation-ref-query";
 import type { ConversationShellModel, ConversationShellSignals } from "./conversation-shell-models";
 import { useConversationInvalidation } from "./use-conversation-invalidation";
 import { useConversationJump } from "./use-conversation-jump";
@@ -36,6 +31,7 @@ export function useConversationShell({
   const { layout, toggleWorkspaceSidebar } = useLayoutSettings();
 
   const route = useRouteState();
+  const deferredRoute = useDeferredValue(route);
 
   const nav = useNav();
 
@@ -57,10 +53,9 @@ export function useConversationShell({
     workspaceId: selectedWorkspaceId,
     channelId: selectedChannelId,
     directDraftTarget,
-    threadRootId,
-    fullscreen: routeFullscreen,
-    agentPanelId,
+    panes: routePanes,
   } = route;
+  const agentPanelId = singlePane(routePanes, "agent")?.id ?? null;
 
   const read = useConversationReadModel();
 
@@ -85,11 +80,6 @@ export function useConversationShell({
 
   const { data: savedItems } = useSavedMessages();
 
-  const { data: messageUnreadData } = useMessageUnreadCounts(
-    selectedWorkspaceId,
-    read.workspaceResolved,
-  );
-
   const openAgentConversation = (conversationId: string, workspaceId: string | null): void => {
     if (workspaceId === null) {
       nav.toDirect(conversationId);
@@ -110,20 +100,15 @@ export function useConversationShell({
     workspaces: read.workspaces,
     channels: read.channels,
     memberActiveChannels: read.memberActiveChannels,
-    messageUnreadData,
     directPairAuthority: read.directPairAuthority,
     jumpTarget,
-    onJump: (target) => handleJumpToMessage(target),
     recentlyRemovedPrimaryRef,
     compact,
   });
 
   const panes = useConversationPanes(read, jump, { compact });
 
-  useNotificationToasts(
-    { conversationId: panes.focusedConversation?.id ?? null, threadRootId: threadRootId ?? null },
-    (target) => handleJumpToMessage(target),
-  );
+  useNotificationToasts(panes.screen, (target) => handleJumpToMessage(target));
 
   // Regular width defers a section's teardown past the click (`SectionLayer`).
   // A compact page mounts fresh and keeps the page it covers, so it renders its
@@ -162,43 +147,40 @@ export function useConversationShell({
     if (!workspaceId) {
       return;
     }
-    if (compact) {
-      nav.toChannel(workspaceId, id);
-      return;
-    }
     const sameWorkspace = workspaceId === selectedWorkspaceId;
-    // A=Activity-follows-channel (#task:1189): while an agent side panel is
-    // docked it owns the right pane, so switching the left channel must keep
-    // `?agent` and just re-point the locked Activity context — not restore that
-    // channel's remembered thread/side (which would drop the panel). Only
+    // A=Activity-follows-channel (#task:1189): while an agent pane is open,
+    // switching channel keeps it and just re-points the locked Activity
+    // context — not restore that channel's remembered panes (which would drop
+    // the agent pane). Only
     // same-workspace: a cross-workspace open switches workspace anyway and the
     // docked agent panel can't follow it.
-    if (sameWorkspace && agentPanelId) {
-      nav.go(buildChannelPathPreservingAgent(workspaceId, id, agentPanelId));
+    if (!compact && sameWorkspace && agentPanelId) {
+      nav.go(channelUrlKeeping(workspaceId, id, { agent: agentPanelId }));
       return;
     }
     // Pane visibility effects advance read cursors. Keeping
     // this handler side-effect free avoids duplicate mark-read/refetch storms.
-    // Channel-open precedence (#task:1082): a fresh unread reply in one
-    // of this channel's threads (newer than the explicit-close
-    // watermark) auto-surfaces that thread; otherwise restore the
-    // remembered secondary-pane layout (threads-list / thread / side),
-    // and `none`/absent memory yields the bare channel path.
-    const intent = resolveChannelOpen(
-      messageUnreadData?.latest_by_conversation?.[id],
-      getCloseWatermark(id),
-      getChannelLayout(id),
-    );
-    if (intent.kind === "unread-thread") {
-      handleJumpToMessage({
-        channelId: id,
-        messageId: intent.messageId,
-        threadRootId: intent.threadRootId,
-        workspaceId,
-      });
-    } else {
-      nav.go(buildChannelLayoutUrl(workspaceId, id, intent.layout));
+    // An unread thread reply is signalled on its row and the Threads tab, and
+    // never reopens a pane.
+    nav.toChannel(workspaceId, id);
+  };
+
+  const qc = useQueryClient();
+  /** A `#conv:` chip opens its conversation in place of the current one. */
+  const openConversationRef = (id: string): void => {
+    if (read.directPairs.some((p) => p.conversation_id === id)) {
+      nav.toDirect(id);
+      return;
     }
+    const known = channelWorkspaceOf(id);
+    if (known) {
+      handleSelectChannel(id, known);
+      return;
+    }
+    void qc
+      .fetchQuery(conversationRefQueryOptions(id))
+      .then((res) => handleSelectChannel(id, res.ref.workspace_id))
+      .catch(() => undefined);
   };
 
   const handleOpenChannelByName = useCallback(
@@ -207,7 +189,7 @@ export function useConversationShell({
       // stays consistent: clicking a channel ref re-points the panel's Activity
       // context instead of closing it (#task:1189).
       if (agentPanelId) {
-        nav.go(buildChannelPathPreservingAgent(workspaceId, channelId, agentPanelId));
+        nav.go(channelUrlKeeping(workspaceId, channelId, { agent: agentPanelId }));
         return;
       }
       nav.toChannel(workspaceId, channelId);
@@ -258,7 +240,7 @@ export function useConversationShell({
       handleSelectChannel,
       handleJumpToMessage,
 
-      sidebarSelectedConversationId: panes.sidebarSelectedConversationId,
+      sidebarSelectedConversationId: selectedChannelId,
     },
     activity: {
       appSection,
@@ -268,51 +250,44 @@ export function useConversationShell({
       deferredSection,
       handleJumpToMessageStable,
     },
-    panes: buildConversationPanes(
-      route,
+    content: conversationContent({
+      // The route's view switches channels a render late (`deferredChannelId`).
+      // Until it does, the previous channel keeps its own panes: the next
+      // channel's beside it would narrow it and mount a beat before their own
+      // conversation, so each column would settle twice.
+      route: read.deferredChannelId === selectedChannelId ? route : deferredRoute,
       read,
-      {
-        secondaryDescriptor: panes.secondaryDescriptor,
+      state: {
         channelIndexesAvailable: panes.channelIndexesAvailable,
-        filesListMounted: panes.filesListMounted,
-        threadsListMounted: panes.threadsListMounted,
         taskPaneId: panes.taskPaneId,
-        paneAttachmentRequest: panes.paneAttachmentRequest,
-        secondaryViewInputs: panes.secondaryViewInputs,
-        secondaryConversationDescriptor: panes.secondaryConversationDescriptor,
         parentJumpTarget: panes.parentJumpTarget,
-        secondaryJumpTarget: panes.secondaryJumpTarget,
-        secondaryJumpPrimePending: panes.secondaryJumpPrimePending,
-        threadJumpMessageId: panes.threadJumpMessageId,
         parentJumpPrimePending: panes.parentJumpPrimePending,
-        threadJumpPhase: panes.threadJumpPhase,
+        jump,
       },
-      {
+      commands: {
         requestJump,
         departPrimaryPane,
         handleOpenAdvancedSearch,
         openTaskInPane: panes.openTaskInPane,
         setTaskPaneEditing: panes.setTaskPaneEditing,
         requestCloseTaskPane: panes.requestCloseTaskPane,
-        setPaneAttachmentRequest: panes.setPaneAttachmentRequest,
         handleOpenChannelByName,
         handleJumpToMessage,
-        closeSecondary: panes.closeSecondary,
         handleMessageAgent,
         handleDraftOpenedPair,
         handleJumped,
         handleOpenThreadFromChannel: panes.handleOpenThreadFromChannel,
-        openSide: nav.openSide,
+        openConversationRef,
+        openThread: nav.openThread,
         toggleThreadsList: nav.toggleThreadsList,
         toggleFilesList: nav.toggleFilesList,
-        closeAgentPanel: nav.closeAgentPanel,
-        closeHumanPanel: nav.closeHumanPanel,
-        closeFilesList: nav.closeFilesList,
-        closeThread: nav.closeThread,
-        closeThreadsList: nav.closeThreadsList,
-        openThread: nav.openThread,
+        openAttachmentPanel: nav.openAttachmentPanel,
+        openChannelMembers: nav.openChannelMembers,
+        closePane: nav.closePane,
+        backPane: nav.backPane,
+        movePane: nav.movePane,
       },
-    ),
+    }),
     app: {
       toggleWorkspaceSidebar,
       nav,
@@ -324,8 +299,6 @@ export function useConversationShell({
       handleJumpToMessage,
       handleMessageAgent,
       resolveNavWorkspaceId: read.resolveNavWorkspaceId,
-      secondaryDescriptor: panes.secondaryDescriptor,
-      routeFullscreen,
     },
   };
 }

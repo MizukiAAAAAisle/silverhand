@@ -33,6 +33,7 @@ import { clearSettingsSection } from "@/features/settings/model/settings-section
 import { clearTaskFilters } from "@/features/tasks/model/task-filters-memory";
 import { usersKey } from "@/features/users/hooks";
 import { serverEnvironmentKey } from "@/features/session/server-environment";
+import { isRegistrationRequired } from "./permissions";
 
 function clearViewerLocalState(): void {
   agentStreamCache.clear();
@@ -122,19 +123,7 @@ export async function reseatViewerFromBackend(qc: QueryClient): Promise<void> {
   }
 }
 
-/** Type guard for the setup-required auth state. */
-export function isRegistrationRequired(body: ViewerState): body is SetupRequired;
-export function isRegistrationRequired(body: MeResponse): body is RegistrationRequired;
-export function isRegistrationRequired(
-  body: MeResponse | ViewerState,
-): body is RegistrationRequired | SetupRequired {
-  return (
-    typeof body === "object" &&
-    body !== null &&
-    "registration_required" in body &&
-    (body as { registration_required: unknown }).registration_required === true
-  );
-}
+export { isRegistrationRequired };
 
 export function isBackendUnreachable(body: ViewerState): body is BackendUnreachable {
   return (
@@ -343,23 +332,24 @@ export function useUploadAvatar() {
   const qc = useQueryClient();
   const lifetime = useRef({ alive: true, request: 0, viewerId: getHydratedViewer(qc)?.id ?? null });
   useEffect(() => {
-    lifetime.current.alive = true;
-    lifetime.current.viewerId = getHydratedViewer(qc)?.id ?? null;
+    const active = lifetime.current;
+    active.alive = true;
+    active.viewerId = getHydratedViewer(qc)?.id ?? null;
     // Observe identity boundaries locally to this mutation. A normal refresh
     // of the same viewer is not logout; removal/reset/switch invalidates the
     // pending request even if that same id signs in again before it finishes.
     const unsubscribe = qc.getQueryCache().subscribe((event) => {
       if (event.query.queryKey.length !== 1 || event.query.queryKey[0] !== meKey[0]) return;
       const viewerId = event.type === "removed" ? null : (getHydratedViewer(qc)?.id ?? null);
-      if (viewerId !== lifetime.current.viewerId) {
-        lifetime.current.viewerId = viewerId;
-        lifetime.current.request++;
+      if (viewerId !== active.viewerId) {
+        active.viewerId = viewerId;
+        active.request++;
       }
     });
     return () => {
       unsubscribe();
-      lifetime.current.alive = false;
-      lifetime.current.request++;
+      active.alive = false;
+      active.request++;
     };
   }, [qc]);
   return useMutation({

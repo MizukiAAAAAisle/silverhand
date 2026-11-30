@@ -1,89 +1,67 @@
 import type { WorkspaceChannelReference } from "@/features/messages/components/conversation-ref";
-import type { JumpPhase } from "@/features/channels/message-jump-phase";
-import type { ResolvedChannelMembership } from "@/features/channels/use-channel-membership";
 import type { MessageJumpTarget } from "@/features/channels/use-message-jump-controller";
 import type { ConversationPaneDescriptor } from "@/features/conversations/pane-descriptor";
-import type {
-  ComposerDirectory,
-  ConversationPaneCapabilities,
-} from "@/features/conversations/pane-mode";
-import type { DirectPairPaneProps } from "@/features/direct-pairs/hooks";
 import type { AdvancedSearchSeed } from "@/features/search/advanced-search-seed";
-import type { ChannelListItem } from "@/features/workspaces/hooks";
-import type {
-  SecondaryDescriptor,
-  SecondaryViewInputs,
-} from "@/features/conversation-shell/model/secondary-pane";
 import type { RouteState } from "@/router";
-import type { PaneAttachmentRequest } from "./conversation-shell-models";
+import type { ConversationColumn } from "./conversation-column";
+import type { PaneJumpModel } from "./conversation-shell-models";
 
 export interface PaneContentRead {
   workspaceNameById: (wid: string | null) => string | null;
-  directPair: DirectPairPaneProps["pair"];
   directPairLoadFailed: boolean;
   directPairNotFound: boolean;
-  selectedChannel: ChannelListItem | null;
-  parentMembership: ResolvedChannelMembership;
   parentChannelResolving: boolean;
   conversationRefsById: Map<string, WorkspaceChannelReference>;
-  selectedChannelDescriptor: ConversationPaneDescriptor | null;
+  /** What the route's own view shows: deferred across a channel switch so the
+   *  previous channel stays until the next one is ready. */
   primaryPaneDescriptor: ConversationPaneDescriptor | null;
-  primaryPaneCapabilities: ConversationPaneCapabilities;
-  primaryPaneHasChannelNamespace: boolean;
-  primaryThreadComposerDirectory: ComposerDirectory;
+  /** The route's conversation; null with none open. */
+  primary: ConversationColumn | null;
 }
 
 export interface PaneContentState {
-  secondaryDescriptor: SecondaryDescriptor | null;
   channelIndexesAvailable: boolean;
-  filesListMounted: boolean;
-  threadsListMounted: boolean;
   taskPaneId: string | null;
-  paneAttachmentRequest: PaneAttachmentRequest | null;
-  secondaryViewInputs: SecondaryViewInputs;
-  secondaryConversationDescriptor: ConversationPaneDescriptor | null;
+  /** The route conversation's main-stream jump. */
   parentJumpTarget: { channelId: string; messageId: string; attemptId?: number } | null;
-  secondaryJumpTarget: null;
-  secondaryJumpPrimePending: boolean;
-  threadJumpMessageId: string | null;
   parentJumpPrimePending: boolean;
-  threadJumpPhase: JumpPhase | null;
+  jump: Pick<PaneJumpModel, "jumpTarget" | "isPrimePendingFor" | "primePhaseFor">;
 }
 
 export interface PaneContentCommands {
   departPrimaryPane: (channelId: string) => void;
   requestJump: (target: MessageJumpTarget) => void;
-
   handleOpenAdvancedSearch: (seed: AdvancedSearchSeed) => void;
   openTaskInPane: (taskId: string) => void;
   setTaskPaneEditing: (editing: boolean) => void;
   requestCloseTaskPane: () => void;
-  setPaneAttachmentRequest: (request: PaneAttachmentRequest | null) => void;
   handleOpenChannelByName: (workspaceId: string, channelId: string) => void;
   handleJumpToMessage: (target: MessageJumpTarget) => boolean;
-  closeSecondary: () => void;
   handleMessageAgent: (agentId: string) => void;
   handleDraftOpenedPair: (conversationId: string) => void;
   handleJumped: () => void;
-  handleOpenThreadFromChannel: (rootMessageId: string, jumpToMessageId?: string) => void;
-  openSide: (id: string) => void;
-  toggleThreadsList: () => void;
-  toggleFilesList: () => void;
-  closeAgentPanel: () => void;
-  closeHumanPanel: () => void;
-  closeFilesList: () => void;
-  closeThread: () => void;
-  closeThreadsList: () => void;
-  openThread: (id: string) => void;
+  /** Open a thread of conversation `of` from its stream. */
+  handleOpenThreadFromChannel: (
+    rootMessageId: string,
+    jumpToMessageId: string | undefined,
+    of: string,
+  ) => void;
+  /** Open a `#conv:` reference's conversation. */
+  openConversationRef: (id: string) => void;
+  openThread: (rootMessageId: string, of: string) => void;
+  toggleThreadsList: (of: string) => void;
+  toggleFilesList: (of: string) => void;
+  openAttachmentPanel: (attachmentId: string, of: string) => void;
+  openChannelMembers: (of: string, add?: boolean) => void;
+  /** Close the pane with `key`. */
+  closePane: (key: string) => void;
+  /** Move the pane with `key` to `index` in the row. */
+  movePane: (key: string, index: number) => void;
+  /** Step the pane with `key` back one page. */
+  backPane: (key: string) => void;
 }
 
 export type PaneContentRoute = Pick<
   RouteState,
-  | "workspaceId"
-  | "channelId"
-  | "directDraftTarget"
-  | "threadRootId"
-  | "agentPanelId"
-  | "humanPanelId"
-  | "channelSettingsId"
+  "workspaceId" | "channelId" | "directDraftTarget" | "panes"
 >;

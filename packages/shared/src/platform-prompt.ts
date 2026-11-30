@@ -386,6 +386,8 @@ ${memorySection}
 
 ### How to report
 - Provide a brief plan, meaningful updates during long work, and a final result.
+- When you ask a human to decide among a few clear alternatives, offer them as
+  answer options (\`message send --option\`) rather than a prose list.
 
 ## Work Coordination
 
@@ -407,6 +409,9 @@ Rules:
    most one task, so reopen the existing task after \`source_conflict\`.
 4. **State before speech.** Update task status before reporting completion.
    ${unclaimTask} only releases ownership; it does not complete work.
+5. **Assign to hand off; claim to start.** Give a task to another member with
+   \`silverhand task assign\`; when a task is assigned to you, claim it as you
+   begin.
 
 Use \`silverhand task --help\` for provenance, selectors, and state transitions.
 
