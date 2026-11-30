@@ -13,6 +13,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Base64
+import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -41,6 +42,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnPreDraw
+import com.silverhand.android.BuildConfig
 import com.silverhand.android.R
 import kotlinx.coroutines.*
 import java.util.function.Consumer
@@ -90,11 +92,14 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
     }
 
     fun startKeyboardFocus(event: KeyEvent): Boolean {
-        val card = current ?: return false
-        if (event.action != KeyEvent.ACTION_DOWN || event.keyCode != KeyEvent.KEYCODE_TAB ||
-            event.repeatCount != 0 || event.isCtrlPressed || event.isAltPressed ||
-            ViewCompat.getRootWindowInsets(host)?.isVisible(WindowInsetsCompat.Type.ime()) == true) return false
-        return card.takeKeyboardFocus(event.isShiftPressed)
+        if (event.keyCode != KeyEvent.KEYCODE_TAB) return false
+        val card = current
+        val imeVisible = ViewCompat.getRootWindowInsets(host)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+        val handled = card != null && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
+            !event.isCtrlPressed && !event.isAltPressed && !imeVisible && card.takeKeyboardFocus(event.isShiftPressed)
+        if (BuildConfig.DEBUG)
+            Log.d("SilverhandBannerKeyboard", "Renderer key=${event.keyCode} action=${event.action} card=${card != null} ime=$imeVisible handled=$handled")
+        return handled
     }
 
     fun updateAvatar(encoded: String?) {
@@ -153,7 +158,6 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
         private val background = GradientDrawable()
         private var lifetime: BannerLifetime? = null
         private var keyboardOwned = false
-        private var keyboardOffered = false
         private var keyboardHadFocus = false
         private val keyboardHandoffTimeout = Runnable {
             if (current === this && !keyboardHadFocus) clearKeyboardFocus()
@@ -218,6 +222,7 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
             override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
                 super.onWindowFocusChanged(hasWindowFocus)
                 if (current !== this@Presentation || !keyboardOwned) return
+                if (BuildConfig.DEBUG) Log.d("SilverhandBannerKeyboard", "Window focused=$hasWindowFocus")
                 if (hasWindowFocus) {
                     keyboardHadFocus = true
                     main.removeCallbacks(keyboardHandoffTimeout)
@@ -299,8 +304,7 @@ internal class ForegroundBannerRenderer(private val activity: ComponentActivity)
         private var keyboardOnClose = false
 
         fun takeKeyboardFocus(shift: Boolean): Boolean {
-            if (ending || !dialog.isShowing || keyboardOffered) return false
-            keyboardOffered = true
+            if (ending || !dialog.isShowing || keyboardOwned) return false
             keyboardOwned = true
             pause(BannerLifetime.Pause.KEYBOARD_FOCUS, true)
             keyboardOnClose = shift

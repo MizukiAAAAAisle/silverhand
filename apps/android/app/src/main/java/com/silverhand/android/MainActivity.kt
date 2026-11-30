@@ -23,8 +23,13 @@ class MainActivity : BridgeActivity() {
         clientPlugin?.updateForegroundBannerConfiguration()
     }
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-        clientPlugin?.giveForegroundBannerKeyboardFocus(event) == true || super.dispatchKeyEvent(event)
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val plugin = clientPlugin
+        val handled = plugin?.giveForegroundBannerKeyboardFocus(event) == true
+        if (BuildConfig.DEBUG && event.keyCode == KeyEvent.KEYCODE_TAB)
+            Log.d("SilverhandBannerKeyboard", "Activity key=${event.keyCode} action=${event.action} plugin=${plugin != null} handled=$handled")
+        return handled || super.dispatchKeyEvent(event)
+    }
     override fun onCreate(state: Bundle?) {
         registerPlugin(SilverhandClientPlugin::class.java)
         // The builder installs its own listener list after eagerly loading plugins.
