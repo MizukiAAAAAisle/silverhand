@@ -26,6 +26,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -450,27 +451,35 @@ private fun ToastCard(
         else -> ""
     }
     val glyphColor = if (notice.tone == "error") colors.error else colors.onSurface
-    BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 12.dp)) {
-        // Keep both controls reachable when a split window or enlarged text needs more rows.
+    BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp)) {
         val stacked = maxWidth < 330.dp || LocalDensity.current.fontScale > 1.15f
+        val action = notice.action
         if (stacked) {
             Column {
-                Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.heightIn(min = 48.dp).padding(top = 8.dp, end = 48.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (glyph.isNotEmpty()) Text(glyph, Modifier.clearAndSetSemantics {}, color = glyphColor)
                     ToastText(notice)
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    ToastButtons(notice.action, actionFocus, closeFocus, act, close, constrainAction = true)
+                if (action != null) {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                        ToastAction(action, actionFocus, act)
+                    }
                 }
             }
         } else {
-            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            Row(Modifier.padding(end = 48.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (glyph.isNotEmpty()) Text(glyph, Modifier.clearAndSetSemantics {}, color = glyphColor)
                 Column(Modifier.weight(1f).padding(vertical = 6.dp)) { ToastText(notice) }
-                ToastButtons(notice.action, actionFocus, closeFocus, act, close)
+                if (action != null) ToastAction(action, actionFocus, act)
             }
         }
+        TextButton(onClick = close,
+            modifier = Modifier.align(Alignment.TopEnd).size(48.dp)
+                .focusRequester(closeFocus).semantics { contentDescription = "Dismiss toast" },
+            contentPadding = PaddingValues(0.dp),
+        ) { Text("×", Modifier.clearAndSetSemantics {}) }
     }
 }
 
@@ -485,19 +494,9 @@ private fun ToastText(notice: ForegroundToastContent) {
 }
 
 @Composable
-private fun RowScope.ToastButtons(
-    label: String?, actionFocus: FocusRequester, closeFocus: FocusRequester, act: () -> Unit, close: () -> Unit,
-    constrainAction: Boolean = false,
-) {
-    if (label != null) {
-        // The regular close control is measured first in a stacked layout. The action
-        // uses only the available remainder and keeps its full accessible name.
-        val share = if (constrainAction) Modifier.weight(1f, fill = false) else Modifier
-        TextButton(onClick = act, modifier = share.sizeIn(minWidth = 48.dp, minHeight = 48.dp, maxWidth = 150.dp)
-            .focusRequester(actionFocus)) {
-            Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
+private fun ToastAction(label: String, focus: FocusRequester, act: () -> Unit) {
+    TextButton(onClick = act, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp, maxWidth = 150.dp)
+        .focusRequester(focus)) {
+        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
-    TextButton(onClick = close, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-        .focusRequester(closeFocus).semantics { contentDescription = "Dismiss toast" }) { Text("×", Modifier.clearAndSetSemantics {}) }
 }
