@@ -268,15 +268,15 @@ internal class ForegroundToastRenderer(
 
         fun position() {
             if (current !== this || removed) return
-            val (bounds, result, visibleBottom, safeTop) = placement.calculate(frame.height)
+            val (bounds, result, visibleBottom) = placement.calculate(frame.height)
             val width = result.toastWidth()
             val gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             val x = result.toastCenterOffset()
             val settledTop = result.toastTop()
+            motion?.setTravel(upwardTravel(settledTop))
             val offset = motion?.offset() ?: 0f
             val downRoom = (visibleBottom - bounds.top - settledTop - frame.height).coerceAtLeast(0)
-            val upLimit = safeTop - settledTop
-            displayedOffset = offset.roundToInt().coerceIn(upLimit, downRoom)
+            displayedOffset = offset.roundToInt().coerceAtMost(downRoom)
             val top = settledTop + displayedOffset
             val opacity = if (motion?.phase() == "exit" && ValueAnimator.areAnimatorsEnabled())
                 (1 + offset / (48 * density)).coerceIn(.5f, 1f) else 1f
@@ -305,6 +305,9 @@ internal class ForegroundToastRenderer(
             }
         }
 
+        private fun upwardTravel(settledTop: Int) =
+            (frame.height + settledTop + 24 * density).coerceAtLeast(1f)
+
         private fun setVisible(show: Boolean) {
             if (show == visible) return
             if (!show && motion?.phase() == "exit") {
@@ -321,7 +324,7 @@ internal class ForegroundToastRenderer(
                     if (current === this && visible && !removed) {
                         drawn = true
                         motion = BannerMotion(WindowSpringDriver(), { _, _ -> position() },
-                            density, (frame.height + 24 * density).coerceAtLeast(1f),
+                            density, upwardTravel(placement.calculate(frame.height).result.toastTop()),
                             24 * density, !ValueAnimator.areAnimatorsEnabled())
                         motion?.appearAtRest()
                         budget.setVisible(true, now())

@@ -11,7 +11,8 @@ final class BannerMotion {
     interface Sink { void position(float px, String phase); }
     private final Driver driver;
     private final Sink sink;
-    private final float density, travel, dismissThreshold;
+    private final float density, dismissThreshold;
+    private float travel;
     private boolean reduced, disposed;
     private long generation;
     private Cancel running;
@@ -96,6 +97,7 @@ final class BannerMotion {
         }
     }
     void dispose() { cancelRun(); disposed = true; phase = "disposed"; }
+    void setTravel(float value) { travel = value; }
     float offset() { return offset; }
     String phase() { return phase; }
 }
