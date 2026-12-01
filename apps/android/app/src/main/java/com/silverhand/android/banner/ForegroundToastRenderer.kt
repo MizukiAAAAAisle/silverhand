@@ -274,9 +274,7 @@ internal class ForegroundToastRenderer(
             val settledTop = result.toastTop()
             val offset = motion?.offset() ?: 0f
             val downRoom = (visibleBottom - bounds.top - settledTop - frame.height).coerceAtLeast(0)
-            // Preserve the settled reservation. Limit the upward overlap to the
-            // same edge overlap as a banner at the bottom of its drag envelope.
-            val upLimit = maxOf(-(12 * density).roundToInt(), safeTop - settledTop)
+            val upLimit = safeTop - settledTop
             displayedOffset = offset.roundToInt().coerceIn(upLimit, downRoom)
             val top = settledTop + displayedOffset
             val opacity = if (ValueAnimator.areAnimatorsEnabled())
