@@ -41,10 +41,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
-import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnPreDraw
-import com.silverhand.android.R
 import java.util.function.Consumer
 import kotlin.math.roundToInt
 
@@ -67,6 +65,7 @@ internal class ForegroundToastRenderer(
     private val manager get() = activity.getSystemService(android.view.WindowManager::class.java)
     private val density get() = activity.resources.displayMetrics.density
     private var current: Presentation? = null
+    private var hostWindow: ForegroundNoticeWindow? = null
     private var yieldTab = false
 
     fun show(ticket: ToastOwnership.Ticket, notice: ForegroundToastContent, activate: () -> Unit, closed: () -> Unit) {
@@ -75,7 +74,8 @@ internal class ForegroundToastRenderer(
             return
         }
         hide()
-        val card = Presentation(ticket, notice, activate, closed)
+        val surface = hostWindow ?: ForegroundNoticeWindow(activity, "Silverhand toast").also { hostWindow = it }
+        val card = Presentation(surface, ticket, notice, activate, closed)
         current = card
         placement.toastNeedsPlacement = card::position
         try {
@@ -93,12 +93,23 @@ internal class ForegroundToastRenderer(
     fun hide(): Long {
         val card = current ?: return 0
         val remaining = card.freeze()
-        card.dialog.dismiss()
-        check(!card.dialog.isShowing && !card.isAttached()) { "Toast window removal not confirmed" }
         current = null
         placement.toastNeedsPlacement = null
-        card.dispose()
+        try {
+            card.dispose()
+        } finally {
+            hostWindow?.park()
+        }
         return remaining
+    }
+
+    fun dispose() {
+        try {
+            hide()
+        } finally {
+            hostWindow?.dispose()
+            hostWindow = null
+        }
     }
 
     fun startKeyboardFocus(event: KeyEvent): Boolean {
@@ -115,6 +126,7 @@ internal class ForegroundToastRenderer(
     fun isReturningKeyboardToPage() = yieldTab
 
     private inner class Presentation(
+        private val surface: ForegroundNoticeWindow,
         var ticket: ToastOwnership.Ticket,
         notice: ForegroundToastContent,
         private var activate: () -> Unit,
@@ -155,7 +167,7 @@ internal class ForegroundToastRenderer(
         private var observingScale = false
         private var touchTicket: ToastOwnership.Ticket? = null
 
-        val dialog: BannerDialog = BannerDialog(activity, R.style.ForegroundBannerWindow,
+        private val touch = BannerDialog.Touch(
             canStart = { drawn && !removed && motion?.phase() != "exit" },
             currentOffset = { displayedOffset.toFloat() },
             touchPaused = { held ->
@@ -169,8 +181,8 @@ internal class ForegroundToastRenderer(
             },
             canActivateTouch = { touchTicket == ticket },
         )
-        private val window = requireNotNull(dialog.window)
-        private val frame: FrameLayout = object : FrameLayout(dialog.context) {
+        private val window = surface.window
+        private val frame: FrameLayout = object : FrameLayout(surface.context) {
             override fun onWindowFocusChanged(hasFocus: Boolean) {
                 super.onWindowFocusChanged(hasFocus)
                 if (!keyboard) return
@@ -195,7 +207,7 @@ internal class ForegroundToastRenderer(
             visibility = View.INVISIBLE
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         }
-        private val compose = ComposeView(dialog.context).apply {
+        private val compose = ComposeView(surface.context).apply {
             setContent {
                 val theme = if (dark.value) darkColorScheme() else lightColorScheme()
                 MaterialTheme(colorScheme = theme) {
@@ -205,10 +217,8 @@ internal class ForegroundToastRenderer(
         }
 
         fun show() {
-            dialog.setOwnerActivity(activity)
-            dialog.setCancelable(false)
-            dialog.setCanceledOnTouchOutside(false)
-            dialog.setOnKeyListener { _, key, event ->
+            frame.addView(compose, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            surface.attach(frame, touch) { _, key, event ->
                 if (!keyboard || event.action != KeyEvent.ACTION_DOWN) false
                 else when (key) {
                     KeyEvent.KEYCODE_ESCAPE -> { finish(); true }
@@ -224,21 +234,8 @@ internal class ForegroundToastRenderer(
                     else -> false
                 }
             }
-            window.attributes = window.attributes.apply { setTitle("Silverhand toast") }
-            window.clearFlags(FLAG_DIM_BEHIND or FLAG_BLUR_BEHIND)
-            window.addFlags(FLAG_NOT_FOCUSABLE or FLAG_NOT_TOUCH_MODAL or FLAG_NOT_TOUCHABLE or
-                FLAG_LAYOUT_IN_SCREEN or FLAG_LAYOUT_NO_LIMITS)
-            window.setSoftInputMode(SOFT_INPUT_STATE_UNCHANGED or SOFT_INPUT_ADJUST_NOTHING)
-            WindowCompat.setDecorFitsSystemWindows(window, false)
-            if (Build.VERSION.SDK_INT >= 30) window.attributes = window.attributes.apply { setFitInsetsTypes(0) }
-            frame.addView(compose, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            dialog.setContentView(frame)
-            if (Build.VERSION.SDK_INT >= 29) window.decorView.isForceDarkAllowed = false
-            window.decorView.setPadding(0, 0, 0, 0)
-            window.decorView.clipToOutline = true
             position()
-            dialog.show()
-            window.decorView.setPadding(0, 0, 0, 0)
+            surface.show()
             frame.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
                 awaitingLayout = false
                 position()
@@ -342,7 +339,7 @@ internal class ForegroundToastRenderer(
                 window.addFlags(FLAG_NOT_TOUCHABLE)
                 updateMaterial()
                 shadow.remove()
-                dialog.releaseTouch()
+                surface.releaseTouch()
                 clearKeyboardFocus()
                 pause(BannerLifetime.Pause.ACCESSIBILITY_FOCUS, false)
                 pause(BannerLifetime.Pause.POINTER_HOVER, false)
@@ -414,8 +411,6 @@ internal class ForegroundToastRenderer(
             closed()
         }
 
-        fun isAttached() = frame.isAttachedToWindow
-
         fun freeze(): Long {
             frozen?.let { return it }
             budget.setVisible(false, now())
@@ -427,7 +422,7 @@ internal class ForegroundToastRenderer(
         fun dispose() {
             main.removeCallbacks(focusTimeout)
             motion?.dispose()
-            dialog.releaseTouch()
+            surface.releaseTouch()
             shadow.remove()
             compose.disposeComposition()
             if (hostObserver.isAlive) hostObserver.removeOnGlobalLayoutListener(hostLayout)

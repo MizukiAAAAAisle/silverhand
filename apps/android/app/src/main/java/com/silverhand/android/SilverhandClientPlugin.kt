@@ -560,7 +560,7 @@ class SilverhandClientPlugin : Plugin() {
     override fun handleOnDestroy() {
         destroyed = true
         toastOwner.invalidate()
-        toastRenderer?.hide()
+        toastRenderer?.dispose()
         toastRenderer = null
         bannerOwner.invalidate()
         bannerRenderer?.dispose()

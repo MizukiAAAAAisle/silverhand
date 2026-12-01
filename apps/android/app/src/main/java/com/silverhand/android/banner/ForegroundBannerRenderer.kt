@@ -37,11 +37,9 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
-import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnPreDraw
 import com.silverhand.android.BuildConfig
-import com.silverhand.android.R
 import kotlinx.coroutines.*
 import java.util.function.Consumer
 import kotlin.math.abs
@@ -68,6 +66,7 @@ internal class ForegroundBannerRenderer(
     private val manager get() = activity.getSystemService(WindowManager::class.java)
     private val host get() = activity.window.decorView
     private var current: Presentation? = null
+    private var hostWindow: ForegroundNoticeWindow? = null
 
     fun configurationChanged() {
         current?.refreshConfiguration()
@@ -84,7 +83,9 @@ internal class ForegroundBannerRenderer(
         layoutChanged: (ForegroundBannerLayout?) -> Unit,
     ) {
         check(current == null)
-        val card = Presentation(notice, opened, dismissed, layoutChanged)
+        val surface = hostWindow ?: ForegroundNoticeWindow(activity, "Silverhand notification banner")
+            .also { hostWindow = it }
+        val card = Presentation(surface, notice, opened, dismissed, layoutChanged)
         current = card
         placement.bannerNeedsPlacement = { card.position() }
         try {
@@ -97,17 +98,28 @@ internal class ForegroundBannerRenderer(
 
     fun hide(keepPlacement: Boolean = false) {
         val card = current ?: return
-        card.dialog.dismiss()
-        check(!card.dialog.isShowing) { "Banner window remains visible" }
         current = null
         placement.bannerNeedsPlacement = null
-        card.dispose()
+        try {
+            card.dispose()
+        } finally {
+            hostWindow?.park()
+        }
         if (!keepPlacement) placement.bannerClosed()
         card.layoutChanged(null)
     }
 
     fun dispose() {
-        try { hide() } finally { scope.cancel() }
+        try {
+            hide()
+        } finally {
+            try {
+                hostWindow?.dispose()
+            } finally {
+                hostWindow = null
+                scope.cancel()
+            }
+        }
     }
 
     fun startKeyboardFocus(event: KeyEvent): Boolean {
@@ -164,6 +176,7 @@ internal class ForegroundBannerRenderer(
     }
 
     private inner class Presentation(
+        private val surface: ForegroundNoticeWindow,
         private val notice: ForegroundBannerContent,
         private val opened: () -> Unit,
         private val dismissed: () -> Unit,
@@ -214,7 +227,7 @@ internal class ForegroundBannerRenderer(
         val avatar = mutableStateOf<Bitmap?>(null)
         val loading = mutableStateOf(notice.avatarPending)
 
-        val dialog = BannerDialog(activity, R.style.ForegroundBannerWindow,
+        private val touch = BannerDialog.Touch(
             canStart = {
                 val phase = motion?.phase()
                 !ending && phase != null && phase != "exit" && phase != "hidden" &&
@@ -226,8 +239,8 @@ internal class ForegroundBannerRenderer(
             drag = { motion?.dragTo(it) },
             release = { canceled, travelY, velocity -> motion?.release(canceled, travelY, velocity) { finish(false) } },
         )
-        private val window = requireNotNull(dialog.window)
-        private val content: ComposeView = ComposeView(dialog.context).apply {
+        private val window = surface.window
+        private val content: ComposeView = ComposeView(surface.context).apply {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setContent {
@@ -247,7 +260,7 @@ internal class ForegroundBannerRenderer(
                 }
             }
         }
-        private val frame = object : FrameLayout(dialog.context) {
+        private val frame = object : FrameLayout(surface.context) {
             override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
                 super.onWindowFocusChanged(hasWindowFocus)
                 if (current !== this@Presentation || !keyboardOwned) return
@@ -271,10 +284,8 @@ internal class ForegroundBannerRenderer(
         }
 
         fun show() {
-            dialog.setOwnerActivity(activity)
-            dialog.setCancelable(false)
-            dialog.setCanceledOnTouchOutside(false)
-            dialog.setOnKeyListener { _, key, event ->
+            frame.addView(content, FrameLayout.LayoutParams(-1, -2))
+            surface.attach(frame, touch) { _, key, event ->
                 if (event.action != KeyEvent.ACTION_DOWN || !keyboardOwned) false
                 else when (key) {
                     KeyEvent.KEYCODE_TAB -> {
@@ -290,23 +301,11 @@ internal class ForegroundBannerRenderer(
                     else -> false
                 }
             }
-            window.attributes = window.attributes.apply { setTitle("Silverhand notification banner") }
-            window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND or WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-            window.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
-            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
-            WindowCompat.setDecorFitsSystemWindows(window, false)
-            if (Build.VERSION.SDK_INT >= 30) window.attributes = window.attributes.apply { setFitInsetsTypes(0) }
-            frame.addView(content, FrameLayout.LayoutParams(-1, -2))
-            dialog.setContentView(frame)
-            if (Build.VERSION.SDK_INT >= 29) window.decorView.isForceDarkAllowed = false
-            window.decorView.setPadding(0, 0, 0, 0)
-            window.decorView.clipToOutline = true
             // Set geometry, material and opacity from the same decision before attaching.
             refreshScale()
             check(position()) { "No visible space for banner" }
-            dialog.show()
-            window.decorView.setPadding(0, 0, 0, 0)
+            surface.show()
+            window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
             window.decorView.addOnLayoutChangeListener(cardLayoutListener)
             hostObserver.addOnGlobalLayoutListener(layoutListener)
             if (Build.VERSION.SDK_INT >= 31) {
@@ -318,13 +317,14 @@ internal class ForegroundBannerRenderer(
             observingScale = true
             if (Build.VERSION.SDK_INT >= 33 && scaleListener != null)
                 observingPlatformScale = ValueAnimator.registerDurationScaleChangeListener(scaleListener)
-            window.decorView.doOnPreDraw { view ->
+            frame.doOnPreDraw {
                 if (current !== this || ending) return@doOnPreDraw
-                travel = (view.height + placement.calculate().result.banner().top + 24 * density).coerceAtLeast(1f)
+                val height = window.decorView.height
+                travel = (height + placement.calculate().result.banner().top + 24 * density).coerceAtLeast(1f)
                 refreshScale()
                 motion = BannerMotion(WindowSpringDriver(), { px, _ ->
                     if (current === this) { offset = px; position(publishLayout = false) }
-                }, density, travel, max(24 * density, view.height * .25f), reduced)
+                }, density, travel, max(24 * density, height * .25f), reduced)
                 lifetime = BannerLifetime(SystemClock.uptimeMillis())
                 scheduleTimeout()
                 motion?.enter()
@@ -338,7 +338,7 @@ internal class ForegroundBannerRenderer(
                 yieldNextPageTab = false
                 return false
             }
-            if (ending || !dialog.isShowing || keyboardOwned) return false
+            if (ending || !surface.isShowing || keyboardOwned) return false
             keyboardOwned = true
             pause(BannerLifetime.Pause.KEYBOARD_FOCUS, true)
             keyboardOnClose = shift
@@ -478,7 +478,7 @@ internal class ForegroundBannerRenderer(
             main.removeCallbacks(expiration)
             main.removeCallbacks(keyboardHandoffTimeout)
             avatarJob?.cancel()
-            dialog.releaseTouch()
+            surface.releaseTouch()
             motion?.dispose()
             shadow.remove()
             content.disposeComposition()
