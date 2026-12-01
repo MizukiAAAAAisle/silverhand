@@ -12,7 +12,7 @@ android {
         applicationId = "com.silverhand.android.stage1"
         minSdk = 28
         targetSdk = 36
-        versionCode = 11
+        versionCode = 12
         versionName = "0.5.1"
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "com.silverhand.android.B1Instrumentation"
