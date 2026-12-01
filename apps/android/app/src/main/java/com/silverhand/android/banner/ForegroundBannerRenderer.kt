@@ -224,7 +224,7 @@ internal class ForegroundBannerRenderer(
             touchPaused = { pause(BannerLifetime.Pause.TOUCH, it) },
             hoverPaused = { pause(BannerLifetime.Pause.POINTER_HOVER, it) },
             drag = { motion?.dragTo(it) },
-            release = { canceled, velocity -> motion?.release(canceled, velocity) { finish(false) } },
+            release = { canceled, travelY, velocity -> motion?.release(canceled, travelY, velocity) { finish(false) } },
         )
         private val window = requireNotNull(dialog.window)
         private val content: ComposeView = ComposeView(dialog.context).apply {

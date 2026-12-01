@@ -7,9 +7,11 @@ final class CardTouchRouteTest {
     private static final class ManualDriver implements BannerMotion.Driver {
         float target;
         Runnable complete;
+        BannerMotion.Frame frame;
         @Override public BannerMotion.Cancel start(float from, float to, float velocity,
                 float damping, float stiffness, float min, float max, BannerMotion.Frame frame, Runnable end) {
             target = to;
+            this.frame = frame;
             complete = end;
             return () -> complete = null;
         }
@@ -26,7 +28,7 @@ final class CardTouchRouteTest {
         final ManualDriver driver = new ManualDriver();
         final BannerMotion motion = new BannerMotion(driver, (px, phase) -> {}, 3, TRAVEL, DISMISS, false);
         final CardTouchRoute route = new CardTouchRoute(TOUCH_SLOP, motion::dragTo,
-            (canceled, velocity) -> motion.release(canceled, velocity, () -> dismissals++));
+            (canceled, travel, velocity) -> motion.release(canceled, travel, velocity, () -> dismissals++));
 
         Card() {
             motion.enter();
@@ -106,11 +108,27 @@ final class CardTouchRouteTest {
         check(card.dismissals == 0 && card.clicks == 1 && card.motion.offset() == 0, "Interrupted drag returns without swipe dismissal or click");
     }
 
+    private static void regrabOnlyCountsTheNewTravel() {
+        Card card = new Card();
+        card.down();
+        card.move(0, -54);
+        card.up(0, -54);
+        card.driver.frame.update(-48, 0);
+        card.down();
+        card.move(0, -54);
+        check(card.motion.offset() == -102, "Drawing starts at the current rebound offset");
+        card.up(0, -54);
+        check(card.motion.phase().equals("return"), "The prior offset must not count toward this swipe");
+        card.driver.finish();
+        check(card.motion.offset() == 0 && card.dismissals == 0, "Short regrab settles without dismissal");
+    }
+
     public static void main(String[] args) {
         followsFromBody();
         shortDragReturns();
         thresholdDismisses();
+        regrabOnlyCountsTheNewTravel();
         movementCancelsChildButTapsStillWork();
-        System.out.println("CardTouchRouteTest: 4 passed (follow, return, dismiss, cancel click and preserve taps)");
+        System.out.println("CardTouchRouteTest: 5 passed (follow, return, dismiss, regrab and preserve taps)");
     }
 }

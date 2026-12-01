@@ -11,11 +11,12 @@ final class ScreenDelta {
     }
     Float move(float rawX, float rawY) {
         if (horizontal) return null;
-        float dx=rawX-x, dy=rawY-y;
+        float dx=rawX-x, dy=travelY(rawY);
         if (!vertical && Math.abs(dx)>slop && Math.abs(dx)>=Math.abs(dy)) { horizontal=true; return null; }
         if (!vertical && Math.abs(dy)>slop && Math.abs(dy)>Math.abs(dx)) vertical=true;
         return vertical ? start+dy : null;
     }
+    float travelY(float rawY) { return rawY - y; }
     boolean vertical() { return vertical; }
     boolean horizontal() { return horizontal; }
 }

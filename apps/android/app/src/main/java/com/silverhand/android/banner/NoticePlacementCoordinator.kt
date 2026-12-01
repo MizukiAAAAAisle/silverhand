@@ -12,7 +12,7 @@ import androidx.core.view.WindowInsetsCompat
 
 /** The host supplies one coordinate system for both windows. */
 internal class NoticePlacementCoordinator(private val activity: ComponentActivity) {
-    data class Placement(val bounds: Rect, val result: NoticePlacement.Result, val visibleBottom: Int)
+    data class Placement(val bounds: Rect, val result: NoticePlacement.Result, val visibleBottom: Int, val safeTop: Int)
     private data class PlacementInsets(val safe: Insets, val imeBottom: Int)
 
     private var banner = NoticePlacement.Banner.absent()
@@ -80,6 +80,6 @@ internal class NoticePlacementCoordinator(private val activity: ComponentActivit
         val bottom = maxOf(ime, safe.bottom)
         return Placement(bounds, NoticePlacement.calculate(bounds.width(), bounds.height(),
             safe.left, safe.top, safe.right, bottom,
-            activity.resources.displayMetrics.density, banner, toastHeight), bounds.bottom - bottom)
+            activity.resources.displayMetrics.density, banner, toastHeight), bounds.bottom - bottom, safe.top)
     }
 }

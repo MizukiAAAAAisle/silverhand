@@ -3,7 +3,7 @@ package com.silverhand.android.banner;
 /** Keeps one press owner across the moving Window and its clickable Compose content. */
 final class CardTouchRoute {
     interface Move { void to(float offset); }
-    interface End { void release(boolean canceled, float velocity); }
+    interface End { void release(boolean canceled, float travelY, float velocity); }
 
     private enum State { IDLE, PRESS, DRAG, SUPPRESSED }
 
@@ -42,8 +42,9 @@ final class CardTouchRoute {
     boolean up(float rawX, float rawY, float velocity, Runnable cancelPress) {
         boolean consumed = move(rawX, rawY, cancelPress);
         boolean dragging = state == State.DRAG;
+        float travelY = coordinates.travelY(rawY);
         reset();
-        if (dragging) end.release(false, velocity);
+        if (dragging) end.release(false, travelY, velocity);
         return consumed;
     }
 
@@ -51,7 +52,7 @@ final class CardTouchRoute {
         State previous = state;
         state = State.SUPPRESSED;
         if (previous == State.PRESS) cancelPress.run();
-        if (previous == State.DRAG) end.release(true, 0);
+        if (previous == State.DRAG) end.release(true, 0, 0);
     }
 
     void reset() { state = State.IDLE; }

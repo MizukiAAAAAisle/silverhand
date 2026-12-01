@@ -44,20 +44,28 @@ final class BannerMotion {
         phase = "entry"; publish(-travel);
         animate(0, .78f, 500, 0, null);
     }
+    void appearAtRest() {
+        if (disposed) return;
+        cancelRun(); velocity = 0; phase = "settled"; publish(0);
+    }
     void dragTo(float px) {
         if (disposed || phase.equals("exit") || phase.equals("hidden")) return;
         cancelRun(); phase = "drag"; publish(px);
     }
-    void release(boolean canceled, float releasedVelocity, Runnable dismissed) {
+    void release(boolean canceled, float travelY, float releasedVelocity, Runnable dismissed) {
         if (disposed || !phase.equals("drag")) return;
         velocity = canceled ? 0 : releasedVelocity;
-        if (!canceled && offset <= -dismissThreshold) { close(dismissed); return; }
+        if (!canceled && Math.abs(travelY) >= dismissThreshold) {
+            closeTo(travelY > 0 ? 12 * density : -travel, dismissed);
+            return;
+        }
         animate(0, .65f, 450, velocity, null);
     }
-    void close(Runnable end) {
+    void close(Runnable end) { closeTo(-travel, end); }
+    private void closeTo(float destination, Runnable end) {
         if (disposed || phase.equals("exit") || phase.equals("hidden")) return;
         cancelRun(); phase = "exit";
-        animate(-travel, 1f, 700, velocity, end);
+        animate(destination, 1f, 700, velocity, end);
     }
     private void animate(float to, float damping, float stiffness, float velocity, Runnable end) {
         cancelRun(); target = to; completed = end;

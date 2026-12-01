@@ -131,7 +131,8 @@ internal class ForegroundToastRenderer(
         private var drawn = false
         private var awaitingLayout = true
         private var removed = false
-        private var drag = 0f
+        private var motion: BannerMotion? = null
+        private var displayedOffset = 0
         private var focusOnClose = false
         private var keyboard = false
         private var hadFocus = false
@@ -144,32 +145,26 @@ internal class ForegroundToastRenderer(
         private val focusTimeout = Runnable { if (!hadFocus) clearKeyboardFocus() }
         private val blurListener = Consumer<Boolean> { blur = it; updateMaterial() }
         private val scaleObserver = object : ContentObserver(main) {
-            override fun onChange(selfChange: Boolean) { updateMaterial() }
+            override fun onChange(selfChange: Boolean) {
+                motion?.setReduced(!ValueAnimator.areAnimatorsEnabled())
+                updateMaterial()
+            }
         }
         private var observingBlur = false
         private var observingScale = false
         private var touchTicket: ToastOwnership.Ticket? = null
 
         val dialog: BannerDialog = BannerDialog(activity, R.style.ForegroundBannerWindow,
-            canStart = { drawn && !removed },
-            currentOffset = { drag },
+            canStart = { drawn && !removed && motion?.phase() != "exit" },
+            currentOffset = { displayedOffset.toFloat() },
             touchPaused = { held ->
                 if (held) touchTicket = ticket
                 pause(BannerLifetime.Pause.TOUCH, held)
             },
             hoverPaused = { pause(BannerLifetime.Pause.POINTER_HOVER, it) },
-            drag = { shift ->
-                if (touchTicket == ticket) {
-                    drag = shift.coerceAtMost(0f)
-                    if (ValueAnimator.areAnimatorsEnabled())
-                        frame.alpha = (1 + drag / (48 * density)).coerceIn(.5f, 1f)
-                }
-            },
-            release = { canceled, _ ->
-                val close = !canceled && touchTicket == ticket && drag < -24 * density
-                drag = 0f
-                frame.alpha = 1f
-                if (close) finish()
+            drag = { shift -> if (touchTicket == ticket) motion?.dragTo(shift) },
+            release = { canceled, travelY, velocity ->
+                if (touchTicket == ticket) motion?.release(canceled, travelY, velocity, ::finish)
             },
             canActivateTouch = { touchTicket == ticket },
         )
@@ -262,8 +257,7 @@ internal class ForegroundToastRenderer(
             ticket = next
             activate = action
             closed = close
-            drag = 0f
-            frame.alpha = 1f
+            motion?.appearAtRest()
             // Keep surviving Compose focus targets and all their pause owners through the update.
             // The layout listener checks the new measured size before the next draw.
             content.value = notice
@@ -273,21 +267,32 @@ internal class ForegroundToastRenderer(
 
         fun position() {
             if (current !== this || removed) return
-            val (bounds, result) = placement.calculate(frame.height)
+            val (bounds, result, visibleBottom, safeTop) = placement.calculate(frame.height)
             val width = result.toastWidth()
             val gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             val x = result.toastCenterOffset()
-            val top = result.toastTop()
+            val settledTop = result.toastTop()
+            val offset = motion?.offset() ?: 0f
+            val downRoom = (visibleBottom - bounds.top - settledTop - frame.height).coerceAtLeast(0)
+            // Preserve the settled reservation. Limit the upward overlap to the
+            // same edge overlap as a banner at the bottom of its drag envelope.
+            val upLimit = maxOf(-(12 * density).roundToInt(), safeTop - settledTop)
+            displayedOffset = offset.roundToInt().coerceIn(upLimit, downRoom)
+            val top = settledTop + displayedOffset
+            val opacity = if (ValueAnimator.areAnimatorsEnabled())
+                (1 + offset / (48 * density)).coerceIn(.5f, 1f) else 1f
             val attributes = window.attributes
             val measuredForWidth = !awaitingLayout && frame.width == width
             if (attributes.width != width.coerceAtLeast(1) || attributes.y != top ||
-                attributes.x != x || attributes.gravity != gravity || attributes.height != WRAP_CONTENT) {
+                attributes.x != x || attributes.gravity != gravity || attributes.height != WRAP_CONTENT ||
+                attributes.alpha != opacity) {
                 window.attributes = attributes.apply {
                     this.gravity = gravity
                     this.x = x
                     this.y = top
                     this.width = width.coerceAtLeast(1)
                     height = WRAP_CONTENT
+                    alpha = opacity
                 }
             }
             setVisible(measuredForWidth && result.toastFits() && frame.isAttachedToWindow)
@@ -303,6 +308,10 @@ internal class ForegroundToastRenderer(
 
         private fun setVisible(show: Boolean) {
             if (show == visible) return
+            if (!show && motion?.phase() == "exit") {
+                finish()
+                return
+            }
             visible = show
             if (show) {
                 updateMaterial()
@@ -312,12 +321,19 @@ internal class ForegroundToastRenderer(
                 frame.doOnPreDraw {
                     if (current === this && visible && !removed) {
                         drawn = true
+                        motion = BannerMotion(WindowSpringDriver(), { _, _ -> position() },
+                            density, (frame.height + 24 * density).coerceAtLeast(1f),
+                            24 * density, !ValueAnimator.areAnimatorsEnabled())
+                        motion?.appearAtRest()
                         budget.setVisible(true, now())
                         schedule()
                     }
                 }
             } else {
                 drawn = false
+                motion?.dispose()
+                motion = null
+                displayedOffset = 0
                 budget.setVisible(false, now())
                 frame.visibility = View.INVISIBLE
                 frame.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -325,8 +341,6 @@ internal class ForegroundToastRenderer(
                 updateMaterial()
                 shadow.remove()
                 dialog.releaseTouch()
-                drag = 0f
-                frame.alpha = 1f
                 clearKeyboardFocus()
                 pause(BannerLifetime.Pause.ACCESSIBILITY_FOCUS, false)
                 pause(BannerLifetime.Pause.POINTER_HOVER, false)
@@ -348,7 +362,7 @@ internal class ForegroundToastRenderer(
         }
 
         fun takeKeyboardFocus(shift: Boolean): Boolean {
-            if (!drawn || keyboard || removed) return false
+            if (!drawn || keyboard || removed || motion?.phase() == "exit") return false
             keyboard = true
             hadFocus = false
             focusOnClose = shift || content.value.action == null
@@ -410,6 +424,7 @@ internal class ForegroundToastRenderer(
 
         fun dispose() {
             main.removeCallbacks(focusTimeout)
+            motion?.dispose()
             dialog.releaseTouch()
             shadow.remove()
             compose.disposeComposition()

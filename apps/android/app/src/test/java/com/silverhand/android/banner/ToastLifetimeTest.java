@@ -50,6 +50,13 @@ public final class ToastLifetimeTest {
         updated.renew(false, true, 17000);
         check(!updated.running() && updated.remainingAt(25000) == ToastLifetime.FOREVER, "finite to sticky cancels expiry");
 
+        var dragged = new ToastLifetime(false, false, 0);
+        dragged.setVisible(true, 0);
+        dragged.setPaused(BannerLifetime.Pause.TOUCH, true, 700);
+        check(dragged.remainingAt(4700) == 2300, "dragging pauses the unused budget");
+        dragged.setPaused(BannerLifetime.Pause.TOUCH, false, 4700);
+        check(dragged.remainingAt(6999) == 1 && dragged.remainingAt(7000) == 0,
+                "releasing a short drag resumes the same budget through the spring return");
     }
 
     private static void check(boolean condition, String message) {

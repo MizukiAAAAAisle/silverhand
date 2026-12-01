@@ -23,7 +23,7 @@ public final class BannerMotionTest {
         m.enter(); Run entry=d.last(); ok(entry.damping==.78f && entry.stiffness==500);
         m.dragTo(-192); ok(entry.canceled); int n=positions.size(); entry.frame.update(200,0); entry.end.run();
         ok(positions.size()==n && m.offset()==-192); // Entry cannot overwrite a drag.
-        m.release(false,-50,()->closed[0]++); Run back=d.last(); ok(back.damping==.65f && back.stiffness==450 && back.max==36 && back.velocity==-50);
+        m.release(false,-192,-50,()->closed[0]++); Run back=d.last(); ok(back.damping==.65f && back.stiffness==450 && back.max==36 && back.velocity==-50);
         back.frame.update(999,0); ok(m.offset()==36); // Hard 12dp visible overshoot bound.
         back.frame.update(-100,123);
         m.close(()->closed[0]++); Run exit=d.last(); ok(back.canceled && exit.damping==1 && exit.stiffness==700 && exit.velocity==123);
@@ -35,12 +35,27 @@ public final class BannerMotionTest {
         BannerMotion snap=new BannerMotion(reduced,(v,p)->reducedPositions.add(v),1,200,72,true);
         snap.enter(); ok(reduced.runs.isEmpty() && snap.offset()==0 && snap.phase().equals("settled"));
         ok(reducedPositions.equals(List.of(0f))); // The initial Window frame is already on screen.
-        snap.dragTo(-60); snap.release(false,-50,()->closed[0]++); ok(snap.offset()==0 && reduced.runs.isEmpty());
+        snap.dragTo(-60); snap.release(false,-60,-50,()->closed[0]++); ok(snap.offset()==0 && reduced.runs.isEmpty());
         snap.close(()->closed[0]++); ok(closed[0]==2 && reduced.runs.isEmpty());
         Driver sw=new Driver(); BannerMotion swipe=new BannerMotion(sw,(v,p)->{},1,300,72,false);
-        swipe.enter(); sw.last().end.run(); swipe.dragTo(-71); swipe.release(false,-50,()->closed[0]++); ok(swipe.phase().equals("return"));
-        swipe.dragTo(-100); swipe.release(true,0,()->closed[0]++); ok(swipe.phase().equals("return"));
-        swipe.dragTo(-72); swipe.release(false,-50,()->closed[0]++); ok(swipe.phase().equals("exit")); sw.last().end.run(); ok(closed[0]==3);
+        swipe.enter(); sw.last().end.run(); swipe.dragTo(-71); swipe.release(false,swipe.offset(),-50,()->closed[0]++); ok(swipe.phase().equals("return"));
+        swipe.dragTo(-100); swipe.release(true,0,0,()->closed[0]++); ok(swipe.phase().equals("return"));
+        swipe.dragTo(-72); swipe.release(false,swipe.offset(),-50,()->closed[0]++); ok(swipe.phase().equals("exit")); sw.last().end.run(); ok(closed[0]==3);
+        Driver threshold = new Driver();
+        BannerMotion down = new BannerMotion(threshold, (v, p) -> {}, 3, 900, 72, false);
+        down.enter();
+        threshold.last().end.run();
+        down.dragTo(54); // 18dp input, +12dp visible
+        ok(down.offset() == 36);
+        down.release(false, 54, 0, () -> closed[0]++);
+        ok(down.phase().equals("return"));
+        threshold.last().end.run();
+        down.dragTo(120); // 40dp input, the same +12dp visible
+        ok(down.offset() == 36);
+        down.release(false, 120, 0, () -> closed[0]++);
+        if (!down.phase().equals("exit")) throw new AssertionError("40dp down must close despite the +12dp display cap");
+        threshold.last().end.run();
+        ok(down.offset() == 36 && closed[0] == 4);
         System.out.println("BannerMotion: ownership, reduced motion, return and exit passed");
     }
 }
