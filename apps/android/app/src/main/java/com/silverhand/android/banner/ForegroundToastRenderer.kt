@@ -73,7 +73,7 @@ internal class ForegroundToastRenderer(
             current?.replace(ticket, notice, activate, closed)
             return
         }
-        hide()
+        endTicket(replacingVisible = current?.canReplaceVisible() == true)
         val surface = hostWindow ?: ForegroundNoticeWindow(activity, "Silverhand toast").also { hostWindow = it }
         val card = Presentation(surface, ticket, notice, activate, closed)
         current = card
@@ -90,7 +90,9 @@ internal class ForegroundToastRenderer(
 
     fun appearanceChanged() { current?.updateMaterial() }
 
-    fun hide(): Long {
+    fun hide(): Long = endTicket(replacingVisible = false)
+
+    private fun endTicket(replacingVisible: Boolean): Long {
         val card = current ?: return 0
         val remaining = card.freeze()
         current = null
@@ -98,7 +100,7 @@ internal class ForegroundToastRenderer(
         try {
             card.dispose()
         } finally {
-            hostWindow?.park()
+            if (replacingVisible) hostWindow?.detachContent() else hostWindow?.park()
         }
         return remaining
     }
@@ -215,6 +217,8 @@ internal class ForegroundToastRenderer(
                 }
             }
         }
+
+        fun canReplaceVisible(): Boolean = drawn && motion?.phase() != "exit"
 
         fun show() {
             frame.addView(compose, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))

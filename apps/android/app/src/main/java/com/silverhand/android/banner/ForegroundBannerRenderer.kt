@@ -82,10 +82,12 @@ internal class ForegroundBannerRenderer(
         dismissed: () -> Unit,
         layoutChanged: (ForegroundBannerLayout?) -> Unit,
     ) {
-        check(current == null)
+        val replacingVisible = current?.canReplaceVisible() == true
+        if (!replacingVisible) placement.bannerPending()
+        endTicket(keepPlacement = true, replacingVisible = replacingVisible)
         val surface = hostWindow ?: ForegroundNoticeWindow(activity, "Silverhand notification banner")
             .also { hostWindow = it }
-        val card = Presentation(surface, notice, opened, dismissed, layoutChanged)
+        val card = Presentation(surface, notice, opened, dismissed, layoutChanged, replacingVisible)
         current = card
         placement.bannerNeedsPlacement = { card.position() }
         try {
@@ -96,14 +98,16 @@ internal class ForegroundBannerRenderer(
         }
     }
 
-    fun hide(keepPlacement: Boolean = false) {
+    fun hide() = endTicket(keepPlacement = false, replacingVisible = false)
+
+    private fun endTicket(keepPlacement: Boolean, replacingVisible: Boolean) {
         val card = current ?: return
         current = null
         placement.bannerNeedsPlacement = null
         try {
             card.dispose()
         } finally {
-            hostWindow?.park()
+            if (replacingVisible) hostWindow?.detachContent() else hostWindow?.park()
         }
         if (!keepPlacement) placement.bannerClosed()
         card.layoutChanged(null)
@@ -181,6 +185,7 @@ internal class ForegroundBannerRenderer(
         private val opened: () -> Unit,
         private val dismissed: () -> Unit,
         val layoutChanged: (ForegroundBannerLayout?) -> Unit,
+        private val startsAtRest: Boolean,
     ) {
         private val density get() = activity.resources.displayMetrics.density
         private val shadow = BannerShadow(host, density)
@@ -199,7 +204,7 @@ internal class ForegroundBannerRenderer(
         private var motion: BannerMotion? = null
         private var blurEnabled = Build.VERSION.SDK_INT >= 31 && manager.isCrossWindowBlurEnabled
         private var reduced = reducedMotion()
-        private var offset = if (reduced) 0f else -activity.resources.displayMetrics.heightPixels.toFloat()
+        private var offset = if (reduced || startsAtRest) 0f else -activity.resources.displayMetrics.heightPixels.toFloat()
         private var travel = abs(offset).coerceAtLeast(1f)
         private var ending = false
         private val expiration = Runnable { if (current === this && !ending) finish(false) }
@@ -283,6 +288,12 @@ internal class ForegroundBannerRenderer(
             }
         }
 
+        fun canReplaceVisible(): Boolean {
+            val phase = motion?.phase()
+            return !ending && frame.isAttachedToWindow &&
+                (phase == "settled" || phase == "drag" || phase == "return")
+        }
+
         fun show() {
             frame.addView(content, FrameLayout.LayoutParams(-1, -2))
             surface.attach(frame, touch) { _, key, event ->
@@ -327,7 +338,8 @@ internal class ForegroundBannerRenderer(
                 }, density, travel, max(24 * density, height * .25f), reduced)
                 lifetime = BannerLifetime(SystemClock.uptimeMillis())
                 scheduleTimeout()
-                motion?.enter()
+                if (startsAtRest) motion?.appearAtRest() else motion?.enter()
+                position()
             }
         }
 
@@ -457,15 +469,15 @@ internal class ForegroundBannerRenderer(
         }
 
         private fun publishToastPlacement(bannerTop: Int, visibleBottom: Int) {
-            val decor = window.decorView
-            if (current !== this || !decor.isAttachedToWindow || decor.height <= 0) return
-            placement.bannerMeasured(decor.height)
+            val height = frame.height
+            if (current !== this || !frame.isAttachedToWindow || height <= 0) return
+            placement.bannerMeasured(height)
             if (!webView.isAttachedToWindow) return
             webView.getLocationOnScreen(webLocation)
             val webTop = webLocation[1]
             // Reserve the settled card position throughout its motion, including the exit.
             val next = ForegroundBannerLayout(
-                bannerTop + decor.height - webTop,
+                bannerTop + height - webTop,
                 minOf(visibleBottom - webTop, webView.height),
             )
             if (next != lastLayout) {

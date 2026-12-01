@@ -55,9 +55,7 @@ internal class ForegroundNoticeWindow(activity: ComponentActivity, title: String
 
     fun releaseTouch() = dialog.releaseTouch()
 
-    fun park() {
-        val width = window.attributes.width
-        val height = window.decorView.height
+    fun detachContent() {
         window.addFlags(FLAG_NOT_FOCUSABLE or FLAG_NOT_TOUCHABLE)
         window.clearFlags(FLAG_ALT_FOCUSABLE_IM)
         content.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -65,6 +63,12 @@ internal class ForegroundNoticeWindow(activity: ComponentActivity, title: String
         dialog.touch = null
         dialog.setOnKeyListener(null)
         content.removeAllViews()
+    }
+
+    fun park() {
+        val width = window.attributes.width
+        val height = window.decorView.height
+        detachContent()
         if (Build.VERSION.SDK_INT >= 31) window.setBackgroundBlurRadius(0)
         window.setBackgroundDrawable(transparent)
         // Keep a measured root while the card is absent. A zero-size root can lose its surface.

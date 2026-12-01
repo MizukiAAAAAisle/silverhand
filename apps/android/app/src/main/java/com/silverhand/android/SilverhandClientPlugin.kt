@@ -143,12 +143,11 @@ class SilverhandClientPlugin : Plugin() {
             bannerResult(call, "superseded")
         } else {
             val placement = noticeHost?.noticePlacement
-            placement?.bannerPending()
-            bannerRenderer?.hide(keepPlacement = true)
             val id = call.getString("id").orEmpty()
             val title = call.getString("title").orEmpty()
             val host = noticeHost
             if (!canShowForegroundBanner() || host == null || placement == null || id.isBlank() || title.isBlank()) {
+                bannerRenderer?.hide()
                 placement?.bannerClosed()
                 bannerResult(call, "never-shown")
             } else {
