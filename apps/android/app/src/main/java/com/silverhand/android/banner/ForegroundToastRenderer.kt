@@ -277,7 +277,7 @@ internal class ForegroundToastRenderer(
             val upLimit = safeTop - settledTop
             displayedOffset = offset.roundToInt().coerceIn(upLimit, downRoom)
             val top = settledTop + displayedOffset
-            val opacity = if (ValueAnimator.areAnimatorsEnabled())
+            val opacity = if (motion?.phase() == "exit" && ValueAnimator.areAnimatorsEnabled())
                 (1 + offset / (48 * density)).coerceIn(.5f, 1f) else 1f
             val attributes = window.attributes
             val measuredForWidth = !awaitingLayout && frame.width == width
