@@ -88,9 +88,12 @@ jobs:
           # blocked from temporary trees unless they are explicitly approved. A
           # developer path under ~/Library/Developer is the verified, prompt-free
           # location (a fresh mktemp directory there builds without approval).
-          mktemp_base="$HOME/Library/Developer/SilverhandAndroid/ci-run-root"
-          mkdir -p "$mktemp_base"
-          export SILVERHAND_ANDROID_RUN_ROOT="$(mktemp -d "$mktemp_base/android.XXXXXX")"
+          # A fixed directory keeps SwiftPM plugin paths stable across runs, so the
+          # host security prompt (first execution of a new binary) is answered once
+          # instead of on every build. Serialized by the concurrency group above.
+          export SILVERHAND_ANDROID_RUN_ROOT="$HOME/Library/Developer/SilverhandAndroid/ci-run-root/android"
+          rm -rf "$SILVERHAND_ANDROID_RUN_ROOT"
+          mkdir -p "$SILVERHAND_ANDROID_RUN_ROOT"
           export SILVERHAND_ANDROID_BUILD="$SILVERHAND_ANDROID_RUN_ROOT/core-build"
           "$PNPM_BIN" install --frozen-lockfile
           python3 apps/android/scripts/build-core.py --configuration release
