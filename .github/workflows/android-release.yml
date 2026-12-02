@@ -85,7 +85,7 @@ jobs:
           unset SILVERHAND_KEYSTORE_PATH SILVERHAND_KEYSTORE_PASSWORD SILVERHAND_KEY_ALIAS SILVERHAND_KEY_PASSWORD
           # Pin the run root so SwiftPM plugin binaries (skipstone, libPackagePlugin.dylib)
           # live at a stable path; endpoint-protection allowlists are path-based.
-          export SILVERHAND_ANDROID_RUN_ROOT="$HOME/Library/Developer/SilverhandAndroid/runs/ci-android"
+          export SILVERHAND_ANDROID_RUN_ROOT="$HOME/Library/Developer/SilverhandAndroid/runs/ci-android-${RUNNER_NAME:-local}"
           rm -rf "$SILVERHAND_ANDROID_RUN_ROOT"
           mkdir -p "$SILVERHAND_ANDROID_RUN_ROOT"
           export SILVERHAND_ANDROID_BUILD="$SILVERHAND_ANDROID_RUN_ROOT/core-build"
