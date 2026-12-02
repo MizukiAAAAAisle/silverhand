@@ -13,6 +13,10 @@ KEYS = frozenset({
     'SILVERHAND_ACCEPTANCE_BACKEND', 'SKIP_DYNAMIC_LIBRARIES', 'SKIP_BRIDGE',
     'SKIP_BRIDGE_ANDROID_BUILD_DISABLED', 'SKIP_BRIDGE_ROBOLECTRIC_BUILD_DISABLED',
     'npm_config_manage_package_manager_versions',
+    # Toolchain downloads (SwiftPM, Cargo) may need the host proxy; these are
+    # reachability settings, not credentials.
+    'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY',
+    'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy',
 })
 
 
