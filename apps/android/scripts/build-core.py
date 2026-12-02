@@ -4,6 +4,7 @@ Required env: SWIFT_ANDROID_TOOLCHAIN, SWIFT_ANDROID_SDK_BUNDLE, ANDROID_NDK_HOM
 The selected Swift SDK and host toolchain must match. Logs/manifest stay in .generated.
 """
 import os,subprocess,shutil,json,hashlib,argparse,time,datetime
+from collections import deque
 from build_environment import build_environment
 parser=argparse.ArgumentParser();parser.add_argument("--from-stage",choices=["all","host","android","package"],default="all");parser.add_argument("--configuration",choices=["debug","release"],default="debug");parser.add_argument('--log-dir');args=parser.parse_args()
 from pathlib import Path
@@ -27,7 +28,8 @@ if args.from_stage == "all":
 swift=Path(env['SWIFT_ANDROID_TOOLCHAIN'])/'usr/bin/swift';sdk=Path(env['SWIFT_ANDROID_SDK_BUNDLE'])
 def run(name,cmd,extra={}):
  started=time.monotonic();started_at=datetime.datetime.now(datetime.timezone.utc).isoformat()
- with (logs/(name+'.log')).open('x' if args.log_dir else 'w') as log:
+ log_path = logs / (name + '.log')
+ with log_path.open('x' if args.log_dir else 'w') as log:
   # Keep Python's ignored SIGPIPE disposition for SwiftPM/Skip IPC. A cold Swift 6.4.1
   # launch with restored defaults has terminated with -13 before compilation.
   # Do not retry or suppress return codes; compiler failures still fail this build.
@@ -42,7 +44,12 @@ def run(name,cmd,extra={}):
     code=result.returncode if result is not None else None
     with (logs/(name+'.exit.json')).open('x') as raw:
      json.dump({'command':list(map(str,cmd)),'raw_subprocess_returncode':code,'signal_if_negative':-code if code is not None and code<0 else None,'launch_error':launch_error,'seconds':round(time.monotonic()-started,6),'started_at_utc':started_at,'wait_finished_at_utc':datetime.datetime.now(datetime.timezone.utc).isoformat(),'restore_signals':False},raw,indent=2);raw.write('\n');raw.flush();os.fsync(raw.fileno())
- if result.returncode: raise SystemExit(f'{name} failed ({result.returncode}); see {logs/name}.log')
+ if result.returncode:
+  if name == 'swift-host':
+   with log_path.open(encoding='utf-8', errors='replace') as log:
+    print('swift-host log tail (last 40 lines):', flush=True)
+    print(''.join(deque(log, maxlen=40)), end='', flush=True)
+  raise SystemExit(f'{name} failed ({result.returncode}); see {log_path}')
  print(name+' passed',flush=True)
 if args.from_stage == 'all':
  clang=sdk/'swift-android/swift-resources/usr/lib/swift/clang'
