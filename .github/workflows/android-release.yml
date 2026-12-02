@@ -83,11 +83,13 @@ jobs:
         run: |
           source "${SILVERHAND_ANDROID_ENV:?Configure the pinned Android toolchain on the build runner}"
           unset SILVERHAND_KEYSTORE_PATH SILVERHAND_KEYSTORE_PASSWORD SILVERHAND_KEY_ALIAS SILVERHAND_KEY_PASSWORD
-          # Pin the run root so SwiftPM plugin binaries (skipstone, libPackagePlugin.dylib)
-          # live at a stable path; endpoint-protection allowlists are path-based.
-          export SILVERHAND_ANDROID_RUN_ROOT="$HOME/Library/Developer/SilverhandAndroid/runs/ci-android-${RUNNER_NAME:-local}"
-          rm -rf "$SILVERHAND_ANDROID_RUN_ROOT"
-          mkdir -p "$SILVERHAND_ANDROID_RUN_ROOT"
+          # Keep each run in its own directory, but not under /tmp or the runner temp
+          # tree: the host security policy blocks executing SwiftPM plugin binaries
+          # (skipstone, libPackagePlugin.dylib) from those locations. A fresh mktemp
+          # directory under a developer path is verified to build.
+          mktemp_base="$HOME/Library/Developer/SilverhandAndroid/ci-run-root"
+          mkdir -p "$mktemp_base"
+          export SILVERHAND_ANDROID_RUN_ROOT="$(mktemp -d "$mktemp_base/android.XXXXXX")"
           export SILVERHAND_ANDROID_BUILD="$SILVERHAND_ANDROID_RUN_ROOT/core-build"
           "$PNPM_BIN" install --frozen-lockfile
           python3 apps/android/scripts/build-core.py --configuration release
