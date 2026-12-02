@@ -257,8 +257,15 @@ class HostResume(unittest.TestCase):
             args = ['build-core.py', '--from-stage', 'host', '--configuration', 'release', '--log-dir', str(logs)]
             env = {'SILVERHAND_ANDROID_BUILD': str(root), 'SWIFT_ANDROID_TOOLCHAIN': '/pinned-toolchain',
                    'SWIFT_ANDROID_SDK_BUNDLE': '/existing-sdk', 'ANDROID_NDK_HOME': '/existing-ndk'}
-            with patch.dict(os.environ, env), patch.object(sys, 'argv', args), \
-                 patch('subprocess.run', return_value=subprocess.CompletedProcess([], 7)) as child, \
+            lines = [f'compiler output line {number}\n' for number in range(45)]
+            stdout = io.StringIO()
+
+            def fail_host(command, **kwargs):
+                kwargs['stdout'].writelines(lines)
+                return subprocess.CompletedProcess(command, 7)
+
+            with patch.dict(os.environ, env), patch.object(sys, 'argv', args), patch.object(sys, 'stdout', stdout), \
+                 patch('subprocess.run', side_effect=fail_host) as child, \
                  patch('shutil.copytree', side_effect=AssertionError('must not regenerate sources')), \
                  patch('shutil.rmtree', side_effect=AssertionError('must not remove existing trees')):
                 with self.assertRaisesRegex(SystemExit, 'swift-host failed \\(7\\)'):
@@ -269,6 +276,9 @@ class HostResume(unittest.TestCase):
             raw = json.loads((logs / 'swift-host.exit.json').read_text())
             self.assertEqual(raw['raw_subprocess_returncode'], 7)
             self.assertIsNone(raw['signal_if_negative'])
+            self.assertEqual(stdout.getvalue().splitlines(keepends=True),
+                             ['swift-host log tail (last 40 lines):\n', *lines[-40:]])
+            self.assertEqual((logs / 'swift-host.log').read_text(), ''.join(lines))
             self.assertTrue(all(p.read_bytes() == b for p, b in before.items()))
 
     def test_resumed_pipeline_skips_install_and_keeps_remaining_A3_steps(self):

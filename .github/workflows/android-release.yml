@@ -64,6 +64,10 @@ jobs:
   build:
     needs: ref
     if: inputs.operation != 'publish'
+    # A pinned run root is shared per machine: never let two builds use it at once.
+    concurrency:
+      group: android-build-${{ github.repository }}
+      cancel-in-progress: false
     runs-on: [self-hosted, macOS, ARM64, silverhand-android-build]
     timeout-minutes: 90
     outputs:
@@ -79,13 +83,24 @@ jobs:
         run: |
           source "${SILVERHAND_ANDROID_ENV:?Configure the pinned Android toolchain on the build runner}"
           unset SILVERHAND_KEYSTORE_PATH SILVERHAND_KEYSTORE_PASSWORD SILVERHAND_KEY_ALIAS SILVERHAND_KEY_PASSWORD
-          export SILVERHAND_ANDROID_RUN_ROOT="$(mktemp -d "$RUNNER_TEMP/android.XXXXXX")"
+          # Keep each run in its own directory, but not under /tmp or the runner temp
+          # tree: SwiftPM plugin binaries (skipstone, libPackagePlugin.dylib) may be
+          # blocked from temporary trees unless they are explicitly approved. A
+          # developer path under ~/Library/Developer is the verified, prompt-free
+          # location (a fresh mktemp directory there builds without approval).
+          mktemp_base="$HOME/Library/Developer/SilverhandAndroid/ci-run-root"
+          mkdir -p "$mktemp_base"
+          export SILVERHAND_ANDROID_RUN_ROOT="$(mktemp -d "$mktemp_base/android.XXXXXX")"
           export SILVERHAND_ANDROID_BUILD="$SILVERHAND_ANDROID_RUN_ROOT/core-build"
           "$PNPM_BIN" install --frozen-lockfile
           python3 apps/android/scripts/build-core.py --configuration release
           "$NODE_BIN" apps/android/scripts/build-web.mjs
           "$NODE_BIN" apps/android/scripts/prepare-web.mjs
-          "$GRADLE_BIN" -p "$SILVERHAND_ANDROID_BUILD/gradle" :app:assembleRelease --no-daemon
+          # The shared GRADLE_USER_HOME carries a negative cache that makes the lint
+          # toolchain report "Could not find groovy-3.0.22.jar" even though the
+          # artefacts exist upstream; refreshing dependencies clears it.
+          "$GRADLE_BIN" -p "$SILVERHAND_ANDROID_BUILD/gradle" :app:assembleRelease \
+            --no-daemon --refresh-dependencies
           git diff --exit-code
 
           mkdir unsigned

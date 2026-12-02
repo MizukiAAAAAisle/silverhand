@@ -6,7 +6,7 @@
 
 首次用正式密钥前，由仓库管理员在目标 fork 完成并核实以下设置。工作流引用的环境和 ref 状态无法代替对有效规则的核实。
 
-- 保护 `main`，对 `.github/workflows/**`、`CODEOWNERS`、签名代码和双门脚本要求指定发布负责人审阅。配置 `CODEOWNERS` 与必需的代码所有者审批，或使用等效的必审规则。
+- 保护 `main`，对 `.github/workflows/**`、`CODEOWNERS`、签名代码和双门脚本要求指定发布负责人审阅。配置 `CODEOWNERS` 与必需的代码所有者审批，或使用等效的必审规则。 单人仓库合入发行 PR 时，需指定第二位有写权限的审批人，或经仓库所有者当次授权临时将批准数调为 0，保持 PR 与强推限制生效，并在合并后立即恢复为 1。
 - 用启用的标签 ruleset 限制 `android-v*-mizuki` 的创建、更新和删除。只由指定发行负责人在已审的 `main` 提交上建 tag。
 - 预先创建 `release` environment，仅允许匹配的 tag 部署。启用指定审批人和禁止自审。候选签名及公开发布分别审批。启用不可变 Release，并保留发布版和发布台账。
 - `sign` 和 `publish` 目前同用 `environment: release`，共用一套审批人、部署规则和 Secrets 配置。若两者需要不同审批人或不同 Secrets，须在 GitHub Settings 拆分为两个 environment，并更新工作流中两个 job 的引用。签名 Secrets 仅放在签名环境。
