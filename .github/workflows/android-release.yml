@@ -84,9 +84,10 @@ jobs:
           source "${SILVERHAND_ANDROID_ENV:?Configure the pinned Android toolchain on the build runner}"
           unset SILVERHAND_KEYSTORE_PATH SILVERHAND_KEYSTORE_PASSWORD SILVERHAND_KEY_ALIAS SILVERHAND_KEY_PASSWORD
           # Keep each run in its own directory, but not under /tmp or the runner temp
-          # tree: the host security policy blocks executing SwiftPM plugin binaries
-          # (skipstone, libPackagePlugin.dylib) from those locations. A fresh mktemp
-          # directory under a developer path is verified to build.
+          # tree: SwiftPM plugin binaries (skipstone, libPackagePlugin.dylib) may be
+          # blocked from temporary trees unless they are explicitly approved. A
+          # developer path under ~/Library/Developer is the verified, prompt-free
+          # location (a fresh mktemp directory there builds without approval).
           mktemp_base="$HOME/Library/Developer/SilverhandAndroid/ci-run-root"
           mkdir -p "$mktemp_base"
           export SILVERHAND_ANDROID_RUN_ROOT="$(mktemp -d "$mktemp_base/android.XXXXXX")"
