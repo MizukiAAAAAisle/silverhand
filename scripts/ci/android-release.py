@@ -87,9 +87,9 @@ def validate_receipt(receipt, candidate):
 
 
 def check_remote_tag(repo, candidate):
-    # The commit endpoint accepts a tag ref and dereferences annotated tags.
+    # commits/{ref} dereferences annotated tags; commits/tags/... does not exist (422).
     prefix = f"repos/{repo}"
-    commit = result("gh", "api", f"{prefix}/commits/tags/{candidate['tag']}", "--jq", ".sha").strip()
+    commit = result("gh", "api", f"{prefix}/commits/{candidate['tag']}", "--jq", ".sha").strip()
     require(commit == candidate["commit"], "The remote tag no longer identifies this commit")
 
 
