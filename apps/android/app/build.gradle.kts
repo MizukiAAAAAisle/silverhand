@@ -12,7 +12,7 @@ android {
         applicationId = "com.silverhand.android.stage1"
         minSdk = 28
         targetSdk = 36
-        versionCode = 12
+        versionCode = 13
         versionName = "0.5.1"
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "com.silverhand.android.B1Instrumentation"
@@ -21,9 +21,32 @@ android {
     // Device controls live only in the separate androidTest APK; test the same
     // internally signed acceptance variant, without adding product endpoints.
     testBuildType = "acceptance"
+    val signingEnv = listOf(
+        "SILVERHAND_KEYSTORE_PATH",
+        "SILVERHAND_KEYSTORE_PASSWORD",
+        "SILVERHAND_KEY_ALIAS",
+        "SILVERHAND_KEY_PASSWORD",
+    ).associateWith { providers.environmentVariable(it).orNull }
+    val useMizukiSigning = signingEnv.values.any { it != null }
+    if (useMizukiSigning) {
+        val missing = signingEnv.filterValues { it.isNullOrBlank() }.keys
+        if (missing.isNotEmpty()) {
+            throw GradleException("Incomplete mizuki signing environment: missing " + missing.joinToString())
+        }
+        signingConfigs {
+            create("mizuki") {
+                storeFile = file(signingEnv.getValue("SILVERHAND_KEYSTORE_PATH")!!)
+                storePassword = signingEnv.getValue("SILVERHAND_KEYSTORE_PASSWORD")
+                keyAlias = signingEnv.getValue("SILVERHAND_KEY_ALIAS")
+                keyPassword = signingEnv.getValue("SILVERHAND_KEY_PASSWORD")
+            }
+        }
+    }
     buildTypes {
         getByName("debug") { buildConfigField("boolean", "ACCEPTANCE", "false") }
         getByName("release") {
+            versionNameSuffix = "-mizuki"
+            if (useMizukiSigning) signingConfig = signingConfigs.getByName("mizuki")
             buildConfigField("boolean", "ACCEPTANCE", "false")
             isMinifyEnabled = true
             isShrinkResources = true
@@ -34,6 +57,7 @@ android {
         initWith(buildTypes.getByName("release"))
         matchingFallbacks += "release"
         isDebuggable = true
+        versionNameSuffix = null
         signingConfig = signingConfigs.getByName("debug")
         buildConfigField("boolean", "ACCEPTANCE", "true")
     }
