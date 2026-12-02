@@ -95,7 +95,11 @@ jobs:
           python3 apps/android/scripts/build-core.py --configuration release
           "$NODE_BIN" apps/android/scripts/build-web.mjs
           "$NODE_BIN" apps/android/scripts/prepare-web.mjs
-          "$GRADLE_BIN" -p "$SILVERHAND_ANDROID_BUILD/gradle" :app:assembleRelease --no-daemon
+          # The shared GRADLE_USER_HOME carries a negative cache that makes the lint
+          # toolchain report "Could not find groovy-3.0.22.jar" even though the
+          # artefacts exist upstream; refreshing dependencies clears it.
+          "$GRADLE_BIN" -p "$SILVERHAND_ANDROID_BUILD/gradle" :app:assembleRelease \
+            --no-daemon --refresh-dependencies
           git diff --exit-code
 
           mkdir unsigned
