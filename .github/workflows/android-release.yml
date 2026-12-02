@@ -64,6 +64,10 @@ jobs:
   build:
     needs: ref
     if: inputs.operation != 'publish'
+    # A pinned run root is shared per machine: never let two builds use it at once.
+    concurrency:
+      group: android-build-${{ github.repository }}
+      cancel-in-progress: false
     runs-on: [self-hosted, macOS, ARM64, silverhand-android-build]
     timeout-minutes: 90
     outputs:
