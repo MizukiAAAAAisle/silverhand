@@ -441,6 +441,78 @@ class AndroidResume(unittest.TestCase):
             self.assertTrue(all(path.read_bytes() == content for path, content in before.items()))
 
 
+    def test_android_planning_retry_preserves_attempts_and_real_errors(self):
+        planning = 'error: build planning stopped due to build-tool plugin failures\n'
+        compiler = 'Core.swift:7:3: error: cannot find type Fixture\n'
+        cases = {
+            'recovers': [(1, planning, 'first stderr\n'), (0, 'Build complete!\n', '')],
+            'fails twice': [(1, '', planning), (1, '', planning + 'retry stderr\n')],
+            'compiler error': [(1, '', compiler + planning)],
+        }
+        for name, attempts in cases.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder).resolve()
+                native = root / 'native'
+                generated = native / '.build/plugins/outputs/native/SilverhandCore/destination/skipstone'
+                generated.mkdir(parents=True)
+                (generated / 'settings.gradle.kts').write_text('')
+                (native / 'Package.resolved').write_bytes((w.APP / 'native/Package.resolved').read_bytes())
+                protocol = root / 'core/Sources/SilverhandNative/Resources/Protocol.json'
+                protocol.parent.mkdir(parents=True)
+                protocol.write_text('{}')
+                library = root / 'cross/out/Products/Release-android-aarch64/libSilverhandCore.so'
+                library.parent.mkdir(parents=True)
+                library.write_bytes(b'fixture')
+                logs = root / 'core-logs'
+                args = ['build-core.py', '--from-stage', 'android', '--configuration', 'release', '--log-dir', str(logs)]
+                env = {'SILVERHAND_ANDROID_BUILD': str(root), 'SILVERHAND_ANDROID_RUN_ROOT': str(root),
+                       'SWIFT_ANDROID_TOOLCHAIN': '/pinned', 'SWIFT_ANDROID_SDK_BUNDLE': '/sdk/bundle',
+                       'ANDROID_NDK_HOME': '/fixture-ndk'}
+                stdout = io.StringIO()
+                swift_commands = []
+
+                def launch(command, **kwargs):
+                    if Path(command[0]).name == 'llvm-strip':
+                        return subprocess.CompletedProcess(command, 0)
+                    self.assertEqual(command[0], '/pinned/usr/bin/swift')
+                    code, output, errors = attempts[len(swift_commands)]
+                    swift_commands.append(command)
+                    kwargs['stdout'].write(output)
+                    kwargs['stderr'].write(errors)
+                    return subprocess.CompletedProcess(command, code)
+
+                with patch.dict(os.environ, env, clear=True), patch.object(sys, 'argv', args), \
+                     patch.object(sys, 'stdout', stdout), patch('subprocess.run', side_effect=launch), \
+                     patch('subprocess.check_output', return_value='fixture'):
+                    script = str(Path(__file__).with_name('build-core.py'))
+                    if attempts[-1][0] == 0:
+                        runpy.run_path(script, run_name='__main__')
+                        self.assertTrue((root / 'manifest.json').is_file())
+                    else:
+                        with self.assertRaisesRegex(SystemExit, 'swift-android-release failed \\(1\\)'):
+                            runpy.run_path(script, run_name='__main__')
+                        self.assertFalse((root / 'manifest.json').exists())
+
+                self.assertEqual(len(swift_commands), len(attempts))
+                self.assertTrue(all(command == swift_commands[0] for command in swift_commands))
+                self.assertEqual(swift_commands[0][swift_commands[0].index('--scratch-path') + 1], str(root / 'cross'))
+                stems = ['swift-android-release.attempt1', 'swift-android-release'][-len(attempts):]
+                for stem, (code, output, errors) in zip(stems, attempts, strict=True):
+                    self.assertEqual((logs / (stem + '.log')).read_text(), output + errors)
+                    self.assertEqual((logs / (stem + '.stderr.log')).read_text(), errors)
+                    self.assertEqual(json.loads((logs / (stem + '.exit.json')).read_text())['raw_subprocess_returncode'], code)
+                if len(attempts) == 2:
+                    self.assertIn('attempt 1 stderr tail', stdout.getvalue())
+                    self.assertIn(attempts[0][2].strip(), stdout.getvalue())
+                    self.assertIn(f'attempt 2 returned {attempts[1][0]}', stdout.getvalue())
+                    if attempts[1][0]:
+                        self.assertIn('attempt 2 stderr tail', stdout.getvalue())
+                        self.assertIn('retry stderr', stdout.getvalue())
+                else:
+                    self.assertFalse((logs / 'swift-android-release.attempt1.log').exists())
+                    self.assertNotIn('retrying plugin planning', stdout.getvalue())
+
+
 class ApkResume(unittest.TestCase):
     def test_openssl_selection_rejects_wrong_version_or_missing_capability(self):
         calls = []

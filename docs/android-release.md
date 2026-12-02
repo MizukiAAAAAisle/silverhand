@@ -15,6 +15,8 @@
 
 参考 [GitHub 环境审批](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)、[标签 ruleset](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets) 和 [不可变 Release](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)。
 
+Android 交叉编译若非零退出，且唯一错误为 `build planning stopped due to build-tool plugin failures`，会在同一 scratch 目录重试一次。初次完整日志及 stderr 保存在 `swift-android-release.attempt1.*`，常规文件名保留最终尝试。CI 会记录两次状态，重试失败时同时显示两次 stderr 尾部。重试用于缓解首次插件运行时的扫描与规划不确定性，宿主安全策略仍然生效。编译诊断直接导致构建失败。
+
 ### 签名设置
 
 用户通过 GitHub Settings 将以下四项添加到 **`release` environment 的 Secrets**。正式 keystore 及口令通过密钥管理渠道保管。工作流只在签名步骤解码到临时文件，签完即删除，并用独立登记的证书指纹校验签出的 APK。

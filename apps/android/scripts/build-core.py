@@ -4,7 +4,9 @@ Required env: SWIFT_ANDROID_TOOLCHAIN, SWIFT_ANDROID_SDK_BUNDLE, ANDROID_NDK_HOM
 The selected Swift SDK and host toolchain must match. Logs/manifest stay in .generated.
 """
 import os,subprocess,shutil,json,hashlib,argparse,time,datetime
+import re
 from collections import deque
+from contextlib import nullcontext
 from build_environment import build_environment
 parser=argparse.ArgumentParser();parser.add_argument("--from-stage",choices=["all","host","android","package"],default="all");parser.add_argument("--configuration",choices=["debug","release"],default="debug");parser.add_argument('--log-dir');args=parser.parse_args()
 from pathlib import Path
@@ -26,16 +28,18 @@ if args.from_stage == "all":
     if (native/'Sources').exists(): shutil.rmtree(native/'Sources')
     shutil.copytree(app/'native/Sources',native/'Sources')
 swift=Path(env['SWIFT_ANDROID_TOOLCHAIN'])/'usr/bin/swift';sdk=Path(env['SWIFT_ANDROID_SDK_BUNDLE'])
-def run(name,cmd,extra={}):
+def run_attempt(name, cmd, extra, stderr_path):
  started=time.monotonic();started_at=datetime.datetime.now(datetime.timezone.utc).isoformat()
  log_path = logs / (name + '.log')
- with log_path.open('x' if args.log_dir else 'w') as log:
+ mode = 'x' if args.log_dir else 'w'
+ with log_path.open(mode) as log, (
+     stderr_path.open(mode) if stderr_path else nullcontext(subprocess.STDOUT)
+ ) as stderr:
   # Keep Python's ignored SIGPIPE disposition for SwiftPM/Skip IPC. A cold Swift 6.4.1
   # launch with restored defaults has terminated with -13 before compilation.
-  # Do not retry or suppress return codes; compiler failures still fail this build.
   result=None;launch_error=None
   try:
-   result=subprocess.run(list(map(str,cmd)),env=env|extra,stdout=log,stderr=subprocess.STDOUT,restore_signals=False)
+   result=subprocess.run(list(map(str,cmd)),env=env|extra,stdout=log,stderr=stderr,restore_signals=False)
   except OSError as error:
    launch_error=str(error)
    raise
@@ -44,11 +48,42 @@ def run(name,cmd,extra={}):
     code=result.returncode if result is not None else None
     with (logs/(name+'.exit.json')).open('x') as raw:
      json.dump({'command':list(map(str,cmd)),'raw_subprocess_returncode':code,'signal_if_negative':-code if code is not None and code<0 else None,'launch_error':launch_error,'seconds':round(time.monotonic()-started,6),'started_at_utc':started_at,'wait_finished_at_utc':datetime.datetime.now(datetime.timezone.utc).isoformat(),'restore_signals':False},raw,indent=2);raw.write('\n');raw.flush();os.fsync(raw.fileno())
+ if stderr_path:
+  with log_path.open('ab') as log, stderr_path.open('rb') as stderr:
+   shutil.copyfileobj(stderr, log)
+ return result
+
+
+def print_tail(log_path, heading):
+ with log_path.open(encoding='utf-8', errors='replace') as log:
+  print(heading, flush=True)
+  print(''.join(deque(log, maxlen=40)).rstrip('\n'), flush=True)
+
+
+def plugin_planning_failed(log_path):
+ with log_path.open(encoding='utf-8', errors='replace') as log:
+  errors = [line.strip() for line in log if re.search(r'(?:^|:\s*)(?:fatal )?error:', line.strip())]
+ # A compiler or other concrete diagnostic can accompany the planning summary.
+ return errors == ['error: build planning stopped due to build-tool plugin failures']
+
+
+def run(name, cmd, extra={}, *, retry_planning=False):
+ log_path = logs / (name + '.log')
+ stderr_path = logs / (name + '.stderr.log') if retry_planning else None
+ result = run_attempt(name, cmd, extra, stderr_path)
+ if retry_planning and result.returncode > 0 and plugin_planning_failed(log_path):
+  # Keep the normal filenames for the final attempt, including the resume receipt.
+  for suffix in ('.log', '.stderr.log', '.exit.json') if args.log_dir else ('.log', '.stderr.log'):
+   (logs / (name + suffix)).rename(logs / (name + '.attempt1' + suffix))
+  print(f'{name} attempt 1 failed ({result.returncode}); retrying plugin planning once', flush=True)
+  print_tail(logs / (name + '.attempt1.stderr.log'), f'{name} attempt 1 stderr tail (last 40 lines):')
+  result = run_attempt(name, cmd, extra, stderr_path)
+  print(f'{name} attempt 2 returned {result.returncode}', flush=True)
+  if result.returncode:
+   print_tail(stderr_path, f'{name} attempt 2 stderr tail (last 40 lines):')
  if result.returncode:
   if name == 'swift-host':
-   with log_path.open(encoding='utf-8', errors='replace') as log:
-    print('swift-host log tail (last 40 lines):', flush=True)
-    print(''.join(deque(log, maxlen=40)), end='', flush=True)
+   print_tail(log_path, 'swift-host log tail (last 40 lines):')
   raise SystemExit(f'{name} failed ({result.returncode}); see {log_path}')
  print(name+' passed',flush=True)
 if args.from_stage == 'all':
@@ -57,7 +92,7 @@ if args.from_stage == 'all':
  run('sdk-setup',['bash',sdk/'swift-android/scripts/setup-android-sdk.sh'])
 base=[swift,'build','--disable-sandbox','--package-path',native,'--product','SilverhandCore']
 if args.from_stage in ('all','host'): run('swift-host',base,{'SKIP_DYNAMIC_LIBRARIES':'1'})
-if args.from_stage != 'package': run('swift-android-'+args.configuration,base+['-c',args.configuration]+['--scratch-path',out/'cross','--swift-sdks-path',sdk.parent,'--swift-sdk','swift-6.4.1-RELEASE_android','--triple','aarch64-unknown-linux-android28','-Xswiftc','-DSKIP_BRIDGE','-Xswiftc','-DTARGET_OS_ANDROID'],{'SKIP_BRIDGE':'1'})
+if args.from_stage != 'package': run('swift-android-'+args.configuration,base+['-c',args.configuration]+['--scratch-path',out/'cross','--swift-sdks-path',sdk.parent,'--swift-sdk','swift-6.4.1-RELEASE_android','--triple','aarch64-unknown-linux-android28','-Xswiftc','-DSKIP_BRIDGE','-Xswiftc','-DTARGET_OS_ANDROID'],{'SKIP_BRIDGE':'1'}, retry_planning=True)
 expected=json.loads((app/'native/Package.resolved').read_text())['pins'];actual=json.loads((native/'Package.resolved').read_text())['pins']
 assert {p['identity']:p['state']['revision'] for p in expected}=={p['identity']:p['state']['revision'] for p in actual},'Swift pins drifted'
 generated=native/'.build/plugins/outputs/native/SilverhandCore/destination/skipstone';dest=out/'gradle'
@@ -73,7 +108,6 @@ product=out/('cross/out/Products/'+args.configuration.capitalize()+'-android-aar
 libs=dest/'SilverhandCore/build/jni-libs/arm64-v8a';libs.mkdir(parents=True)
 # Only the runtime dependency closure is packaged, never XCTest libraries.
 ndk=Path(env['ANDROID_NDK_HOME'])/'toolchains/llvm/prebuilt/darwin-x86_64'
-import re
 available={f.name:f for folder in [product,runtime,ndk/'sysroot/usr/lib/aarch64-linux-android'] for f in folder.glob('*.so')}
 platform={'libc.so','libm.so','libdl.so','liblog.so','libandroid.so','libz.so'};pending=['libSilverhandCore.so'];closure={}
 while pending:
