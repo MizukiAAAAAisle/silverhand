@@ -103,15 +103,25 @@ class DraftPublicationTests(unittest.TestCase):
         with (patch.object(release, "check_remote_tag"),
               patch.object(release, "releases", return_value=[]),
               patch.object(release, "create_draft", return_value=created) as create,
-              patch.object(release, "release_by_id", side_effect=[partial, complete]) as read,
+              patch.object(release, "release_by_id", side_effect=[partial, complete, complete]) as read,
               patch.object(release.time, "sleep"),
               patch.object(release, "upload_asset") as upload,
               patch.object(release, "publish_release", return_value={"draft": False, "prerelease": False}) as publish):
             release.publish(self.directory, self.candidate, self.repo)
         create.assert_called_once()
-        self.assertEqual(read.call_args_list, [call(self.repo, created["id"])] * 2)
+        self.assertEqual(read.call_args_list, [call(self.repo, created["id"])] * 3)
         self.assertEqual(len(upload.call_args_list), 3)
         publish.assert_called_once_with(self.repo, created["id"])
+
+    def test_published_assets_are_rechecked_after_going_public(self):
+        complete = self.draft | {"assets": list(self.assets.values())}
+        tampered = self.draft | {"assets": [self.assets[self.apk] | {"digest": "sha256:" + "1" * 64}]}
+        with (patch.object(release, "check_remote_tag"),
+              patch.object(release, "releases", return_value=[complete]),
+              patch.object(release, "release_by_id", side_effect=[complete, tampered]),
+              patch.object(release, "publish_release", return_value={"draft": False, "prerelease": False}),
+              self.assertRaisesRegex(SystemExit, "no longer match")):
+            release.publish(self.directory, self.candidate, self.repo)
 
     def test_create_draft_rejects_a_response_for_another_tag(self):
         with (patch.object(release, "result", return_value=json.dumps(self.draft | {"tag_name": "other"})),

@@ -97,7 +97,7 @@ def check_remote_tag(repo, candidate):
     # Resolve refs/tags/<tag> explicitly: a short ref name could be shadowed by a branch of
     # the same name, and annotated tags need one extra hop through the tag object.
     prefix = f"repos/{repo}"
-    ref = json.loads(result("gh", "api", f"{prefix}/git/ref/tags/{candidate['tag']}"))
+    ref = json.loads(result("gh", "api", f"{prefix}/git/ref/tags/{quote(candidate['tag'], safe='')}"))
     target, kind = ref["object"]["sha"], ref["object"]["type"]
     require(kind in ("commit", "tag"), "The remote tag points at an unexpected object")
     if kind == "tag":
@@ -131,6 +131,8 @@ def upload_asset(upload_url, path):
 
 
 def publish_release(repo, release_id):
+    # make_latest is a string field ("true"/"false"), so it goes through -f; draft and
+    # prerelease are booleans and go through -F. Do not "unify" these flags.
     return json.loads(result("gh", "api", "--method", "PATCH", f"repos/{repo}/releases/{release_id}",
                              "-F", "draft=false", "-f", "make_latest=false"))
 
@@ -214,6 +216,13 @@ def publish(directory, candidate, repo):
     published = publish_release(repo, draft["id"])
     require(published.get("draft") is False and published.get("prerelease") is False,
             "Release did not become public")
+    # Read the published release once more: the assets that go out must still be ours.
+    final = release_by_id(repo, draft["id"])
+    try:
+        present = verified_assets(final, expected)
+    except SystemExit:
+        raise SystemExit("Published release assets no longer match the candidate") from None
+    require(present == expected.keys(), "Published release assets no longer match the candidate")
 
 
 if __name__ == "__main__":
