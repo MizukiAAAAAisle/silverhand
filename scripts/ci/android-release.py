@@ -3,11 +3,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from urllib.parse import quote
 import re
 import subprocess
+import time
 
 
-APK = "silverhand-mizuki.apk"
 MANIFEST = "android-release.json"
 CHECKSUMS = "SHA256SUMS.txt"
 PACKAGE = "com.silverhand.android.stage1"
@@ -28,6 +29,11 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def apk_name(version):
+    """Asset name carries the release version: silverhand-mizuki-0.5.2.apk."""
+    return f"silverhand-mizuki-{version.removesuffix('-mizuki')}.apk"
+
+
 def result(*command):
     return subprocess.check_output(command, text=True)
 
@@ -37,12 +43,13 @@ def validate_candidate(directory, env):
     require(env["GITHUB_REF"] == f"refs/tags/{tag}" and TAG.fullmatch(tag), "Invalid release ref")
     require(env["GITHUB_REF_PROTECTED"] == "true", "Release tag must be protected")
     require(env["GH_REPO"] == "MizukiAAAAAisle/silverhand", "Unexpected release repository")
+    name = apk_name(env["EXPECTED_VERSION"])
     files = {p.name for p in directory.iterdir() if p.is_file() and not p.is_symlink()}
-    require(files == {APK, MANIFEST, CHECKSUMS} and len(list(directory.iterdir())) == 3,
+    require(files == {name, MANIFEST, CHECKSUMS} and len(list(directory.iterdir())) == 3,
             "Unexpected candidate files")
-    apk = directory / APK
+    apk = directory / name
     sha = digest(apk)
-    require((directory / CHECKSUMS).read_text() == f"{sha}  {APK}\n", "APK checksum mismatch")
+    require((directory / CHECKSUMS).read_text() == f"{sha}  {name}\n", "APK checksum mismatch")
     tools = Path(env["ANDROID_HOME"]) / "build-tools/36.0.0"
     subprocess.run([tools / "zipalign", "-c", "-P", "16", "4", apk], check=True)
     signature = result(tools / "apksigner", "verify", "--print-certs", apk)
@@ -87,10 +94,47 @@ def validate_receipt(receipt, candidate):
 
 
 def check_remote_tag(repo, candidate):
-    # commits/{ref} dereferences annotated tags; commits/tags/... does not exist (422).
+    # Resolve refs/tags/<tag> explicitly: a short ref name could be shadowed by a branch of
+    # the same name, and annotated tags need one extra hop through the tag object.
     prefix = f"repos/{repo}"
-    commit = result("gh", "api", f"{prefix}/commits/{candidate['tag']}", "--jq", ".sha").strip()
-    require(commit == candidate["commit"], "The remote tag no longer identifies this commit")
+    ref = json.loads(result("gh", "api", f"{prefix}/git/ref/tags/{quote(candidate['tag'], safe='')}"))
+    target, kind = ref["object"]["sha"], ref["object"]["type"]
+    require(kind in ("commit", "tag"), "The remote tag points at an unexpected object")
+    if kind == "tag":
+        target = json.loads(result("gh", "api", f"{prefix}/git/tags/{target}"))["object"]["sha"]
+    require(target == candidate["commit"], "The remote tag no longer identifies this commit")
+
+
+def create_draft(repo, tag, title, notes):
+    """Create the draft through the API and keep the object it answers with.
+
+    Reading the release back through a list (or even by tag) can lag right after creation,
+    so the creation response is the authoritative handle on the new draft.
+    """
+    created = json.loads(result("gh", "api", "--method", "POST", f"repos/{repo}/releases",
+                                "-f", f"tag_name={tag}", "-F", "draft=true", "-F", "prerelease=false",
+                                "-f", f"name={title}", "-f", f"body={notes}"))
+    require(created.get("tag_name") == tag and created.get("draft") is True,
+            "Created release is not the requested draft")
+    return created
+
+
+def release_by_id(repo, release_id):
+    return json.loads(result("gh", "api", f"repos/{repo}/releases/{release_id}"))
+
+
+def upload_asset(upload_url, path):
+    """Upload through the release's own upload URL so the draft is never re-resolved by tag."""
+    url = upload_url.split("{", 1)[0]
+    result("gh", "api", "--method", "POST", f"{url}?name={quote(path.name)}",
+           "-H", "Content-Type: application/octet-stream", "--input", str(path))
+
+
+def publish_release(repo, release_id):
+    # make_latest is a string field ("true"/"false"), so it goes through -f; draft and
+    # prerelease are booleans and go through -F. Do not "unify" these flags.
+    return json.loads(result("gh", "api", "--method", "PATCH", f"repos/{repo}/releases/{release_id}",
+                             "-F", "draft=false", "-f", "make_latest=false"))
 
 
 def releases(repo):
@@ -141,7 +185,8 @@ def verified_assets(draft, expected):
 
 def publish(directory, candidate, repo):
     tag = candidate["tag"]
-    expected = {name: "sha256:" + digest(directory / name) for name in (APK, CHECKSUMS, MANIFEST)}
+    assets = (apk_name(candidate["versionName"]), CHECKSUMS, MANIFEST)
+    expected = {name: "sha256:" + digest(directory / name) for name in assets}
     # Bind the draft to the original run/attempt and APK before uploading any assets.
     marker = f"{DRAFT_PREFIX}{expected[MANIFEST]} versionCode={candidate['versionCode']} -->"
     check_remote_tag(repo, candidate)
@@ -150,24 +195,34 @@ def publish(directory, candidate, repo):
     check_version_history(repo, candidate, history)
     if draft is None:
         notes = f"Android APK, versionCode {candidate['versionCode']}. See SHA256SUMS.txt.\n\n{marker}"
-        subprocess.run(
-            ["gh", "release", "create", tag, "--repo", repo, "--draft", "--latest=false", "--verify-tag",
-             "--title", f"Android {candidate['versionName']}", "--notes", notes],
-            check=True,
-        )
-        draft = find_draft(releases(repo), tag, marker)
-        require(draft is not None, "Release draft is missing")
+        created = create_draft(repo, tag, f"Android {candidate['versionName']}", notes)
+        draft = find_draft([created], tag, marker)
+        require(draft is not None, "Created draft does not carry this candidate marker")
     present = verified_assets(draft, expected)
-    missing = [str(directory / name) for name in expected if name not in present]
-    if missing:
-        subprocess.run(["gh", "release", "upload", tag, "--repo", repo, *missing], check=True)
-    refreshed = find_draft(releases(repo), tag, marker)
-    require(refreshed is not None and refreshed["id"] == draft["id"], "Release draft changed")
-    require(verified_assets(refreshed, expected) == expected.keys(),
-            "Draft uploads are incomplete. Publication stopped.")
+    missing = [directory / name for name in expected if name not in present]
+    for path in missing:
+        upload_asset(draft["upload_url"], path)
+    # Uploaded assets can take a moment to show up on the release object, so look again.
+    for wait in (0, 1, 2, 4):
+        if wait:
+            time.sleep(wait)
+        refreshed = find_draft([release_by_id(repo, draft["id"])], tag, marker)
+        require(refreshed is not None and refreshed["id"] == draft["id"], "Release draft changed")
+        if verified_assets(refreshed, expected) == expected.keys():
+            break
+    else:
+        raise SystemExit("Draft uploads are incomplete. Publication stopped.")
     check_remote_tag(repo, candidate)
-    subprocess.run(["gh", "release", "edit", tag, "--repo", repo, "--draft=false", "--latest=false"],
-                   check=True)
+    published = publish_release(repo, draft["id"])
+    require(published.get("draft") is False and published.get("prerelease") is False,
+            "Release did not become public")
+    # Read the published release once more: the assets that go out must still be ours.
+    final = release_by_id(repo, draft["id"])
+    try:
+        present = verified_assets(final, expected)
+    except SystemExit:
+        raise SystemExit("Published release assets no longer match the candidate") from None
+    require(present == expected.keys(), "Published release assets no longer match the candidate")
 
 
 if __name__ == "__main__":

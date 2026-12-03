@@ -37,17 +37,17 @@ Android 交叉编译若非零退出，且唯一错误为 `build planning stopped
 1. **确定源版本。** 在 `apps/android/app/build.gradle.kts` 更新 `versionName` 基值和递增的 `versionCode`，核对发布台账，并合入受保护的 `main`。记录完整 commit、tree、tag 和 code。
 2. **触发候选。** 发行负责人推送该 commit 对应的 tag。也可在实际 tag 上用 `workflow_dispatch` 运行 `operation=candidate`。两种入口均检查 tag、远端解引用结果和 `main` 祖先关系。手工选分支运行只产无钥 APK。
 3. **批准签名。** 审批人核对来源、tag 与权限，批准 `release` 签名 job。该 job 按 build 输出的 artifact ID 下载，并核对 unsigned APK 的 SHA。随后签名、校验证书及版本，上传 `android-mizuki-signed-<attempt>`。记录签名产物的 run ID 和 attempt。Actions 制品可见性取决于仓库权限，签名候选处于待验状态。
-4. **跑本地双门。** 从该 run 下载签名制品，核对 `SHA256SUMS.txt`。受控本机的 `run_delivery_gates.py --variant release` 对该 APK 跑 cleanup 与 CA，要求 aggregate `verdict=pass`、两项 exit 0、`failed_gates=[]`。保存原始 aggregate、子报告、命令及输入 APK SHA。双门工具目前在本地维护，CI 负责构建、签名、校验和有回执的发布。
+4. **跑本地双门。** 从该 run 下载签名制品（0.5.2 起资产名带版本：`silverhand-mizuki-<version>.apk`），核对 `SHA256SUMS.txt`。受控本机的 `run_delivery_gates.py --variant release` 对该 APK 跑 cleanup 与 CA，要求 aggregate `verdict=pass`、两项 exit 0、`failed_gates=[]`。保存原始 aggregate、子报告、命令及输入 APK SHA。双门工具目前在本地维护，CI 负责构建、签名、校验和有回执的发布。
 5. **做 release 真机冒烟。** 在获准的 Android 真机安装同一 R8/minify、shrink 后的 APK。拉回在机 `base.apk`，复算 SHA 并与候选逐字节对账。实测首次启动、banner 与 toast 各一次，保存设备、时刻、命令输出与结果。任一失败暂停发布。
 6. **提交正式回执。** 在受控证据目录封存双门和冒烟原件及其校验清单。发布调用者对实际 tag 发起 `operation=publish`，传入 `candidate_run`、`candidate_attempt` 和下述 JSON `receipt`。审批人从任务或交付记录进入受控证据目录，独立复核回执两份报告的 SHA、原件结果及 APK SHA，再批准发布。调用者填写 SHA 只定位候选，验收结论以审批人核过的原件为准。
-7. **发布已批准字节。** 发布 job 取回指定 run/attempt 的签名制品，复算 APK SHA，核对回执、签名、版本和历史 code。草稿先记录候选元数据 SHA 和 code，重跑时只接受该原候选。校验现有资产摘要后仅上传缺项，完整复验才转公开。草稿身份或摘要冲突、同 tag 已公开时中止。
+7. **发布已批准字节。** 发布 job 取回指定 run/attempt 的签名制品，复算 APK SHA，核对回执、签名、版本和历史 code。草稿先记录候选元数据 SHA 和 code，重跑时只接受该原候选（标记里含 manifest 摘要，而 manifest 记录了候选 `run`/`attempt`：**重跑 publish 并沿用原候选可续传；重跑 candidate 后 attempt 变、标记也随之变化，旧草稿必须拒绝**）。校验现有资产摘要后仅上传缺项，完整复验才转公开。草稿身份或摘要冲突、同 tag 已公开时中止。
 8. **独立回读。** 从公开 Release 下载 APK、`SHA256SUMS.txt` 和 `android-release.json`，复算 APK SHA 并核对版本和签名。将公开 asset URL、候选及发布 run、证据清单和校验结果写入发布台账。
 
 在下载签名制品的目录执行双门。将 `gate_runner` 指向受控本机上已审的 `run_delivery_gates.py`。
 
 ```sh
 shasum -a 256 -c SHA256SUMS.txt
-python3 "$gate_runner" --variant release --outdir gates silverhand-mizuki.apk
+python3 "$gate_runner" --variant release --outdir gates silverhand-mizuki-<version>.apk
 shasum -a 256 -c SHA256SUMS.txt
 ```
 
