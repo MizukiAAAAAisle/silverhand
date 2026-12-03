@@ -52,9 +52,16 @@ jobs:
             [[ "$GITHUB_REF_PROTECTED" == true ]]
             [[ "$GITHUB_REF_NAME" =~ ^android-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-mizuki$ ]]
             [[ "$(git rev-parse "$GITHUB_REF^{commit}")" == "$commit" ]]
-            # commits/{ref} resolves a tag name (including annotated tags) to its commit;
-            # there is no commits/tags/... endpoint (it answers 422).
-            [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" == "$commit" ]]
+            # Resolve refs/tags explicitly: a short name could be shadowed by a branch, and an
+            # annotated tag needs one more hop through the tag object.
+            tag_ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq '.object.sha + " " + .object.type')
+            tag_sha=${tag_ref% *}
+            tag_type=${tag_ref#* }
+            [[ "$tag_type" == tag || "$tag_type" == commit ]]
+            if [[ "$tag_type" == tag ]]; then
+              tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_sha" --jq .object.sha)
+            fi
+            [[ "$tag_sha" == "$commit" ]]
             git merge-base --is-ancestor "$commit" refs/remotes/origin/main
             echo "version=${GITHUB_REF_NAME#android-v}" >> "$GITHUB_OUTPUT"
           else
@@ -158,6 +165,7 @@ jobs:
           "$tools/zipalign" -c -P 16 4 unsigned.apk
       - name: Sign the checked APK
         env:
+          EXPECTED_VERSION: ${{ needs.ref.outputs.version }}
           KEYSTORE_BASE64: ${{ secrets.SILVERHAND_KEYSTORE_BASE64 }}
           SILVERHAND_KEYSTORE_PASSWORD: ${{ secrets.SILVERHAND_KEYSTORE_PASSWORD }}
           SILVERHAND_KEY_ALIAS: ${{ secrets.SILVERHAND_KEY_ALIAS }}
@@ -173,7 +181,7 @@ jobs:
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign --ks "$keystore" \
             --ks-key-alias "$SILVERHAND_KEY_ALIAS" --ks-pass env:SILVERHAND_KEYSTORE_PASSWORD \
             --key-pass env:SILVERHAND_KEY_PASSWORD --v4-signing-enabled false \
-            --out signed/silverhand-mizuki.apk unsigned/unsigned.apk
+            --out "signed/silverhand-mizuki-${EXPECTED_VERSION%-mizuki}.apk" unsigned/unsigned.apk
       - name: Verify signed APK and collect metadata
         env:
           EXPECTED_VERSION: ${{ needs.ref.outputs.version }}
@@ -182,7 +190,7 @@ jobs:
           EXPECTED_CERT: ${{ vars.SILVERHAND_MIZUKI_CERT_SHA256 }}
         run: |
           tools="$ANDROID_HOME/build-tools/36.0.0"
-          apk=signed/silverhand-mizuki.apk
+          apk="signed/silverhand-mizuki-${EXPECTED_VERSION%-mizuki}.apk"
           "$tools/zipalign" -c -P 16 4 "$apk"
           certs=$("$tools/apksigner" verify --print-certs "$apk")
           cert=$(sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' <<< "$certs")
@@ -195,11 +203,12 @@ jobs:
           (( code >= 13 && code <= 2100000000 ))
           [[ "$package_line" == "package: name='com.silverhand.android.stage1' versionCode='$code' versionName='$EXPECTED_VERSION' "* ]]
           cd signed
-          sha256sum silverhand-mizuki.apk > SHA256SUMS.txt
+          name="silverhand-mizuki-${EXPECTED_VERSION%-mizuki}.apk"
+          sha256sum "$name" > SHA256SUMS.txt
           read -r sha _ < SHA256SUMS.txt
           jq -n --arg tag "$GITHUB_REF_NAME" --arg commit "$SOURCE_COMMIT" --arg tree "$SOURCE_TREE" \
             --arg versionName "$EXPECTED_VERSION" --argjson versionCode "$code" --arg signerSha256 "$cert" \
-            --arg apkSha256 "$sha" --argjson size "$(wc -c < silverhand-mizuki.apk)" \
+            --arg apkSha256 "$sha" --argjson size "$(wc -c < "$name")" \
             --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
             '{tag:$tag,commit:$commit,tree:$tree,versionName:$versionName,versionCode:$versionCode,
               signerSha256:$signerSha256,apkSha256:$apkSha256,size:$size,run:$run,attempt:$attempt}' > android-release.json
