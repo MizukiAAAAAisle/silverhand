@@ -107,7 +107,7 @@ jobs:
           "$PNPM_BIN" install --frozen-lockfile
           python3 apps/android/scripts/build-core.py --configuration release \
             --foundation-networking-so "$GITHUB_WORKSPACE/apps/android/toolchain/libFoundationNetworking-android-arm64-0.5.3.so" \
-            --foundation-networking-sha256 e6861d54817b315bbe71cd451d80b941dbd2592ace82e3af8880341cf524e2ab
+            --foundation-networking-sha256 768df05dcbe50f0dae806e459f5ca441cd49a5752f6c30c1951f24d38749c76e
           "$NODE_BIN" apps/android/scripts/build-web.mjs
           "$NODE_BIN" apps/android/scripts/prepare-web.mjs
           # The shared GRADLE_USER_HOME carries a negative cache that makes the lint
@@ -119,6 +119,11 @@ jobs:
 
           mkdir unsigned
           cp "$SILVERHAND_ANDROID_RUN_ROOT/app-build/outputs/apk/release/app-release-unsigned.apk" unsigned/unsigned.apk
+          embedded_fn_sha=$(python3 -c 'import hashlib, sys, zipfile; print(hashlib.sha256(zipfile.ZipFile(sys.argv[1]).read("lib/arm64-v8a/libFoundationNetworking.so")).hexdigest())' unsigned/unsigned.apk)
+          if [[ "$embedded_fn_sha" != "768df05dcbe50f0dae806e459f5ca441cd49a5752f6c30c1951f24d38749c76e" ]]; then
+            echo "::error::Embedded lib/arm64-v8a/libFoundationNetworking.so SHA-256 mismatch: expected 768df05dcbe50f0dae806e459f5ca441cd49a5752f6c30c1951f24d38749c76e, got $embedded_fn_sha"
+            exit 1
+          fi
           tools="$ANDROID_HOME/build-tools/36.0.0"
           "$tools/zipalign" -c -P 16 4 unsigned/unsigned.apk
           if "$tools/apksigner" verify unsigned/unsigned.apk; then

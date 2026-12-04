@@ -3,17 +3,18 @@ THIRD-PARTY SOFTWARE NOTICES AND LICENSE INFORMATION
 
 Artifact: apps/android/toolchain/libFoundationNetworking-android-arm64-0.5.3.so
 Target:   Android arm64-v8a (aarch64-unknown-linux-android23), Silverhand 0.5.3 (versionCode 15)
-SHA-256:  e6861d54817b315bbe71cd451d80b941dbd2592ace82e3af8880341cf524e2ab (stripped release binary)
-Build ID: f094e18bec0163f8dae0520128aa38ff31d676e9
+SHA-256:  768df05dcbe50f0dae806e459f5ca441cd49a5752f6c30c1951f24d38749c76e (stripped release binary)
+Build ID: 918fd7b6c81f9a10be6b1eaf56f096023bfd7846
 SBOM:     apps/android/toolchain/sbom-libFoundationNetworking-0.5.3.json
-          (SHA-256: 798d8bef056c6852f51addf329f2b946588b4e452fd04085fc7b0827813fb643)
+          (SHA-256: 9bab2de13dbe0b4241abb2884daf85205b8e2cf1e1a0c82ae616027f15a492fa)
 Symbols:  Archived externally as a Release asset (unstripped SHA-256:
-          3d12aaf0d8b0949da7d2215bb3ad48bbd6b7179af389beab5a4fdf5531e88a9d,
-          same Build ID f094e18bec0163f8dae0520128aa38ff31d676e9).
+          e27edcd94775b3fe83a88cf323f4496e06fca311e3f38465f3c337acdc3ef297,
+          same Build ID 918fd7b6c81f9a10be6b1eaf56f096023bfd7846).
 
 This shared library is built from Swift 6.4.1-RELEASE swift-corelibs-foundation
-with local WebSocket callback-reentrancy, fragmented-frame reassembly, and
-peer-close FIFO drain fixes (tasks #120 and #123), statically linking curl 8.13.0
+with local WebSocket callback-reentrancy, fragmented-frame reassembly,
+peer-close FIFO drain, and _MultiHandle deinit lifecycle fixes (tasks #120,
+#123, and #126), statically linking curl 8.13.0
 (compiled against BoringSSL fips-20220613 headers) together with prebuilt
 _CFURLSessionInterface and BoringSSL archives from the official Swift SDK for
 Android (swift-6.4.1-RELEASE_android.artifactbundle, sbom.spdx.json).
@@ -29,6 +30,7 @@ Local modifications (applied via apps/android/toolchain/patches/):
   - patches/pr5255-websocket-fragments.diff (SHA-256: c16f93f25627fd35cd0ae92c7acf4a4ba11aadff43c114db03dce3f4e71937c2)
   - patches/reentrancy-guard.diff           (SHA-256: 10dbf3a4fdc1be154b50303eae2b364551895eff7cb8489108f74ed1c5b9263d)
   - patches/ws-drain-before-close.diff      (SHA-256: 2485e63852da07b2ddde663733a498087ba3825315d0e89e502988c2690bc82f)
+  - patches/multihandle-deinit-lifecycle.diff (SHA-256: 07d300cee010997fd629638af1ebc8a9694ab859b0617118228b3a71ac5e777c)
 Modified Swift files:
   - Sources/FoundationNetworking/URLSession/libcurl/MultiHandle.swift
   - Sources/FoundationNetworking/URLSession/libcurl/EasyHandle.swift

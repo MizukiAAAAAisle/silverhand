@@ -1,0 +1,115 @@
+diff --git a/Sources/FoundationNetworking/URLSession/libcurl/MultiHandle.swift b/Sources/FoundationNetworking/URLSession/libcurl/MultiHandle.swift
+index 32dffeb..5973eb7 100644
+--- a/Sources/FoundationNetworking/URLSession/libcurl/MultiHandle.swift
++++ b/Sources/FoundationNetworking/URLSession/libcurl/MultiHandle.swift
+@@ -50,6 +50,7 @@ extension URLSession {
+         private var callbackDepth = 0
+         private var pendingRemovals: [_EasyHandle] = []
+         private var flushingRemovals = false
++        fileprivate var isDeinitializing = false
+         
+         init(configuration: URLSession._Configuration, workQueue: DispatchQueue) {
+             queue = DispatchQueue(label: "MultiHandle.isolation", target: workQueue)
+@@ -57,6 +58,13 @@ extension URLSession {
+             configure(with: configuration)
+         }
+         deinit {
++            isDeinitializing = true
++            timeoutSource = nil
++            pendingRemovals.removeAll()
++            for reference in socketReferences.values {
++                reference.workItem?.cancel()
++                reference.workItem = nil
++            }
+             // C.f.: <https://curl.haxx.se/libcurl/c/curl_multi_cleanup.html>
+             easyHandles.forEach {
+                 try! CFURLSessionMultiHandleRemoveHandle(rawHandle, $0.rawHandle).asError()
+@@ -123,6 +131,14 @@ fileprivate extension URLSession._MultiHandle {
+         // a `SocketSources` which we in turn store inside libcurl's multi handle
+         // by means of curl_multi_assign() -- we retain the object fist.
+         let action = _SocketRegisterAction(rawValue: CFURLSessionPoll(value: what))
++        if isDeinitializing {
++            if let opaque = socketSourcePtr, action == .unregister {
++                let existing = _SocketSources.from(socketSourcePtr: opaque)
++                Unmanaged<_SocketSources>.fromOpaque(opaque).release()
++                existing?.tearDown(handle: self, socket: socket, queue: queue)
++            }
++            return 0
++        }
+         var socketSources = _SocketSources.from(socketSourcePtr: socketSourcePtr)
+         if socketSources == nil && action.needsSource {
+             let s = _SocketSources()
+@@ -201,6 +217,18 @@ private extension URLSession._MultiHandle {
+         return reference
+     }
+ 
++    /// During deinit, an earlier tearDown may still have an in-flight _SocketReference
++    /// for `socket`. Reuse it instead of trapping on beginOperation's precondition so
++    /// the fd remains open until all cancel handlers finish and closes exactly once.
++    func beginOperationOrReuseDuringDeinit(for socket: CFURLSession_socket_t) -> _SocketReference {
++        if let existing = socketReferences[socket] {
++            return existing
++        }
++        let reference = _SocketReference(socket: socket)
++        socketReferences[socket] = reference
++        return reference
++    }
++
+     /// Removes socket reference from the shared store. If there is work item scheduled,
+     /// executes it on the current thread.
+     func endOperation(for socketReference: _SocketReference) {
+@@ -521,14 +549,20 @@ fileprivate extension URLSession._MultiHandle {
+     }
+     
+     func updateTimeoutTimer(to timeout: _Timeout) {
+-        nonisolated(unsafe) let nonisolatedSelf = self
++        if isDeinitializing {
++            timeoutSource = nil
++            return
++        }
+         // Set up a timeout timer based on the given value:
+         switch timeout {
+         case .none:
+             timeoutSource = nil
+         case .immediate:
+             timeoutSource = nil
+-            queue.async { nonisolatedSelf.timeoutTimerFired() }
++            let block = DispatchWorkItem { [weak self] in
++                self?.timeoutTimerFired()
++            }
++            queue.async(execute: block)
+         case .milliseconds(let milliseconds):
+             //TODO: Could simply change the existing timer by using DispatchSourceTimer again.
+             let block = DispatchWorkItem { [weak self] in
+@@ -605,7 +639,9 @@ fileprivate class _SocketSources {
+         
+         // Socket is guaranteed to not to be closed as long as we keeping
+         // the reference.
+-        let socketReference = handle.beginOperation(for: socket)
++        let socketReference = handle.isDeinitializing
++            ? handle.beginOperationOrReuseDuringDeinit(for: socket)
++            : handle.beginOperation(for: socket)
+         let cancelHandlerGroup = DispatchGroup()
+         [readSource, writeSource].compactMap({ $0 }).forEach { source in
+             cancelHandlerGroup.enter()
+@@ -614,8 +650,18 @@ fileprivate class _SocketSources {
+             }
+             source.cancel()
+         }
+-        cancelHandlerGroup.notify(queue: queue) {
+-            handle.endOperation(for: socketReference)
++        if handle.isDeinitializing {
++            let cleanup = DispatchWorkItem {
++                withExtendedLifetime(socketReference) {}
++            }
++            cancelHandlerGroup.notify(queue: queue, work: cleanup)
++        } else {
++            let complete = DispatchWorkItem { [weak handle] in
++                withExtendedLifetime(socketReference) {
++                    handle?.endOperation(for: socketReference)
++                }
++            }
++            cancelHandlerGroup.notify(queue: queue, work: complete)
+         }
+         
+         readSource = nil

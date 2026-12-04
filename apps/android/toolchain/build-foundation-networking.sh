@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Rebuilds apps/android/toolchain/libFoundationNetworking-android-arm64-0.5.3.so
-# from pinned Swift 6.4.1-RELEASE sources + 3 local patches + pinned curl 8.13.0
+# from pinned Swift 6.4.1-RELEASE sources + 4 local patches + pinned curl 8.13.0
 # (compiled against BoringSSL fips-20220613 headers and linked with the pinned
 # Swift 6.4.1 Android SDK static archives), then verifies ABI parity and full
 # 42-section ELF anti-drift parity against the checked-in binary.
@@ -230,8 +230,8 @@ CHECKOUT_DIR="$(mktemp -d "$OUTPUT_DIR/swift-corelibs-foundation.XXXXXX")"
 checkout_pinned_git "$SWIFT_CORELIBS_REPO" "$SWIFT_CORELIBS_COMMIT" "$SOURCE_DIR" "$CHECKOUT_DIR"
 echo "Checked out swift-corelibs-foundation commit: $SWIFT_CORELIBS_COMMIT"
 
-echo "[4/7] Applying 3 pinned patches..."
-for patch_name in pr5255-websocket-fragments.diff reentrancy-guard.diff ws-drain-before-close.diff; do
+echo "[4/7] Applying 4 pinned patches..."
+for patch_name in pr5255-websocket-fragments.diff reentrancy-guard.diff ws-drain-before-close.diff multihandle-deinit-lifecycle.diff; do
     patch_file="$PATCH_DIR/$patch_name"
     if [[ ! -f "$patch_file" ]]; then
         echo "Missing patch file: $patch_file" >&2
@@ -394,6 +394,7 @@ required_syms = [
     "pendingRemovals",
     "flushRemovals",
     "withCurlCallbacks",
+    "beginOperationOrReuseDuringDeinit",
 ]
 missing_syms = [s for s in required_syms if s not in all_syms]
 if missing_syms:
@@ -402,7 +403,7 @@ if missing_syms:
 stripped_bytes = stripped_so.read_bytes()
 if b"libcurl/8.13.0-DEV" not in stripped_bytes or b"libcurl/8.9.1-DEV" in stripped_bytes:
     raise SystemExit("Embedded libcurl version string check failed (expected libcurl/8.13.0-DEV only)")
-for forbidden in (b"WEBSOCKET_FAILED_STATE_DRAIN", b"count="):
+for forbidden in (b"WEBSOCKET_FAILED_STATE_DRAIN", b"count=", b"MH_DIAG", b"FIX_DIAG", b"SOCKREF_"):
     if forbidden in stripped_bytes:
         raise SystemExit(f"Forbidden experimental marker found in product binary: {forbidden.decode()}")
 

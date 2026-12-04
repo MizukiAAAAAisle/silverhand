@@ -3,7 +3,8 @@
   "versionTarget": "0.5.3 (versionCode 15)",
   "tasks": [
     "#120",
-    "#123"
+    "#123",
+    "#126"
   ],
   "toolchain": {
     "swiftVersion": "Apple Swift version 6.4.1 (swift-6.4.1-RELEASE)\nTarget: arm64-apple-macosx15.0",
@@ -77,6 +78,11 @@
         "path": "apps/android/toolchain/patches/ws-drain-before-close.diff",
         "sha256": "2485e63852da07b2ddde663733a498087ba3825315d0e89e502988c2690bc82f",
         "summary": "Drain complete buffered WebSocket messages FIFO before surfacing peer close/error in URLSessionWebSocketTask.doPendingWork(), clear receiveBuffer on local cancel(with:reason:), and discard incomplete messageData on close/error"
+      },
+      {
+        "path": "apps/android/toolchain/patches/multihandle-deinit-lifecycle.diff",
+        "sha256": "07d300cee010997fd629638af1ebc8a9694ab859b0617118228b3a71ac5e777c",
+        "summary": "Prevent _MultiHandle resurrection during deinit under curl 8.13 cshutdn/cpool cleanup: guard register(socket:) and updateTimeoutTimer(to:) with isDeinitializing, reuse existing in-flight _SocketReference during deinit without precondition trap, retain only socketReference (not handle) across DispatchSource cancellation notify, and use weak captures for non-deinit tearDown/immediate-timer closures"
       }
     ]
   },
@@ -118,27 +124,27 @@
     },
     "productUnstrippedSymbolArchive": {
       "artifact": "release-asset:libFoundationNetworking-android-arm64-0.5.3.unstripped.so",
-      "sha256": "3d12aaf0d8b0949da7d2215bb3ad48bbd6b7179af389beab5a4fdf5531e88a9d",
-      "buildId": "f094e18bec0163f8dae0520128aa38ff31d676e9",
-      "sizeBytes": 20591496
+      "sha256": "e27edcd94775b3fe83a88cf323f4496e06fca311e3f38465f3c337acdc3ef297",
+      "buildId": "918fd7b6c81f9a10be6b1eaf56f096023bfd7846",
+      "sizeBytes": 20602824
     },
     "productReleaseStripped": {
       "path": "apps/android/toolchain/libFoundationNetworking-android-arm64-0.5.3.so",
-      "sha256": "e6861d54817b315bbe71cd451d80b941dbd2592ace82e3af8880341cf524e2ab",
-      "buildId": "f094e18bec0163f8dae0520128aa38ff31d676e9",
-      "sizeBytes": 4744904
+      "sha256": "768df05dcbe50f0dae806e459f5ca441cd49a5752f6c30c1951f24d38749c76e",
+      "buildId": "918fd7b6c81f9a10be6b1eaf56f096023bfd7846",
+      "sizeBytes": 4749936
     },
     "productSecondCleanBuildStripped": {
       "artifact": "clean-rebuild-b:libFoundationNetworking.stripped.so",
-      "sha256": "06e06c5259fd97e1a9082abf51d2aec27414028a302a512d5ffc64f5b65c3d79",
-      "buildId": "cf79b115cf6c45cafc9d8b4a2883c39269f6652d",
-      "sizeBytes": 4744904
+      "sha256": "22d92418016dcb182ecb5a0da68d0016b94a5d02ab28b6de59a6b7562fb4f50f",
+      "buildId": "9675b2377a6af937d1156cd3d20d41b26cb97c73",
+      "sizeBytes": 4749936
     },
     "recipeEndToEndRebuildStripped": {
       "artifact": "recipe-rebuild-from-curl-src:libFoundationNetworking.stripped.so",
-      "sha256": "0612234d42f52f7de11d589601bddfd9cec96e7fcc50633f3508bf32436e2bfe",
-      "buildId": "446560b83e253f996d1ac4f16820ce75b0f06b00",
-      "sizeBytes": 4744904
+      "sha256": "de4035b2aef31c14585991116a60a9164fce9c7c401842e81690477290b2a29a",
+      "buildId": "a1fc3455d314fb9f88b8d077b25c834bfe1309f3",
+      "sizeBytes": 4749936
     }
   },
   "reproducibility": {
@@ -168,7 +174,7 @@
     },
     "expectedChangesFromRetiredCurl891Binary": {
       "retiredBinarySha256": "5fc9c69fb5869038d892001e07fb5d8b53f79e6b4465105473307a283fe88383",
-      "reason": "Upgrading embedded libcurl from 8.9.1-DEV to 8.13.0 and adding patches/ws-drain-before-close.diff changes code, rodata, relocations, and relative-pointer Swift metadata tables",
+      "reason": "Upgrading embedded libcurl from 8.9.1-DEV to 8.13.0 and adding patches/ws-drain-before-close.diff + patches/multihandle-deinit-lifecycle.diff changes code, rodata, relocations, and relative-pointer Swift metadata tables",
       "changedNamedSectionsCount": 29,
       "changedNamedSections": [
         ".bss", ".comment", ".data", ".data.rel.ro", ".dynamic", ".dynstr",
