@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Rebuilds apps/android/toolchain/libFoundationNetworking-android-arm64-0.5.3.so
-# from pinned Swift 6.4.1-RELEASE sources + 3 local patches + pinned curl 8.13.0
+# from pinned Swift 6.4.1-RELEASE sources + 4 local patches + pinned curl 8.13.0
 # (compiled against BoringSSL fips-20220613 headers and linked with the pinned
 # Swift 6.4.1 Android SDK static archives), then verifies ABI parity and full
 # 42-section ELF anti-drift parity against the checked-in binary.
