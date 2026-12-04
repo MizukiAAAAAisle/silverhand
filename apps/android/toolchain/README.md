@@ -1,18 +1,19 @@
-# Custom Android `libFoundationNetworking.so` Recipe (0.5.3 / `#120` + `#123`)
+# Custom Android `libFoundationNetworking.so` Recipe (0.5.3 / `#120` + `#123` + `#126`)
 
-This directory holds the pinned Android arm64 `libFoundationNetworking.so` used by the `0.5.3` mizuki release, its sanitized SBOM, third-party notices, three source patches, and the reproducible build/verification recipe so the checked-in binary is fully auditable and rebuildable.
+This directory holds the pinned Android arm64 `libFoundationNetworking.so` used by the `0.5.3` mizuki release, its sanitized SBOM, third-party notices, four source patches, and the reproducible build/verification recipe so the checked-in binary is fully auditable and rebuildable.
 
 ## Contents
 
-- `libFoundationNetworking-android-arm64-0.5.3.so`: Stripped release binary (`4,744,904` B, SHA-256 `e6861d54817b315bbe71cd451d80b941dbd2592ace82e3af8880341cf524e2ab`, Build ID `f094e18bec0163f8dae0520128aa38ff31d676e9`).
+- `libFoundationNetworking-android-arm64-0.5.3.so`: Stripped release binary (`4,749,936` B, SHA-256 `768df05dcbe50f0dae806e459f5ca441cd49a5752f6c30c1951f24d38749c76e`, Build ID `918fd7b6c81f9a10be6b1eaf56f096023bfd7846`).
 - `sbom-libFoundationNetworking-0.5.3.json`: Sanitized SBOM tying inputs, `curl 8.13.0` build parameters, SDK static archives, toolchain versions, patches, and artifacts together.
 - `NOTICE-libFoundationNetworking-0.5.3.txt`: License notices for Swift (`swift-corelibs-foundation` 6.4.1-RELEASE), `curl` (`8.13.0` / `curl-8_13_0`), and `BoringSSL` (`fips-20220613`).
 - `patches/pr5255-websocket-fragments.diff`: Port of upstream Swift Foundation PR #5255 (`getWebSocketMeta` + cross-frame buffering on `.text`/`.binary`).
-- `patches/reentrancy-guard.diff`: Callback reentrancy guard in `URLSession._MultiHandle` (`callbackDepth` + deferred `pendingRemovals` + `flushRemovals`) and silent failed-state frame drain in `_WebSocketURLProtocol` (`drainIncomingFrameInFailedState`).
+- `patches/reentrancy-guard.diff`: Callback reentrancy guard in `URLSession._MultiHandle` (`callbackDepth` + deferred `pendingRemovals` + `flushRemovals`) and silent failed-state WebSocket frame drain in `_WebSocketURLProtocol` (`drainIncomingFrameInFailedState`).
 - `patches/ws-drain-before-close.diff`: Narrow ordering fix in `URLSessionWebSocketTask` (`appendReceivedMessage` only enqueues while `taskError == nil`; local `cancel(with:reason:)` clears `receiveBuffer` before setting `taskError`; `doPendingWork()` drains already-enqueued complete messages FIFO to `delegateQueue` before surfacing peer close/error) and clears incomplete `messageData` on close/error in `_WebSocketURLProtocol`. Zero new stored properties and zero public API/ABI changes.
+- `patches/multihandle-deinit-lifecycle.diff`: Prevents `URLSession._MultiHandle` resurrection during `deinit` under `curl 8.13.0` `cpool`/`cshutdn` cleanup (where `curl_multi_cleanup` synchronously invokes `CURL_POLL_IN`/`CURL_POLL_REMOVE` callbacks). Guards `register(socket:)` and `updateTimeoutTimer(to:)` with `isDeinitializing`, reuses any in-flight `_SocketReference` during `deinit` (`beginOperationOrReuseDuringDeinit`), retains only `socketReference` (not `handle`) across `DispatchSource` cancellation `notify` so fds close exactly once without deadlocking the serial work queue, and uses `[weak self]`/`[weak handle]` for non-deinit tear-down and `.immediate` timeout closures. Zero public API/ABI changes.
 - `build-foundation-networking.sh`: Single-command rebuild (including `curl 8.13.0` static build), ABI verification, and 42-section ELF anti-drift script.
 
-> The unstripped ~20.6 MB symbol archive (`SHA-256 3d12aaf0d8b0949da7d2215bb3ad48bbd6b7179af389beab5a4fdf5531e88a9d`, same Build ID `f094e18bec0163f8dae0520128aa38ff31d676e9`) is NOT stored in git; it is archived externally alongside `mapping.txt` as a Release asset.
+> The unstripped ~20.6 MB symbol archive (`SHA-256 e27edcd94775b3fe83a88cf323f4496e06fca311e3f38465f3c337acdc3ef297`, same Build ID `918fd7b6c81f9a10be6b1eaf56f096023bfd7846`) is NOT stored in git; it is archived externally alongside `mapping.txt` as a Release asset.
 
 ## Pinned Dependencies & Toolchain Acquisition
 
@@ -65,7 +66,7 @@ Outputs in `--output`:
 
 ### 1. Same-Version Anti-Drift Gate vs. Cross-Version Upgrade Changes
 
-- **Same-version clean rebuilds** (this 8.13.0 + 3-patch recipe rebuilt twice cleanly, or rebuilt end-to-end from `curl 8.13.0` sources and compared against checked-in `e6861d54…`) do not produce identical whole-file SHA-256 or Build IDs because `swiftc` embeds module-cache/temp metadata into debug and module-hash sections and `ld.lld --build-id=sha1` hashes all sections.
+- **Same-version clean rebuilds** (this 8.13.0 + 4-patch recipe rebuilt twice cleanly, or rebuilt end-to-end from `curl 8.13.0` sources and compared against checked-in `768df05d…`) do not produce identical whole-file SHA-256 or Build IDs because `swiftc` embeds module-cache/temp metadata into debug and module-hash sections and `ld.lld --build-id=sha1` hashes all sections.
 - `build-foundation-networking.sh` enumerates **all 42 named ELF sections** in the stripped binary from `llvm-readelf -S -W` (including all 15 non-dot-prefixed `swift5_*` sections such as `swift5_type_metadata`, `swift5_protocol_conformances`, and `swift5_fieldmd`, plus `NOBITS` type and size checks) and fails non-zero if any section differs outside the 6-section allowlist:
   - Unstripped allowlist (52 named sections): `.debug_info`, `.debug_names`, `.debug_str`, `.note.gnu.build-id`, `.swift_modhash`, `.symtab`
   - Measured stripped diff across all 42 named sections: `['.note.gnu.build-id', '.swift_modhash']` only; all other 40 sections (`.text`, `.rodata`, `.data`, `.dynsym`, `.dynamic`, all 15 `swift5_*` sections, and `NOBITS` sizes) match byte-for-byte.
@@ -94,6 +95,7 @@ Outputs in `--output`:
   - `local-cancel` (control): 0 messages delivered (`NSURLErrorDomain:-1005`)
   - `invalid-utf8` / `close` / `reset`: semantics unchanged, 0 crashes
 - **HTTP/TLS & Concurrency regression**: Verified on the `libFoundationNetworking.so` extracted from the patched release APK (HTTPS GET/HEAD/302/gzip/timeout/cancel, trusted CA pass & self-signed cert reject, 8-way concurrent `URLSession` requests with per-request SHA-256 verification).
+- **Long-lived `_MultiHandle.deinit` lifecycle regression (`#126`)**: Verified across two API 36 emulators and physical Android 17 hardware in single long-lived processes waiting for `URLSession` deallocation (`http-keepalive` 12/12, `ws-connect-disconnect` 12/12, `ws-send-recv-disconnect` 12/12, Scudo-hardened 12/12, plus isolated boundary tests covering reentrant `tearDown` in `deinit`, normal/reverse `scheduleClose` ordering, multi-socket concurrent reuse, and 1:1 `_SocketReference` fd close pairing).
 
 ## Evidence Scope & Known Limitations (0.5.3)
 
