@@ -1,0 +1,111 @@
+diff --git a/Sources/FoundationNetworking/URLSession/URLSessionTask.swift b/Sources/FoundationNetworking/URLSession/URLSessionTask.swift
+index 5555555..6666666 100644
+--- a/Sources/FoundationNetworking/URLSession/URLSessionTask.swift
++++ b/Sources/FoundationNetworking/URLSession/URLSessionTask.swift
+@@ -740,6 +740,7 @@ open class URLSessionWebSocketTask : URLSessionTask, @unchecked Sendable  {
+     
+     func appendReceivedMessage(_ message: Message) {
+         workQueue.async {
++            guard self.taskError == nil else { return }
+             self.receiveBuffer.append(message)
+             self.doPendingWork()
+         }
+@@ -797,7 +798,21 @@ open class URLSessionWebSocketTask : URLSessionTask, @unchecked Sendable  {
+     }
+     
+     open func cancel(with closeCode: CloseCode, reason: Data?) {
+-        close(code: closeCode, reason: reason)
++        workQueue.async {
++            // Local cancellation must discard unread buffered messages immediately
++            // and must not deliver them through the peer-close FIFO drain path.
++            self.receiveBuffer.removeAll()
++            if self.taskError != nil {
++                self.doPendingWork()
++                return
++            }
++            self.closeCode = closeCode
++            self.closeReason = reason
++            self.taskError = URLError(_nsError: NSError(domain: NSURLErrorDomain,
++                                                        code: NSURLErrorNetworkConnectionLost))
++            self.closeMessage = (closeCode, reason ?? Data())
++            self.doPendingWork()
++        }
+     }
+     
+     open var maximumMessageSize: Int = 1 * 1024 * 1024
+@@ -861,6 +876,17 @@ open class URLSessionWebSocketTask : URLSessionTask, @unchecked Sendable  {
+     private func doPendingWork() {
+         self.workQueue.async {
+             let session = self.session as! URLSession
++            // Pair any complete messages already enqueued in receiveBuffer FIFO
++            // with waiting receive handlers before surfacing peer close or
++            // transport errors. Local cancel(with:reason:) clears receiveBuffer
++            // before setting taskError, so cancelled tasks never deliver here.
++            while !self.receiveBuffer.isEmpty && !self.receiveCompletionHandlers.isEmpty {
++                let message = self.receiveBuffer.removeFirst()
++                let handler = self.receiveCompletionHandlers.removeFirst()
++                session.delegateQueue.addOperation {
++                    handler(.success(message))
++                }
++            }
+             if let taskError = self.taskError ?? self.error {
+                 for (_, handler) in self.sendBuffer {
+                     session.delegateQueue.addOperation {
+@@ -868,12 +894,14 @@ open class URLSessionWebSocketTask : URLSessionTask, @unchecked Sendable  {
+                     }
+                 }
+                 self.sendBuffer.removeAll()
+-                for handler in self.receiveCompletionHandlers {
+-                    session.delegateQueue.addOperation {
+-                        handler(.failure(taskError))
++                if self.receiveBuffer.isEmpty {
++                    for handler in self.receiveCompletionHandlers {
++                        session.delegateQueue.addOperation {
++                            handler(.failure(taskError))
++                        }
+                     }
++                    self.receiveCompletionHandlers.removeAll()
+                 }
+-                self.receiveCompletionHandlers.removeAll()
+                 for handler in self.pongCompletionHandlers {
+                     session.delegateQueue.addOperation {
+                         handler(taskError)
+@@ -928,7 +956,9 @@ open class URLSessionWebSocketTask : URLSessionTask, @unchecked Sendable  {
+                         while !self.receiveBuffer.isEmpty && !self.receiveCompletionHandlers.isEmpty {
+                             let message = self.receiveBuffer.removeFirst()
+                             let handler = self.receiveCompletionHandlers.removeFirst()
+-                            handler(.success(message))
++                            session.delegateQueue.addOperation {
++                                handler(.success(message))
++                            }
+                         }
+                     }
+                 }
+diff --git a/Sources/FoundationNetworking/URLSession/WebSocket/WebSocketURLProtocol.swift b/Sources/FoundationNetworking/URLSession/WebSocket/WebSocketURLProtocol.swift
+index 7777777..8888888 100644
+--- a/Sources/FoundationNetworking/URLSession/WebSocket/WebSocketURLProtocol.swift
++++ b/Sources/FoundationNetworking/URLSession/WebSocket/WebSocketURLProtocol.swift
+@@ -163,6 +163,7 @@ internal class _WebSocketURLProtocol: _HTTPURLProtocol {
+         
+         // Buffer the response message in the task
+         if flags.contains(.close) {
++            messageData = Data()
+             let closeCode: URLSessionWebSocketTask.CloseCode
+             let reasonData: Data
+             if data.count >= 2 {
+@@ -194,6 +195,7 @@ internal class _WebSocketURLProtocol: _HTTPURLProtocol {
+             messageData.append(data)
+             guard let utf8 = String(data: messageData, encoding: .utf8) else {
+                 NSLog("Invalid utf8 message received from server \(data)")
++                messageData = Data()
+                 let error = NSError(domain: NSURLErrorDomain, code: NSURLErrorBadServerResponse,
+                                     userInfo: [
+                                         NSLocalizedDescriptionKey: "Invalid message received from server",
+@@ -209,6 +211,7 @@ internal class _WebSocketURLProtocol: _HTTPURLProtocol {
+             messageData = Data() // Reset for the next message
+         } else {
+             NSLog("Unexpected message received from server \(data) \(flags)")
++            messageData = Data()
+             let error = NSError(domain: NSURLErrorDomain, code: NSURLErrorBadServerResponse,
+                                 userInfo: [
+                                     NSLocalizedDescriptionKey: "Unexpected message received from server",

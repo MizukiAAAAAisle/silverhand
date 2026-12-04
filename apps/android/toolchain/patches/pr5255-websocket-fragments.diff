@@ -1,0 +1,81 @@
+diff --git a/Sources/FoundationNetworking/URLSession/WebSocket/WebSocketURLProtocol.swift b/Sources/FoundationNetworking/URLSession/WebSocket/WebSocketURLProtocol.swift
+index 8216f23..b8be56c 100644
+--- a/Sources/FoundationNetworking/URLSession/WebSocket/WebSocketURLProtocol.swift
++++ b/Sources/FoundationNetworking/URLSession/WebSocket/WebSocketURLProtocol.swift
+@@ -17,6 +17,9 @@ import Foundation
+ import Dispatch
+ 
+ internal class _WebSocketURLProtocol: _HTTPURLProtocol {
++
++    private var messageData = Data()
++
+     public required init(task: URLSessionTask, cachedResponse: CachedURLResponse?, client: URLProtocolClient?) {
+         super.init(task: task, cachedResponse: nil, client: client)
+     }
+@@ -118,14 +121,14 @@ internal class _WebSocketURLProtocol: _HTTPURLProtocol {
+             lastRedirectBody = redirectBody
+         }
+ 
+-        let flags = easyHandle.getWebSocketFlags()
++        let (offset, bytesLeft, flags) = easyHandle.getWebSocketMeta()
+         
+-        notifyTask(aboutReceivedData: data, flags: flags)
+         internalState = .transferInProgress(ts)
++        notifyTask(aboutReceivedData: data, offset: offset, bytesLeft: bytesLeft, flags: flags)
+         return .proceed
+     }
+ 
+-    fileprivate func notifyTask(aboutReceivedData data: Data, flags: _EasyHandle.WebSocketFlags) {
++    fileprivate func notifyTask(aboutReceivedData data: Data, offset: Int64, bytesLeft: Int64, flags: _EasyHandle.WebSocketFlags) {
+         guard let t = self.task else {
+             fatalError("Cannot notify")
+         }
+@@ -159,10 +162,21 @@ internal class _WebSocketURLProtocol: _HTTPURLProtocol {
+         } else if flags.contains(.pong) {
+             task.noteReceivedPong()
+         } else if flags.contains(.binary) {
+-            let message = URLSessionWebSocketTask.Message.data(data)
++            if bytesLeft > 0 || flags.contains(.cont) {
++                messageData.append(data)
++                return
++            }
++            messageData.append(data)
++            let message = URLSessionWebSocketTask.Message.data(messageData)
+             task.appendReceivedMessage(message)
++            messageData = Data() // Reset for the next message
+         } else if flags.contains(.text) {
+-            guard let utf8 = String(data: data, encoding: .utf8) else {
++            if bytesLeft > 0 || flags.contains(.cont) {
++                messageData.append(data)
++                return
++            }
++            messageData.append(data)
++            guard let utf8 = String(data: messageData, encoding: .utf8) else {
+                 NSLog("Invalid utf8 message received from server \(data)")
+                 let error = NSError(domain: NSURLErrorDomain, code: NSURLErrorBadServerResponse,
+                                     userInfo: [
+@@ -175,6 +189,7 @@ internal class _WebSocketURLProtocol: _HTTPURLProtocol {
+             }
+             let message = URLSessionWebSocketTask.Message.string(utf8)
+             task.appendReceivedMessage(message)
++            messageData = Data() // Reset for the next message
+         } else {
+             NSLog("Unexpected message received from server \(data) \(flags)")
+             let error = NSError(domain: NSURLErrorDomain, code: NSURLErrorBadServerResponse,
+diff --git a/Sources/FoundationNetworking/URLSession/libcurl/EasyHandle.swift b/Sources/FoundationNetworking/URLSession/libcurl/EasyHandle.swift
+index 9d337d1..096bf48 100644
+--- a/Sources/FoundationNetworking/URLSession/libcurl/EasyHandle.swift
++++ b/Sources/FoundationNetworking/URLSession/libcurl/EasyHandle.swift
+@@ -394,10 +394,10 @@ extension _EasyHandle {
+     }
+     
+     // Only valid to call within a didReceive(data:size:nmemb:) call
+-    func getWebSocketFlags() -> WebSocketFlags {
++    func getWebSocketMeta() -> (Int64, Int64, WebSocketFlags) {
+         let metadataPointer = CFURLSessionEasyHandleWebSocketsMetadata(rawHandle)
+         let flags = WebSocketFlags(rawValue: metadataPointer.pointee.flags)
+-        return flags
++        return (metadataPointer.pointee.offset, metadataPointer.pointee.bytesLeft, flags)
+     }
+     
+     func receiveWebSocketsData() throws -> (Data, WebSocketFlags) {

@@ -105,7 +105,9 @@ jobs:
           mkdir -p "$SILVERHAND_ANDROID_RUN_ROOT"
           export SILVERHAND_ANDROID_BUILD="$SILVERHAND_ANDROID_RUN_ROOT/core-build"
           "$PNPM_BIN" install --frozen-lockfile
-          python3 apps/android/scripts/build-core.py --configuration release
+          python3 apps/android/scripts/build-core.py --configuration release \
+            --foundation-networking-so "$GITHUB_WORKSPACE/apps/android/toolchain/libFoundationNetworking-android-arm64-0.5.3.so" \
+            --foundation-networking-sha256 e6861d54817b315bbe71cd451d80b941dbd2592ace82e3af8880341cf524e2ab
           "$NODE_BIN" apps/android/scripts/build-web.mjs
           "$NODE_BIN" apps/android/scripts/prepare-web.mjs
           # The shared GRADLE_USER_HOME carries a negative cache that makes the lint
