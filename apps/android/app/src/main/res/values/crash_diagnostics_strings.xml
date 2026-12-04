@@ -1,0 +1,7 @@
+<resources>
+    <string name="crash_diagnostics_title">Crash diagnostics</string>
+    <string name="crash_diagnostics_description">Review this report before sharing. Sharing is initiated only by you—reports are never uploaded automatically. Temporary export files remain in local cache until you clear them, or until files older than 24 hours are cleaned up the next time you open diagnostics or share a report.</string>
+    <string name="crash_diagnostics_shortcut">Export diagnostics</string>
+    <string name="crash_diagnostics_share">Share report</string>
+    <string name="crash_diagnostics_share_failed">Could not share the report.</string>
+</resources>

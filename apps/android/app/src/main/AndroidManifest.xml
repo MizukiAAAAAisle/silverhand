@@ -6,8 +6,13 @@
     <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.shared-images" android:exported="false" android:grantUriPermissions="true">
       <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/shared_image_paths"/>
     </provider>
+    <provider android:name=".diagnostics.CrashExportProvider" android:authorities="${applicationId}.crash-export" android:enabled="${crashDiagnosticsEnabled}" android:exported="false" android:grantUriPermissions="true" android:process=":diagnostics">
+      <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/crash_export_paths"/>
+    </provider>
+    <activity android:name=".diagnostics.CrashDiagnosticsActivity" android:enabled="${crashDiagnosticsEnabled}" android:exported="false" android:process=":diagnostics" android:taskAffinity=""/>
     <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density|fontScale">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+      <meta-data android:name="android.app.shortcuts" android:resource="${crashDiagnosticsShortcuts}"/>
     </activity>
   </application>
 </manifest>
