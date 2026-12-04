@@ -1,0 +1,135 @@
+diff --git a/Sources/FoundationNetworking/URLSession/WebSocket/WebSocketURLProtocol.swift b/Sources/FoundationNetworking/URLSession/WebSocket/WebSocketURLProtocol.swift
+index b8be56c..2dc3467 100644
+--- a/Sources/FoundationNetworking/URLSession/WebSocket/WebSocketURLProtocol.swift
++++ b/Sources/FoundationNetworking/URLSession/WebSocket/WebSocketURLProtocol.swift
+@@ -20,6 +20,11 @@ internal class _WebSocketURLProtocol: _HTTPURLProtocol {
+ 
+     private var messageData = Data()
+ 
++    @inline(never)
++    private func drainIncomingFrameInFailedState() -> _EasyHandle._Action {
++        return .proceed
++    }
++
+     public required init(task: URLSessionTask, cachedResponse: CachedURLResponse?, client: URLProtocolClient?) {
+         super.init(task: task, cachedResponse: nil, client: client)
+     }
+@@ -103,7 +108,12 @@ internal class _WebSocketURLProtocol: _HTTPURLProtocol {
+     
+     override func didReceive(data: Data) -> _EasyHandle._Action {
+         guard case .transferInProgress(var ts) = internalState else {
+-            fatalError("Received web socket data, but no transfer in progress.")
++            switch internalState {
++            case .transferFailed, .taskCompleted:
++                return drainIncomingFrameInFailedState()
++            default:
++                fatalError("Received web socket data, but no transfer in progress.")
++            }
+         }
+ 
+         if let response = validateHeaderComplete(transferState:ts) {
+@@ -129,6 +139,13 @@ internal class _WebSocketURLProtocol: _HTTPURLProtocol {
+     }
+ 
+     fileprivate func notifyTask(aboutReceivedData data: Data, offset: Int64, bytesLeft: Int64, flags: _EasyHandle.WebSocketFlags) {
++        switch internalState {
++        case .transferFailed, .taskCompleted:
++            _ = drainIncomingFrameInFailedState()
++            return
++        default:
++            break
++        }
+         guard let t = self.task else {
+             fatalError("Cannot notify")
+         }
+diff --git a/Sources/FoundationNetworking/URLSession/libcurl/MultiHandle.swift b/Sources/FoundationNetworking/URLSession/libcurl/MultiHandle.swift
+index 32032a6..32dffeb 100644
+--- a/Sources/FoundationNetworking/URLSession/libcurl/MultiHandle.swift
++++ b/Sources/FoundationNetworking/URLSession/libcurl/MultiHandle.swift
+@@ -47,6 +47,9 @@ extension URLSession {
+         fileprivate var socketReferences: [CFURLSession_socket_t: _SocketReference] = [:]
+         fileprivate var timeoutSource: _TimeoutSource? = nil
+         private var reentrantInUpdateTimeoutTimer = false
++        private var callbackDepth = 0
++        private var pendingRemovals: [_EasyHandle] = []
++        private var flushingRemovals = false
+         
+         init(configuration: URLSession._Configuration, workQueue: DispatchQueue) {
+             queue = DispatchQueue(label: "MultiHandle.isolation", target: workQueue)
+@@ -272,22 +275,56 @@ internal extension URLSession._MultiHandle {
+         // readiness.
+         let needsTimeout = self.easyHandles.isEmpty
+         self.easyHandles.append(handle)
+-        try! CFURLSessionMultiHandleAddHandle(self.rawHandle, handle.rawHandle).asError()
++        try! withCurlCallbacks {
++            try CFURLSessionMultiHandleAddHandle(self.rawHandle, handle.rawHandle).asError()
++        }
+         if needsTimeout {
+             self.timeoutTimerFired()
+         }
+     }
+     /// Remove an easy handle -- stop its transfer.
+     func remove(_ handle: _EasyHandle) {
+-        guard let idx = self.easyHandles.firstIndex(of: handle) else {
+-            fatalError("Handle not in list.")
++        if callbackDepth > 0 {
++            if easyHandles.contains(where: { $0 === handle }), !pendingRemovals.contains(where: { $0 === handle }) {
++                pendingRemovals.append(handle)
++            }
++            return
++        }
++        removeImmediately(handle)
++    }
++
++    private func removeImmediately(_ handle: _EasyHandle) {
++        guard let i = easyHandles.firstIndex(of: handle) else { return }
++        easyHandles.remove(at: i)
++        try! withCurlCallbacks {
++            try CFURLSessionMultiHandleRemoveHandle(rawHandle, handle.rawHandle).asError()
+         }
+-        self.easyHandles.remove(at: idx)
+-        try! CFURLSessionMultiHandleRemoveHandle(self.rawHandle, handle.rawHandle).asError()
+     }
+ }
+ 
+ fileprivate extension URLSession._MultiHandle {
++    func withCurlCallbacks<T>(_ operation: () throws -> T) rethrows -> T {
++        callbackDepth += 1
++        defer {
++            callbackDepth -= 1
++            flushRemovals()
++        }
++        return try operation()
++    }
++
++    func flushRemovals() {
++        guard callbackDepth == 0, !flushingRemovals, !pendingRemovals.isEmpty else { return }
++        flushingRemovals = true
++        defer { flushingRemovals = false }
++        while !pendingRemovals.isEmpty {
++            let batch = pendingRemovals
++            pendingRemovals = []
++            for handle in batch {
++                removeImmediately(handle)
++            }
++        }
++    }
++
+     /// This gets called when we should ask curl to perform action on a socket.
+     func performAction(for socket: CFURLSession_socket_t) {
+         try! readAndWriteAvailableData(on: socket)
+@@ -301,9 +338,11 @@ fileprivate extension URLSession._MultiHandle {
+     /// reads/writes available data given an action
+     func readAndWriteAvailableData(on socket: CFURLSession_socket_t) throws {
+         var runningHandlesCount = Int32(0)
+-        try lockingForSSLLibraryIfNeeded {
+-            // Triggers certificate loading, SSL handshake, etc.
+-            try CFURLSessionMultiHandleAction(rawHandle, socket, 0, &runningHandlesCount).asError()
++        try withCurlCallbacks {
++            try lockingForSSLLibraryIfNeeded {
++                // Triggers certificate loading, SSL handshake, etc.
++                try CFURLSessionMultiHandleAction(rawHandle, socket, 0, &runningHandlesCount).asError()
++            }
+         }
+         //TODO: Do we remove the timeout timer here if / when runningHandles == 0 ?
+         readMessages()

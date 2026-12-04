@@ -8,7 +8,7 @@ import re
 from collections import deque
 from contextlib import nullcontext
 from build_environment import build_environment
-parser=argparse.ArgumentParser();parser.add_argument("--from-stage",choices=["all","host","android","package"],default="all");parser.add_argument("--configuration",choices=["debug","release"],default="debug");parser.add_argument('--log-dir');args=parser.parse_args()
+parser=argparse.ArgumentParser();parser.add_argument("--from-stage",choices=["all","host","android","package"],default="all");parser.add_argument("--configuration",choices=["debug","release"],default="debug");parser.add_argument('--log-dir');parser.add_argument('--foundation-networking-so');parser.add_argument('--foundation-networking-sha256');args=parser.parse_args()
 from pathlib import Path
 app=Path(__file__).resolve().parents[1];repo=app.parents[1];out=Path(os.environ.get('SILVERHAND_ANDROID_BUILD',str(app/'.generated/build'))).resolve();out.mkdir(parents=True,exist_ok=True)
 core=out/'core';native=out/'native'
@@ -109,6 +109,20 @@ libs=dest/'SilverhandCore/build/jni-libs/arm64-v8a';libs.mkdir(parents=True)
 # Only the runtime dependency closure is packaged, never XCTest libraries.
 ndk=Path(env['ANDROID_NDK_HOME'])/'toolchains/llvm/prebuilt/darwin-x86_64'
 available={f.name:f for folder in [product,runtime,ndk/'sysroot/usr/lib/aarch64-linux-android'] for f in folder.glob('*.so')}
+foundation_networking_override=None
+override_so=args.foundation_networking_so or env.get('SILVERHAND_FOUNDATION_NETWORKING_SO')
+if override_so:
+ override_path=Path(override_so).resolve()
+ expected_sha=(args.foundation_networking_sha256 or env.get('SILVERHAND_FOUNDATION_NETWORKING_SHA256') or '').strip().lower()
+ if not override_path.is_file():
+  raise SystemExit(f'Missing SILVERHAND_FOUNDATION_NETWORKING_SO: {override_path}')
+ if not expected_sha:
+  raise SystemExit('SILVERHAND_FOUNDATION_NETWORKING_SHA256 is required when SILVERHAND_FOUNDATION_NETWORKING_SO is set')
+ actual_sha=hashlib.sha256(override_path.read_bytes()).hexdigest()
+ if actual_sha != expected_sha:
+  raise SystemExit(f'libFoundationNetworking.so SHA-256 mismatch: expected {expected_sha}, got {actual_sha}')
+ available['libFoundationNetworking.so']=override_path
+ foundation_networking_override={'path':str(override_path),'inputSha256':actual_sha}
 platform={'libc.so','libm.so','libdl.so','liblog.so','libandroid.so','libz.so'};pending=['libSilverhandCore.so'];closure={}
 while pending:
  name=pending.pop()
@@ -123,6 +137,9 @@ shutil.copy(core/'Sources/SilverhandNative/Resources/Protocol.json',assets/'Prot
 manifest_path=out/'manifest.json';manifest=json.loads(manifest_path.read_text())
 manifest['extractedSourceHashes']={str(f.relative_to(core)):hashlib.sha256(f.read_bytes()).hexdigest() for f in (core/'Sources').rglob('*') if f.is_file()}
 manifest['packagedLibraryHashes']={f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in libs.glob('*.so')}
+if foundation_networking_override is not None:
+ foundation_networking_override['packagedSha256']=manifest['packagedLibraryHashes']['libFoundationNetworking.so']
+ manifest['foundationNetworkingOverride']=foundation_networking_override
 manifest['generatedBridgeHashes']={str(f.relative_to(dest)):hashlib.sha256(f.read_bytes()).hexdigest() for f in dest.rglob('ClientBridge.kt')}
 inputs=[app/'scripts/core-extraction.patch',app/'scripts/build-core.py',app/'scripts/write-protocol.mjs',app/'native/Package.swift',app/'native/Package.resolved',repo/'pnpm-lock.yaml',repo/'apps/ios/native-protocol.ts',repo/'packages/shared/src/backend-admission.json',repo/'packages/shared/src/api/paths.ts']
 manifest['inputHashes']={str(f.relative_to(repo)):hashlib.sha256(f.read_bytes()).hexdigest() for f in inputs}

@@ -1,0 +1,101 @@
+THIRD-PARTY SOFTWARE NOTICES AND LICENSE INFORMATION
+====================================================
+
+Artifact: apps/android/toolchain/libFoundationNetworking-android-arm64-0.5.3.so
+Target:   Android arm64-v8a (aarch64-unknown-linux-android23), Silverhand 0.5.3 (versionCode 15)
+SHA-256:  e6861d54817b315bbe71cd451d80b941dbd2592ace82e3af8880341cf524e2ab (stripped release binary)
+Build ID: f094e18bec0163f8dae0520128aa38ff31d676e9
+SBOM:     apps/android/toolchain/sbom-libFoundationNetworking-0.5.3.json
+          (SHA-256: 798d8bef056c6852f51addf329f2b946588b4e452fd04085fc7b0827813fb643)
+Symbols:  Archived externally as a Release asset (unstripped SHA-256:
+          3d12aaf0d8b0949da7d2215bb3ad48bbd6b7179af389beab5a4fdf5531e88a9d,
+          same Build ID f094e18bec0163f8dae0520128aa38ff31d676e9).
+
+This shared library is built from Swift 6.4.1-RELEASE swift-corelibs-foundation
+with local WebSocket callback-reentrancy, fragmented-frame reassembly, and
+peer-close FIFO drain fixes (tasks #120 and #123), statically linking curl 8.13.0
+(compiled against BoringSSL fips-20220613 headers) together with prebuilt
+_CFURLSessionInterface and BoringSSL archives from the official Swift SDK for
+Android (swift-6.4.1-RELEASE_android.artifactbundle, sbom.spdx.json).
+
+--------------------------------------------------------------------------------
+1. Swift / swift-corelibs-foundation (6.4.1-RELEASE)
+--------------------------------------------------------------------------------
+Upstream: https://github.com/swiftlang/swift-corelibs-foundation
+Tag/Commit: swift-6.4.1-RELEASE (commit 02cda20b92c2b222dbb500fe5e991a902757d244)
+License:  Apache License, Version 2.0 with Runtime Library Exception
+          (SPDX: Apache-2.0 WITH Swift-exception)
+Local modifications (applied via apps/android/toolchain/patches/):
+  - patches/pr5255-websocket-fragments.diff (SHA-256: c16f93f25627fd35cd0ae92c7acf4a4ba11aadff43c114db03dce3f4e71937c2)
+  - patches/reentrancy-guard.diff           (SHA-256: 10dbf3a4fdc1be154b50303eae2b364551895eff7cb8489108f74ed1c5b9263d)
+  - patches/ws-drain-before-close.diff      (SHA-256: 2485e63852da07b2ddde663733a498087ba3825315d0e89e502988c2690bc82f)
+Modified Swift files:
+  - Sources/FoundationNetworking/URLSession/libcurl/MultiHandle.swift
+  - Sources/FoundationNetworking/URLSession/libcurl/EasyHandle.swift
+  - Sources/FoundationNetworking/URLSession/WebSocket/WebSocketURLProtocol.swift
+  - Sources/FoundationNetworking/URLSession/URLSessionTask.swift
+
+Copyright (c) 2014 - 2026 Apple Inc. and the Swift project authors.
+Licensed under the Apache License, Version 2.0 (the "License"); you may not
+use this file except in compliance with the License. You may obtain a copy of
+the License at:
+
+    https://www.apache.org/licenses/LICENSE-2.0
+    https://swift.org/LICENSE.txt
+
+Unless required by applicable law or agreed to in writing, software distributed
+under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
+CONDITIONS OF ANY KIND, either express or implied. See the License for the
+specific language governing permissions and limitations under the License.
+
+Runtime Library Exception to the Apache 2.0 License:
+As an exception, if you use this Software to compile your source code and
+portions of this Software are embedded into the binary product as a result,
+you may redistribute such product without providing attribution as would
+otherwise be required by Sections 4(a), 4(b) and 4(d) of the License.
+
+--------------------------------------------------------------------------------
+2. curl / libcurl (8.13.0 / tag curl-8_13_0)
+--------------------------------------------------------------------------------
+Upstream: https://curl.se (https://github.com/curl/curl)
+Tag/Commit: curl-8_13_0 (commit 1c3149881769e7bd79b072e48374e4c2b3678b2f)
+Archive:  Rebuilt static libcurl.a for arm64-v8a / android-23 / BoringSSL
+          (SHA-256: 6a0aace7e0e55a628db3dc8b98c4b33712d736c20aba86dfa50ed1f639d30776)
+License:  curl License (MIT-style; SPDX: curl)
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright (c) 1996 - 2025, Daniel Stenberg, <daniel@haxx.se>, and many
+contributors, see the THANKS file.
+
+All rights reserved.
+
+Permission to use, copy, modify, and distribute this software for any purpose
+with or without fee is hereby granted, provided that the above copyright
+notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF THIRD PARTY RIGHTS. IN
+NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE
+OR OTHER DEALINGS IN THE SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall not
+be used in advertising or otherwise to promote the sale, use or other dealings
+in this Software without prior written authorization of the copyright holder.
+
+--------------------------------------------------------------------------------
+3. BoringSSL (fips-20220613)
+--------------------------------------------------------------------------------
+Upstream: https://boringssl.googlesource.com/boringssl/
+Tag/Commit: fips-20220613 (commit 9d99d8150a51544734747c7fcbac4794e11e326b, headers only)
+Archives: libssl.a    (SHA-256: 9ea7f68c661ccda2c535759c5ea86a2869918ece4618ba04c743a2ebc308193e)
+          libcrypto.a (SHA-256: 32d79642859a602155fcae3bc6c40be3c2e3dc4f086f543b5e1f17dc1170c69d)
+          from swift-6.4.1-RELEASE_android.artifactbundle
+License:  OpenSSL AND ISC AND MIT (per Swift SDK for Android sbom.spdx.json)
+
+BoringSSL is a fork of OpenSSL. Parts of BoringSSL are covered by the OpenSSL
+license, the original SSLeay license, and the ISC license. See the upstream
+LICENSE file at https://boringssl.googlesource.com/boringssl/+/refs/heads/master/LICENSE.

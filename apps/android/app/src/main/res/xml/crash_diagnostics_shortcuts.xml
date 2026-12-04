@@ -1,0 +1,12 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="crash_diagnostics"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/crash_diagnostics_shortcut">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.silverhand.android.stage1"
+            android:targetClass="com.silverhand.android.diagnostics.CrashDiagnosticsActivity" />
+    </shortcut>
+</shortcuts>

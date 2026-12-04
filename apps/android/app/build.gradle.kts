@@ -5,6 +5,8 @@ plugins {
 System.getenv("SILVERHAND_ANDROID_RUN_ROOT")?.let {
     layout.buildDirectory.set(file(it).resolve("app-build"))
 }
+val crashDiagnosticsEnabled = providers.gradleProperty("silverhandCrashDiagnostics")
+    .map(String::toBooleanStrict).getOrElse(true)
 android {
     namespace = "com.silverhand.android"
     compileSdk = 36
@@ -12,8 +14,15 @@ android {
         applicationId = "com.silverhand.android.stage1"
         minSdk = 28
         targetSdk = 36
-        versionCode = 14
-        versionName = "0.5.2"
+        versionCode = 15
+        versionName = "0.5.3"
+        buildConfigField("boolean", "CRASH_DIAGNOSTICS", crashDiagnosticsEnabled.toString())
+        manifestPlaceholders["crashDiagnosticsEnabled"] = crashDiagnosticsEnabled.toString()
+        manifestPlaceholders["crashDiagnosticsShortcuts"] = if (crashDiagnosticsEnabled) {
+            "@xml/crash_diagnostics_shortcuts"
+        } else {
+            "@xml/crash_diagnostics_shortcuts_disabled"
+        }
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "com.silverhand.android.B1Instrumentation"
     }
@@ -43,7 +52,10 @@ android {
         }
     }
     buildTypes {
-        getByName("debug") { buildConfigField("boolean", "ACCEPTANCE", "false") }
+        getByName("debug") {
+            versionNameSuffix = "-diagnostics"
+            buildConfigField("boolean", "ACCEPTANCE", "false")
+        }
         getByName("release") {
             versionNameSuffix = "-mizuki"
             if (useMizukiSigning) signingConfig = signingConfigs.getByName("mizuki")

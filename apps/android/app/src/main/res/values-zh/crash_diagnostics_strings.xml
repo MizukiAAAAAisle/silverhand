@@ -1,0 +1,7 @@
+<resources>
+    <string name="crash_diagnostics_title">崩溃诊断</string>
+    <string name="crash_diagnostics_description">请先查看报告再决定是否分享。报告仅由您主动发起分享，不会自动上传。临时导出文件会保留在设备缓存中，直到您自行清除，或在下次打开诊断页、再次分享报告时清理超过 24 小时的旧文件。</string>
+    <string name="crash_diagnostics_shortcut">导出诊断</string>
+    <string name="crash_diagnostics_share">分享报告</string>
+    <string name="crash_diagnostics_share_failed">无法分享报告。</string>
+</resources>

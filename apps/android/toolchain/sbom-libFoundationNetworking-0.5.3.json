@@ -1,0 +1,197 @@
+{
+  "schema": "silverhand-android-foundation-networking-sbom-v2",
+  "versionTarget": "0.5.3 (versionCode 15)",
+  "tasks": [
+    "#120",
+    "#123"
+  ],
+  "toolchain": {
+    "swiftVersion": "Apple Swift version 6.4.1 (swift-6.4.1-RELEASE)\nTarget: arm64-apple-macosx15.0",
+    "swiftSdkBundle": "swift-6.4.1-RELEASE_android.artifactbundle",
+    "androidNdkHome": "android-ndk-r30",
+    "clangVersion": "Android (16134705, +pgo, -bolt, +lto, -mlgo, based on r574158c) clang version 21.0.0 (https://android.googlesource.com/toolchain/llvm-project 9f872551d3c681d06fd303b36f16ed5c274735eb)",
+    "cmakeVersion": "4.0.3",
+    "targetTriple": "aarch64-unknown-linux-android23",
+    "linkerFlags": [
+      "-fuse-ld=lld",
+      "--build-id=sha1",
+      "--no-undefined",
+      "--no-undefined-version",
+      "--version-script=sdk-exports.map",
+      "-soname libFoundationNetworking.so",
+      "-rpath $ORIGIN",
+      "-z max-page-size=16384",
+      "--no-as-needed -l_FoundationICU --as-needed"
+    ],
+    "stripCommand": "llvm-strip --strip-unneeded"
+  },
+  "sources": {
+    "swiftCorelibsFoundation": {
+      "repository": "https://github.com/swiftlang/swift-corelibs-foundation.git",
+      "tag": "swift-6.4.1-RELEASE",
+      "commit": "02cda20b92c2b222dbb500fe5e991a902757d244"
+    },
+    "curl": {
+      "repository": "https://github.com/curl/curl.git",
+      "tag": "curl-8_13_0",
+      "commit": "1c3149881769e7bd79b072e48374e4c2b3678b2f",
+      "detectedVersionString": "libcurl/8.13.0-DEV",
+      "cmakeSummary": {
+        "sslBackend": "BoringSSL",
+        "http2": false,
+        "idn": false,
+        "psl": false,
+        "brotli": false,
+        "zstd": false,
+        "libssh2": false,
+        "zlib": true,
+        "ipv6": true,
+        "threadedResolver": true,
+        "protocols": [
+          "dict", "file", "ftp", "ftps", "gopher", "gophers",
+          "http", "https", "imap", "imaps", "mqtt", "pop3",
+          "pop3s", "rtsp", "smb", "smbs", "smtp", "smtps",
+          "telnet", "tftp", "ws", "wss"
+        ],
+        "featuresBitmask": "0x5128029d"
+      }
+    },
+    "boringsslHeaders": {
+      "repository": "https://boringssl.googlesource.com/boringssl",
+      "tag": "fips-20220613",
+      "commit": "9d99d8150a51544734747c7fcbac4794e11e326b",
+      "usage": "Headers only (openssl/*.h) matching Swift SDK sbom.spdx.json; linked archives come from the Swift Android SDK bundle"
+    },
+    "patches": [
+      {
+        "path": "apps/android/toolchain/patches/pr5255-websocket-fragments.diff",
+        "sha256": "c16f93f25627fd35cd0ae92c7acf4a4ba11aadff43c114db03dce3f4e71937c2",
+        "summary": "Port of upstream Swift Foundation PR #5255 (getWebSocketMeta + cross-frame buffering on .text/.binary)"
+      },
+      {
+        "path": "apps/android/toolchain/patches/reentrancy-guard.diff",
+        "sha256": "10dbf3a4fdc1be154b50303eae2b364551895eff7cb8489108f74ed1c5b9263d",
+        "summary": "URLSession._MultiHandle callback reentrancy guard (callbackDepth + deferred pendingRemovals) and silent failed-state WebSocket frame drain"
+      },
+      {
+        "path": "apps/android/toolchain/patches/ws-drain-before-close.diff",
+        "sha256": "2485e63852da07b2ddde663733a498087ba3825315d0e89e502988c2690bc82f",
+        "summary": "Drain complete buffered WebSocket messages FIFO before surfacing peer close/error in URLSessionWebSocketTask.doPendingWork(), clear receiveBuffer on local cancel(with:reason:), and discard incomplete messageData on close/error"
+      }
+    ]
+  },
+  "embeddedStaticArchives": {
+    "libcurl.a": {
+      "origin": "rebuilt-from-curl-8_13_0",
+      "detectedVersion": "libcurl/8.13.0-DEV",
+      "sha256": "6a0aace7e0e55a628db3dc8b98c4b33712d736c20aba86dfa50ed1f639d30776",
+      "buildId": "not-applicable",
+      "sizeBytes": 12612118,
+      "replacedSdkArchive": {
+        "detectedVersion": "libcurl/8.9.1-DEV",
+        "sha256": "ea85512937fb61838a000b3885b01e26b28b3da84f1676628601565391f17381",
+        "sizeBytes": 11600498
+      }
+    },
+    "lib_CFURLSessionInterface.a": {
+      "origin": "swift-6.4.1-RELEASE_android.artifactbundle",
+      "sha256": "382a6b86c2a0040163444fc8355d6a4c88a1c223d179bc63010495c301f70919",
+      "sizeBytes": 48614
+    },
+    "libssl.a": {
+      "origin": "swift-6.4.1-RELEASE_android.artifactbundle (BoringSSL fips-20220613)",
+      "sha256": "9ea7f68c661ccda2c535759c5ea86a2869918ece4618ba04c743a2ebc308193e",
+      "sizeBytes": 6384504
+    },
+    "libcrypto.a": {
+      "origin": "swift-6.4.1-RELEASE_android.artifactbundle (BoringSSL fips-20220613)",
+      "sha256": "32d79642859a602155fcae3bc6c40be3c2e3dc4f086f543b5e1f17dc1170c69d",
+      "sizeBytes": 14795734
+    }
+  },
+  "artifacts": {
+    "stockSdk": {
+      "artifact": "swift-6.4.1-RELEASE_android.artifactbundle/swift-android/swift-resources/usr/lib/swift-aarch64/android/libFoundationNetworking.so",
+      "sha256": "74b9713459facb6fb22198ea6bad8bdede439f8949dc42d85e49df516fee5c50",
+      "buildId": "8b37dbc707e6151786b028f37c26b4119a54e29d",
+      "sizeBytes": 16498224
+    },
+    "productUnstrippedSymbolArchive": {
+      "artifact": "release-asset:libFoundationNetworking-android-arm64-0.5.3.unstripped.so",
+      "sha256": "3d12aaf0d8b0949da7d2215bb3ad48bbd6b7179af389beab5a4fdf5531e88a9d",
+      "buildId": "f094e18bec0163f8dae0520128aa38ff31d676e9",
+      "sizeBytes": 20591496
+    },
+    "productReleaseStripped": {
+      "path": "apps/android/toolchain/libFoundationNetworking-android-arm64-0.5.3.so",
+      "sha256": "e6861d54817b315bbe71cd451d80b941dbd2592ace82e3af8880341cf524e2ab",
+      "buildId": "f094e18bec0163f8dae0520128aa38ff31d676e9",
+      "sizeBytes": 4744904
+    },
+    "productSecondCleanBuildStripped": {
+      "artifact": "clean-rebuild-b:libFoundationNetworking.stripped.so",
+      "sha256": "06e06c5259fd97e1a9082abf51d2aec27414028a302a512d5ffc64f5b65c3d79",
+      "buildId": "cf79b115cf6c45cafc9d8b4a2883c39269f6652d",
+      "sizeBytes": 4744904
+    },
+    "recipeEndToEndRebuildStripped": {
+      "artifact": "recipe-rebuild-from-curl-src:libFoundationNetworking.stripped.so",
+      "sha256": "0612234d42f52f7de11d589601bddfd9cec96e7fcc50633f3508bf32436e2bfe",
+      "buildId": "446560b83e253f996d1ac4f16820ce75b0f06b00",
+      "sizeBytes": 4744904
+    }
+  },
+  "reproducibility": {
+    "byteIdenticalAcrossCleanBuilds": false,
+    "sameVersionGate": {
+      "namedSectionsComparedStripped": 42,
+      "swift5MetadataSectionsIncluded": 15,
+      "allowedNonDeterministicSectionsUnstripped": [
+        ".debug_info",
+        ".debug_names",
+        ".debug_str",
+        ".note.gnu.build-id",
+        ".swift_modhash",
+        ".symtab"
+      ],
+      "observedDiffSectionsStripped": [
+        ".note.gnu.build-id",
+        ".swift_modhash"
+      ],
+      "identicalLoadableSections": [
+        ".text",
+        ".rodata",
+        ".data",
+        ".dynsym",
+        ".dynamic"
+      ]
+    },
+    "expectedChangesFromRetiredCurl891Binary": {
+      "retiredBinarySha256": "5fc9c69fb5869038d892001e07fb5d8b53f79e6b4465105473307a283fe88383",
+      "reason": "Upgrading embedded libcurl from 8.9.1-DEV to 8.13.0 and adding patches/ws-drain-before-close.diff changes code, rodata, relocations, and relative-pointer Swift metadata tables",
+      "changedNamedSectionsCount": 29,
+      "changedNamedSections": [
+        ".bss", ".comment", ".data", ".data.rel.ro", ".dynamic", ".dynstr",
+        ".dynsym", ".eh_frame", ".eh_frame_hdr", ".gnu.version", ".got",
+        ".got.plt", ".note.gnu.build-id", ".plt", ".rela.dyn", ".rela.plt",
+        ".relro_padding", ".rodata", ".swift_modhash", ".text",
+        "swift5_assocty", "swift5_builtin", "swift5_capture", "swift5_fieldmd",
+        "swift5_protocol_conformances", "swift5_protocols", "swift5_replace",
+        "swift5_type_metadata", "swift5_typeref"
+      ]
+    }
+  },
+  "abiParity": {
+    "soname": "libFoundationNetworking.so",
+    "dtNeededCount": 20,
+    "dynamicExportsCount": 2591,
+    "cfurlsessionCurlImportsResolved": "26/26",
+    "experimentalMarkerHits": 0
+  },
+  "knownLimitations": [
+    "FIFO delivery ordering before peer close/error is guaranteed and verified under the default serial URLSession delegateQueue (URLSession.swift:234,259 sets maxConcurrentOperationCount = 1); callback execution ordering on caller-supplied concurrent delegateQueues is not verified.",
+    "When the server closes TCP without sending a WebSocket Close frame, a pre-existing race between WebSocketURLProtocol.completeTask() and delegateQueue may occasionally report CloseCode.invalid (0) in didCloseWith while task.closeCode settles to 1000; message delivery assertions are unaffected.",
+    "Embedded libcurl HTTP/2 compilation bit (CURL_VERSION_HTTP2) is false, matching the stock Swift 6.4.1 Android SDK libcurl (features bitmask 0x5128029d identical on both).",
+    "Product binary contains 0 hits of experimental WEBSOCKET_FAILED_STATE_DRAIN / count= logging."
+  ]
+}
