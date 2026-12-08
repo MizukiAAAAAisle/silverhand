@@ -70,7 +70,7 @@ export function NativeTitlebar({
   return (
     <div
       data-native-titlebar
-      className="h-(--native-bar-bottom,env(safe-area-inset-top,0px)) shrink-0"
+      className="h-(--native-bar-bottom,var(--app-safe-top,env(safe-area-inset-top,0px))) shrink-0"
     >
       <NativeTitlebarSearch nav={searchNav} titlebar={titlebar} />
     </div>

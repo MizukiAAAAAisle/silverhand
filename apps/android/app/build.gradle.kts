@@ -14,8 +14,8 @@ android {
         applicationId = "com.silverhand.android.stage1"
         minSdk = 28
         targetSdk = 36
-        versionCode = 15
-        versionName = "0.5.3"
+        versionCode = 16
+        versionName = "0.5.4"
         buildConfigField("boolean", "CRASH_DIAGNOSTICS", crashDiagnosticsEnabled.toString())
         manifestPlaceholders["crashDiagnosticsEnabled"] = crashDiagnosticsEnabled.toString()
         manifestPlaceholders["crashDiagnosticsShortcuts"] = if (crashDiagnosticsEnabled) {
