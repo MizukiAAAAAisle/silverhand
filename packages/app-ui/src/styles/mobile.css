@@ -281,7 +281,7 @@
   justify-self: end;
 }
 :where([data-layout="compact"]) .app-shell {
-  padding-top: env(safe-area-inset-top, 0px);
+  padding-top: var(--app-safe-top, env(safe-area-inset-top, 0px));
   --frame-padding: 0px;
   --pane-radius: 0px;
   --pane-border: 0;
@@ -338,7 +338,7 @@
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  padding: calc(env(safe-area-inset-top) + clamp(24px, 6dvh, 56px))
+  padding: calc(var(--app-safe-top, env(safe-area-inset-top, 0px)) + clamp(24px, 6dvh, 56px))
     max(28px, env(safe-area-inset-right, 0px)) max(20px, env(safe-area-inset-bottom))
     max(28px, env(safe-area-inset-left, 0px));
 }
@@ -641,7 +641,10 @@
   bottom: var(--dialog-viewport-bottom, 0px);
   width: 100%;
   max-width: none;
-  max-height: calc(var(--dialog-viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - 12px);
+  max-height: calc(
+    var(--dialog-viewport-height, 100dvh) - var(--app-safe-top, env(safe-area-inset-top, 0px)) -
+      12px
+  );
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -762,28 +765,30 @@
 [data-layout="compact"]
   .app-shell:not(:has(> .mobile-header))
   [data-page]:not(:has([data-native-bar-clearance])) {
-  padding-top: var(--native-bar-bottom, env(safe-area-inset-top, 0px));
+  padding-top: var(--native-bar-bottom, var(--app-safe-top, env(safe-area-inset-top, 0px)));
 }
 [data-native-bar-clearance] {
   flex-shrink: 0;
-  height: var(--native-bar-bottom, env(safe-area-inset-top, 0px));
+  height: var(--native-bar-bottom, var(--app-safe-top, env(safe-area-inset-top, 0px)));
 }
 [data-native-bar-clearance="tabs"] {
   height: calc(
-    var(--native-bar-bottom, env(safe-area-inset-top, 0px)) + var(--native-bar-tabs, 0px)
+    var(--native-bar-bottom, var(--app-safe-top, env(safe-area-inset-top, 0px))) +
+      var(--native-bar-tabs, 0px)
   );
 }
 [data-native-bar-clearance="none"] {
-  height: env(safe-area-inset-top, 0px);
+  height: var(--app-safe-top, env(safe-area-inset-top, 0px));
 }
 /* Under a native bar the page stays visible: a wash behind the status bar and
    the bar keeps them and the bar's capsules legible, so only the capsules
    read as chrome. A page without a bar washes the status bar alone. */
 /* Pane chrome under the bar (view tabs, filters) keeps its own fade below. */
 [data-pane-chrome]:has(> [data-native-bar-clearance])::before {
-  top: var(--native-bar-bottom, env(safe-area-inset-top, 0px));
+  top: var(--native-bar-bottom, var(--app-safe-top, env(safe-area-inset-top, 0px)));
   height: calc(
-    var(--pane-chrome-height, 0px) - var(--native-bar-bottom, env(safe-area-inset-top, 0px)) + 12px
+    var(--pane-chrome-height, 0px) -
+      var(--native-bar-bottom, var(--app-safe-top, env(safe-area-inset-top, 0px))) + 12px
   );
 }
 [data-pane-chrome]:has(> [data-native-bar-clearance="tabs"])::before {
@@ -793,7 +798,7 @@
   position: fixed;
   inset: 0 0 auto;
   z-index: 5;
-  height: var(--native-bar-bottom, env(safe-area-inset-top, 0px));
+  height: var(--native-bar-bottom, var(--app-safe-top, env(safe-area-inset-top, 0px)));
   /* The page colour, which compact panes take (`[data-panel]` above): a theme's
      desktop pane paper here tints the top of a white page. */
   background: linear-gradient(
@@ -808,7 +813,7 @@
   .app-shell:not(:has(> .mobile-header)):has(
     [data-page]:not([aria-hidden]) [data-native-bar-clearance="none"]
   )::before {
-  height: env(safe-area-inset-top, 0px);
+  height: var(--app-safe-top, env(safe-area-inset-top, 0px));
 }
 /* A view in front of Chat (Tasks, a preview, a panel) covers the whole pane,
    under the bar too, so the stream below never shows through the bar's glass. */
@@ -823,7 +828,7 @@
 }
 /* A side panel's find bar sits under the native bar. */
 [data-native-bar-clearance] ~ [data-thread-find] {
-  top: var(--native-bar-bottom, env(safe-area-inset-top, 0px));
+  top: var(--native-bar-bottom, var(--app-safe-top, env(safe-area-inset-top, 0px)));
 }
 /* WebKit gives a hidden scroller the base.css scrollbar gutter, which the page
    on screen draws as an overlay. A kept page would reflow 6px narrower and

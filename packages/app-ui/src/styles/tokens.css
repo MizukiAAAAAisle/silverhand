@@ -76,6 +76,12 @@
   --titlebar-sidebar-toggle-left: 78px;
   --titlebar-controls-safe-width: 138px;
   --conversation-tab-strip-height: 30px;
+  --app-safe-top: env(safe-area-inset-top, 0px);
+}
+@supports (padding-top: max(0px, 1px)) {
+  :root {
+    --app-safe-top: max(var(--safe-area-inset-top, 0px), env(safe-area-inset-top, 0px));
+  }
 }
 /* Set by the desktop shell while the window controls are hidden (macOS full
    screen). The reserved inset collapses and the sidebar toggle sits centred

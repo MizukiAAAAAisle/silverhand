@@ -221,7 +221,7 @@ export function CreateTaskChannelPicker({
           aria-describedby={undefined}
           style={{
             height:
-              "min(560px, calc(var(--dialog-viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - 12px))",
+              "min(560px, calc(var(--dialog-viewport-height, 100dvh) - var(--app-safe-top, env(safe-area-inset-top, 0px)) - 12px))",
           }}
           onOpenAutoFocus={(event) => {
             event.preventDefault();

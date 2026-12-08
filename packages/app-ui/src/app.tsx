@@ -205,7 +205,8 @@ export function App({
  * `width: calc(100% - var(--mobile-offset-left) * 2)`, which breaks on an
  * unset var.
  */
-const TOAST_TOP = "calc(var(--titlebar-height) + env(safe-area-inset-top, 0px) + 8px)";
+const TOAST_TOP =
+  "calc(var(--titlebar-height) + var(--app-safe-top, env(safe-area-inset-top, 0px)) + 8px)";
 const TOAST_OFFSET = {
   top: TOAST_TOP,
   right: "12px",
