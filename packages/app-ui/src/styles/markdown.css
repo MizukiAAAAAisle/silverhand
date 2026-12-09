@@ -512,16 +512,6 @@
   animation: msg-jump-flash 3s ease-in-out;
 }
 
-.markdown-body .search-hit {
-  background-color: var(--search-hit-bg, #fff3a6);
-  color: var(--search-hit-text, #0a0a0a);
-  border-radius: 0;
-  padding: 0 1px;
-}
-[data-search-active] .markdown-body .search-hit {
-  background-color: var(--search-hit-bg-active, #ffde5c);
-}
-
 /* The own bubble is a saturated fill, so everything written inside it is
    re-inked white: the theme's ink, accent and reference colours would vanish
    into the blue or fight it. Code blocks keep their own island ground. */

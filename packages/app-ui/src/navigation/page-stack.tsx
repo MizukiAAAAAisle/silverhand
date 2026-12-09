@@ -30,6 +30,7 @@ import {
 import { useLocale } from "@/lib/i18n";
 
 const PageLive = createContext(true);
+const PageSettled = createContext(true);
 
 /** Whether this subtree is the page on screen. A kept page stays mounted, so
  * its effects keep running: `PageStack` cuts off only its navigation, leave
@@ -38,6 +39,13 @@ const PageLive = createContext(true);
  * false. */
 export function usePageLive(): boolean {
   return useContext(PageLive);
+}
+
+/** Whether this page is live on screen and not currently moving in a push,
+ * back, or edge-swipe transform. Useful for actions that read final screen
+ * geometry (such as programmatic input focus on iOS WKWebView). */
+export function usePageSettled(): boolean {
+  return useContext(PageSettled);
 }
 
 type Kept = { location: Location; element: ReactNode };
@@ -254,6 +262,7 @@ export function PageStack({ children }: { children: ReactNode }) {
     >
       {entries.map(([id, entry]) => {
         const live = !compact || id === page;
+        const settled = live && !moving && !dragging;
         return (
           <PageFrame
             key={compact ? (keys.current.alias.get(id) ?? id) : id}
@@ -262,6 +271,7 @@ export function PageStack({ children }: { children: ReactNode }) {
             location={live ? location : entry.location}
             navigationType={live ? navigationType : ("POP" as NavigationType)}
             live={live}
+            settled={settled}
             shown={live || id === shownPair?.top || id === shownPair?.under}
             raised={id === shownPair?.top}
             stacked={compact}
@@ -295,6 +305,7 @@ const PageFrame = memo(function PageFrame({
   location,
   navigationType,
   live,
+  settled,
   shown,
   raised,
   stacked,
@@ -305,6 +316,7 @@ const PageFrame = memo(function PageFrame({
   location: Location;
   navigationType: NavigationType;
   live: boolean;
+  settled: boolean;
   shown: boolean;
   raised: boolean;
   stacked: boolean;
@@ -352,7 +364,9 @@ const PageFrame = memo(function PageFrame({
       <NavigationContext.Provider value={driver}>
         <NavigationReaderContext.Provider value={reader}>
           <PageLive.Provider value={live}>
-            <LocationContext.Provider value={value}>{children}</LocationContext.Provider>
+            <PageSettled.Provider value={settled}>
+              <LocationContext.Provider value={value}>{children}</LocationContext.Provider>
+            </PageSettled.Provider>
           </PageLive.Provider>
         </NavigationReaderContext.Provider>
       </NavigationContext.Provider>

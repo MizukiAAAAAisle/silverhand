@@ -70,8 +70,7 @@ interface ChatSidebarProps {
    *  appear unselected and the Saved entry highlights instead. */
   savedActive: boolean;
   onSelectSaved: () => void;
-  /** Dedicated global search view under the chat section. */
-  searchActive: boolean;
+  /** Compact mobile Chats native bar Search entry. */
   onSelectSearch: () => void;
   /** Live count from the saved-messages query cache. Pass undefined
    *  on first paint (before the query resolves) so the badge stays
@@ -217,8 +216,6 @@ export const ChatSidebar = memo(function ChatSidebar(props: ChatSidebarProps): J
                   actions={
                     native.active ? null : (
                       <RecentActions
-                        searchActive={props.searchActive}
-                        onSelectSearch={props.onSelectSearch}
                         savedActive={props.savedActive}
                         onSelectSaved={props.onSelectSaved}
                         savedCount={props.savedCount}
@@ -232,14 +229,6 @@ export const ChatSidebar = memo(function ChatSidebar(props: ChatSidebarProps): J
                 {native.active ? null : <TouchEntryRow {...props} />}
                 {native.active ? null : (
                   <div data-sidebar-entry-list className="mb-3 space-y-1">
-                    <SidebarNavigationButton
-                      onClick={props.onSelectSearch}
-                      active={props.searchActive}
-                    >
-                      <SearchIcon className="size-4" />
-                      <span>{t("common.search")}</span>
-                    </SidebarNavigationButton>
-
                     <SidebarNavigationButton
                       onClick={props.onSelectSaved}
                       active={props.savedActive}
@@ -319,10 +308,8 @@ export const ChatSidebar = memo(function ChatSidebar(props: ChatSidebarProps): J
   );
 });
 
-/** Search and Saved sit directly at the trailing end of the Recent filter row. */
+/** Saved sits directly at the trailing end of the Recent filter row. */
 function RecentActions(props: {
-  searchActive: boolean;
-  onSelectSearch: () => void;
   savedActive: boolean;
   onSelectSaved: () => void;
   savedCount: number | undefined;
@@ -334,18 +321,6 @@ function RecentActions(props: {
 
   return (
     <div className="flex shrink-0 items-center">
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        aria-label={t("common.search")}
-        title={t("common.search")}
-        aria-pressed={props.searchActive}
-        onClick={props.onSelectSearch}
-        className={cn(props.searchActive && "bg-bg-hover text-text-primary")}
-      >
-        <SearchIcon className="size-4" />
-      </Button>
       <Button
         type="button"
         variant="ghost"
@@ -368,24 +343,13 @@ interface SidebarNavigationButtonProps {
 }
 
 /**
- * The open iPhone Duo, which has no titlebar, takes the three entries as one
- * row: a grey field that reads as a search input (the titlebar search's fill)
- * but opens the search page, and one glass capsule with Saved and Archived as
- * icons. Round ends sit easily under the display's rounded corner. Only
+ * The open iPhone Duo (which carries Search on its vertical native bar) shows
+ * Saved and Archived in one glass capsule at the top of the sidebar. Only
  * vertical-bar.css shows it, in place of the list of entries.
  */
 function TouchEntryRow(props: ChatSidebarProps): JSX.Element {
   return (
     <div data-sidebar-entries className="mb-3 hidden items-center gap-2 pl-2">
-      <button
-        type="button"
-        onClick={props.onSelectSearch}
-        aria-pressed={props.searchActive}
-        className="flex h-11 min-w-0 flex-1 items-center gap-1.5 rounded-full bg-text-primary/10 px-3 text-left text-text-muted aria-pressed:text-text-primary"
-      >
-        <SearchIcon className="size-4.5 shrink-0" />
-        <span className="truncate text-base">{t("common.search")}</span>
-      </button>
       <div className="glass-surface flex h-11 shrink-0 items-center rounded-full px-0.5">
         <button
           type="button"

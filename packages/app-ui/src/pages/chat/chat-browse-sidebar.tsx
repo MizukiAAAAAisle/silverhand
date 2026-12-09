@@ -109,7 +109,6 @@ export function ChatBrowseSidebar({
       onCreateWorkspace={createWorkspace}
       savedActive={view === "saved"}
       onSelectSaved={selectSaved}
-      searchActive={view === "search"}
       onSelectSearch={selectSearch}
       savedCount={savedItems?.length}
       onOpenThread={openThread}
