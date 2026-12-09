@@ -6,17 +6,20 @@ from pathlib import Path
 from urllib.parse import quote
 import re
 import subprocess
+import sys
 import time
 
 
 MANIFEST = "android-release.json"
 CHECKSUMS = "SHA256SUMS.txt"
+CHANGELOG_DIR = Path("changelog/android")
 PACKAGE = "com.silverhand.android.stage1"
 DEBUG_CERT = "0cc22c9aea95ac706d9afe6b10af9f419c4160ba8d246047fb23d058fde7a40a"
 TAG = re.compile(r"android-v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)-mizuki")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 DRAFT_PREFIX = "<!-- android-mizuki-candidate "
 DRAFT_MARKER = re.compile(r"^<!-- android-mizuki-candidate sha256:[0-9a-f]{64} versionCode=([1-9][0-9]{0,9}) -->$", re.M)
+TEMPLATE_NOTES = re.compile(r"^Android APK,\s*versionCode\s+[0-9]+\.\s*See\s+SHA256SUMS\.txt\.?$", re.I)
 
 
 def require(condition, message):
@@ -32,6 +35,33 @@ def digest(path):
 def apk_name(version):
     """Asset name carries the release version: silverhand-mizuki-0.5.2.apk."""
     return f"silverhand-mizuki-{version.removesuffix('-mizuki')}.apk"
+
+
+def changelog_path(version, changelog_dir=CHANGELOG_DIR):
+    """Release notes path carries the bare semver: changelog/android/0.5.4.md."""
+    bare = version.removesuffix("-mizuki")
+    return Path(changelog_dir) / f"{bare}.md"
+
+
+def load_release_notes(version, changelog_dir=CHANGELOG_DIR):
+    """Load and validate non-empty, non-template release notes for an Android version."""
+    bare = version.removesuffix("-mizuki")
+    rel = f"changelog/android/{bare}.md"
+    path = changelog_path(version, changelog_dir)
+    require(path.is_file() and not path.is_symlink(), f"缺少 {rel}")
+    text = path.read_text(encoding="utf-8").replace("\r\n", "\n").strip()
+    require(bool(text), f"缺少 {rel}（文件为空）")
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    require(all(not line.startswith(DRAFT_PREFIX) for line in lines),
+            f"{rel} 不能包含候选草稿标记 {DRAFT_PREFIX.strip()}")
+    substantive = [
+        line for line in lines
+        if not TEMPLATE_NOTES.fullmatch(line) and not line.startswith("<!--") and not line.startswith("#")
+    ]
+    collapsed = re.sub(r"\s+", " ", " ".join(substantive)).strip()
+    require(bool(substantive) and not TEMPLATE_NOTES.fullmatch(collapsed),
+            f"缺少 {rel}（仅含模板句或空标题，缺少实际变更说明）")
+    return text
 
 
 def result(*command):
@@ -119,6 +149,15 @@ def create_draft(repo, tag, title, notes):
     return created
 
 
+def update_draft_body(repo, release_id, notes):
+    """Keep an existing draft's body aligned with the validated release notes + marker."""
+    updated = json.loads(result("gh", "api", "--method", "PATCH", f"repos/{repo}/releases/{release_id}",
+                                "-f", f"body={notes}"))
+    require(updated.get("id") == release_id and updated.get("draft") is True,
+            "Updated release is not the requested draft")
+    return updated
+
+
 def release_by_id(repo, release_id):
     return json.loads(result("gh", "api", f"repos/{repo}/releases/{release_id}"))
 
@@ -183,21 +222,26 @@ def verified_assets(draft, expected):
     return uploaded
 
 
-def publish(directory, candidate, repo):
+def publish(directory, candidate, repo, changelog_dir=CHANGELOG_DIR):
     tag = candidate["tag"]
+    release_notes = load_release_notes(candidate["versionName"], changelog_dir)
     assets = (apk_name(candidate["versionName"]), CHECKSUMS, MANIFEST)
     expected = {name: "sha256:" + digest(directory / name) for name in assets}
     # Bind the draft to the original run/attempt and APK before uploading any assets.
     marker = f"{DRAFT_PREFIX}{expected[MANIFEST]} versionCode={candidate['versionCode']} -->"
+    notes = f"{release_notes}\n\n{marker}"
     check_remote_tag(repo, candidate)
     history = releases(repo)
     draft = find_draft(history, tag, marker)
     check_version_history(repo, candidate, history)
     if draft is None:
-        notes = f"Android APK, versionCode {candidate['versionCode']}. See SHA256SUMS.txt.\n\n{marker}"
         created = create_draft(repo, tag, f"Android {candidate['versionName']}", notes)
         draft = find_draft([created], tag, marker)
         require(draft is not None, "Created draft does not carry this candidate marker")
+    elif (draft.get("body") or "").replace("\r\n", "\n") != notes:
+        updated = update_draft_body(repo, draft["id"], notes)
+        draft = find_draft([updated], tag, marker)
+        require(draft is not None, "Updated draft does not carry this candidate marker")
     present = verified_assets(draft, expected)
     missing = [directory / name for name in expected if name not in present]
     for path in missing:
@@ -226,6 +270,9 @@ def publish(directory, candidate, repo):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--check-notes":
+        load_release_notes(sys.argv[2])
+        sys.exit(0)
     directory = Path("signed")
     try:
         candidate = validate_candidate(directory, os.environ)
