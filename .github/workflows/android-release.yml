@@ -63,7 +63,9 @@ jobs:
             fi
             [[ "$tag_sha" == "$commit" ]]
             git merge-base --is-ancestor "$commit" refs/remotes/origin/main
-            echo "version=${GITHUB_REF_NAME#android-v}" >> "$GITHUB_OUTPUT"
+            version="${GITHUB_REF_NAME#android-v}"
+            python3 scripts/ci/android-release.py --check-notes "$version"
+            echo "version=$version" >> "$GITHUB_OUTPUT"
           else
             [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$OPERATION" == candidate ]]
           fi
@@ -242,7 +244,9 @@ jobs:
         with:
           ref: ${{ needs.ref.outputs.commit }}
           persist-credentials: false
-          sparse-checkout: scripts/ci/android-release.py
+          sparse-checkout: |
+            scripts/ci/android-release.py
+            changelog/android/
           sparse-checkout-cone-mode: false
       - name: Resolve and verify the candidate run
         env:
