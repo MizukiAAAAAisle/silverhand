@@ -266,4 +266,109 @@ describe("attention cold-start invalidation convergence (#3232)", () => {
       unsub();
     }
   });
+
+  it("never enters error state when cancelling an in-flight cold read on notification", async () => {
+    const qc = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false, refetchOnWindowFocus: false, staleTime: Infinity },
+      },
+    });
+    const fetches: Deferred<WorkspaceAttentionModesDto>[] = [];
+    const observer = new QueryObserver<WorkspaceAttentionModesDto>(qc, {
+      queryKey: attentionModesKey(WS),
+      queryFn: () => {
+        const d = deferred<WorkspaceAttentionModesDto>();
+        fetches.push(d);
+        return d.promise;
+      },
+    });
+    const errorSnapshots: Array<{ status: string; isError: boolean; error: unknown }> = [];
+    const unsub = observer.subscribe((result) => {
+      if (result.isError || result.error !== null) {
+        errorSnapshots.push({
+          status: result.status,
+          isError: result.isError,
+          error: result.error,
+        });
+      }
+    });
+
+    try {
+      expect(fetches).toHaveLength(1);
+      expect(observer.getCurrentResult().isError).toBe(false);
+
+      applyAttentionFrame(qc, event("notification", {}), true);
+      expect(observer.getCurrentResult().isError).toBe(false);
+      await flushMicrotasks();
+
+      expect(fetches).toHaveLength(2);
+      expect(observer.getCurrentResult().isError).toBe(false);
+      expect(observer.getCurrentResult().error).toBeNull();
+
+      fetches[0]!.resolve(modesPayload(0));
+      await flushMicrotasks();
+      expect(observer.getCurrentResult().isError).toBe(false);
+
+      fetches[1]!.resolve(modesPayload(1));
+      await flushMicrotasks();
+      expect(observer.getCurrentResult().isError).toBe(false);
+      expect(observer.getCurrentResult().error).toBeNull();
+      expect(observer.getCurrentResult().data?.channels[0]?.directed_unread_count).toBe(1);
+      expect(errorSnapshots).toEqual([]);
+    } finally {
+      unsub();
+    }
+  });
+
+  it("cancels and rolls back the cold read before starting the invalidated refetch", async () => {
+    const qc = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false, refetchOnWindowFocus: false, staleTime: Infinity },
+      },
+    });
+    const timeline: string[] = [];
+    const fetches: Deferred<WorkspaceAttentionModesDto>[] = [];
+    let fetchCount = 0;
+    const observer = new QueryObserver<WorkspaceAttentionModesDto>(qc, {
+      queryKey: attentionModesKey(WS),
+      queryFn: ({ signal }) => {
+        const index = ++fetchCount;
+        timeline.push(`fetch-${index}:start`);
+        signal.addEventListener("abort", () => {
+          timeline.push(`fetch-${index}:aborted`);
+        });
+        const d = deferred<WorkspaceAttentionModesDto>();
+        fetches.push(d);
+        return d.promise;
+      },
+    });
+    const states: Array<{ status: string; fetchStatus: string; isError: boolean }> = [];
+    const unsub = observer.subscribe((result) => {
+      states.push({
+        status: result.status,
+        fetchStatus: result.fetchStatus,
+        isError: result.isError,
+      });
+    });
+
+    try {
+      expect(fetchCount).toBe(1);
+      expect(timeline).toEqual(["fetch-1:start"]);
+
+      applyAttentionFrame(qc, event("notification", {}), true);
+      await flushMicrotasks();
+
+      expect(fetchCount).toBe(2);
+      expect(timeline).toEqual(["fetch-1:start", "fetch-1:aborted", "fetch-2:start"]);
+      expect(states.some((s) => s.fetchStatus === "idle" && s.status === "pending")).toBe(true);
+      expect(states.every((s) => !s.isError)).toBe(true);
+
+      fetches[1]!.resolve(modesPayload(1));
+      await flushMicrotasks();
+      expect(observer.getCurrentResult().data?.channels[0]?.directed_unread_count).toBe(1);
+      expect(observer.getCurrentResult().isError).toBe(false);
+    } finally {
+      unsub();
+    }
+  });
 });
