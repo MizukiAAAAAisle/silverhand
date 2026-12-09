@@ -11,6 +11,7 @@ describe("navigation targets", () => {
     ["/chat/w/w/c/c", "/chat"],
     ["/chat/saved", "/chat"],
     ["/chat/search", "/chat"],
+    ["/chat/search?conversation=c1&scopeLabel=general&scopeKind=channel", "/chat"],
     ["/activity/d/c", "/activity"],
     ["/members/u/person", "/members"],
     ["/settings?settingsSection=archived", "/settings"],

@@ -216,6 +216,7 @@ export const ChatSidebar = memo(function ChatSidebar(props: ChatSidebarProps): J
                   actions={
                     native.active ? null : (
                       <RecentActions
+                        onSelectSearch={props.fill ? props.onSelectSearch : undefined}
                         savedActive={props.savedActive}
                         onSelectSaved={props.onSelectSaved}
                         savedCount={props.savedCount}
@@ -229,6 +230,13 @@ export const ChatSidebar = memo(function ChatSidebar(props: ChatSidebarProps): J
                 {native.active ? null : <TouchEntryRow {...props} />}
                 {native.active ? null : (
                   <div data-sidebar-entry-list className="mb-3 space-y-1">
+                    {props.fill ? (
+                      <SidebarNavigationButton onClick={props.onSelectSearch} active={false}>
+                        <SearchIcon className="size-4" />
+                        <span>{t("common.search")}</span>
+                      </SidebarNavigationButton>
+                    ) : null}
+
                     <SidebarNavigationButton
                       onClick={props.onSelectSaved}
                       active={props.savedActive}
@@ -308,8 +316,11 @@ export const ChatSidebar = memo(function ChatSidebar(props: ChatSidebarProps): J
   );
 });
 
-/** Saved sits directly at the trailing end of the Recent filter row. */
+/** Saved sits directly at the trailing end of the Recent filter row; compact
+ *  layouts without a native bar (Android / compact web) also keep a direct
+ *  Search icon beside it because TitlebarSearch is wide-only. */
 function RecentActions(props: {
+  onSelectSearch?: () => void;
   savedActive: boolean;
   onSelectSaved: () => void;
   savedCount: number | undefined;
@@ -321,6 +332,18 @@ function RecentActions(props: {
 
   return (
     <div className="flex shrink-0 items-center">
+      {props.onSelectSearch ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-label={t("common.search")}
+          title={t("common.search")}
+          onClick={props.onSelectSearch}
+        >
+          <SearchIcon className="size-4" />
+        </Button>
+      ) : null}
       <Button
         type="button"
         variant="ghost"
