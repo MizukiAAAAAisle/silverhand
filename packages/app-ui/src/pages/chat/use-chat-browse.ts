@@ -2,10 +2,6 @@ import { useEffect, useState } from "react";
 import { useRouteState } from "@/router";
 import { SAVED_FILTER_DEFAULT, type SavedFilterState } from "@/pages/chat/saved-list-view";
 import { SEARCH_FILTER_DEFAULT, type SearchFilterState } from "@/pages/chat/search-panel";
-import {
-  ARCHIVED_FILTER_DEFAULT,
-  type ArchivedFilterState,
-} from "@/pages/chat/archived-channels-panel";
 import { senderFilterFromParam } from "@/features/search/sender-filter-select";
 
 /** Session filters survive presentation changes; URL seeds remain one-way. */
@@ -37,15 +33,10 @@ export function useChatBrowse() {
     });
   }, [route.chatView, seedReset, seedWorkspace, seedSender]);
 
-  const [archivedFilter, setArchivedFilter] =
-    useState<ArchivedFilterState>(ARCHIVED_FILTER_DEFAULT);
-
   return {
     savedFilter,
     setSavedFilter,
     searchFilter,
     setSearchFilter,
-    archivedFilter,
-    setArchivedFilter,
   };
 }

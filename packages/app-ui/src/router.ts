@@ -69,7 +69,6 @@ export const routes = {
     return qs ? `/chat/search?${qs}` : "/chat/search";
   },
   chatSaved: () => "/chat/saved",
-  chatArchived: () => "/chat/archived",
   chatWorkspace: (workspaceId: string) => `/chat/w/${workspaceId}`,
   chatChannel: (workspaceId: string, channelId: string) => `/chat/w/${workspaceId}/c/${channelId}`,
   /**
@@ -145,7 +144,6 @@ export const routePatterns = {
   chatHumanDirectDraft: "/chat/d/new/human/:userId",
   chatDirect: "/chat/d/:conversationId",
   chatWorkspace: "/chat/w/:workspaceId",
-  chatArchived: "/chat/archived",
   chatSearch: "/chat/search",
   chatSaved: "/chat/saved",
   chat: "/chat",
@@ -161,7 +159,7 @@ export const routePatterns = {
   me: "/me",
 } as const;
 
-export type ChatView = "channel" | "saved" | "search" | "archived";
+export type ChatView = "channel" | "saved" | "search";
 
 /**
  * Resolved view of the current URL. Components read this instead of
@@ -316,9 +314,7 @@ export function parseRouteState(pathname: string, search: string): RouteState {
     ? "saved"
     : pathname.startsWith("/chat/search")
       ? "search"
-      : pathname.startsWith("/chat/archived")
-        ? "archived"
-        : "channel";
+      : "channel";
 
   return {
     section,
@@ -635,7 +631,6 @@ export function useNav() {
       toChat: () => navigate({ kind: "section", tab: "chat" }),
       toChatSearch: (seed?: Parameters<typeof routes.chatSearch>[0]) => go(routes.chatSearch(seed)),
       toChatSaved: () => go(routes.chatSaved()),
-      toChatArchived: () => go(routes.chatArchived()),
       toActivity: () => navigate({ kind: "section", tab: "activity" }),
       toWorkspace: (id: string) => go(routes.chatWorkspace(id)),
       toChannel: (workspaceId: string, conversationId: string) =>
