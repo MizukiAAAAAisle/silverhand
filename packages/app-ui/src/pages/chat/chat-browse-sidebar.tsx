@@ -58,7 +58,6 @@ export function ChatBrowseSidebar({
   );
   const createWorkspace = useEventCallback(() => actions.setCreateWorkspaceOpen(true));
   const selectSaved = useEventCallback(() => nav.toChatSaved());
-  const selectArchived = useEventCallback(() => nav.toChatArchived());
   const selectSearch = useEventCallback(() => nav.toChatSearch());
   const openThread = useEventCallback(
     (target: {
@@ -110,8 +109,6 @@ export function ChatBrowseSidebar({
       onCreateWorkspace={createWorkspace}
       savedActive={view === "saved"}
       onSelectSaved={selectSaved}
-      archivedActive={view === "archived"}
-      onSelectArchived={selectArchived}
       searchActive={view === "search"}
       onSelectSearch={selectSearch}
       savedCount={savedItems?.length}
