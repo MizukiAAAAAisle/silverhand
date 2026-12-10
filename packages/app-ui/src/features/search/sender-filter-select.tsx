@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import * as Select from "@radix-ui/react-select";
-import { ChevronDownIcon, SearchIcon } from "@/icons";
+import { ChevronDownIcon, UserIcon } from "@/icons";
 import type { AgentDto, UserDto } from "@silverhand/shared";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { UserAvatar } from "@/components/user-avatar";
@@ -13,7 +13,9 @@ import {
   FilterSelectItem,
   FILTER_SELECT_TRIGGER_CLASS,
   FILTER_SELECT_CONTENT_CLASS,
+  SEARCH_FILTER_TRIGGER_CLASS,
 } from "@/components/ui/filter-select";
+import { cn } from "@/lib/cn";
 import {
   formatUserDisplayName,
   getCurrentUserId,
@@ -96,6 +98,9 @@ export function SenderFilterSelect({
   userResolver,
   onChange,
   ariaLabel = t("search.senderFilter"),
+  variant = "default",
+  triggerClassName,
+  contentClassName,
 }: {
   value: SenderFilterValue;
   agents: AgentDto[];
@@ -103,6 +108,9 @@ export function SenderFilterSelect({
   userResolver: UserNameResolver;
   onChange: (value: SenderFilterValue) => void;
   ariaLabel?: string;
+  variant?: "default" | "search";
+  triggerClassName?: string;
+  contentClassName?: string;
 }): JSX.Element {
   const agentAvatarUrls = useAgentAvatarObjectUrls(agents);
   const userAvatarUrls = useUserAvatarObjectUrls(users);
@@ -122,15 +130,28 @@ export function SenderFilterSelect({
     return copy;
   }, [users, viewerId]);
 
+  const isSearch = variant === "search";
+
   return (
     <Select.Root value={value} onValueChange={(v) => onChange(v as SenderFilterValue)}>
-      <Select.Trigger aria-label={ariaLabel} className={FILTER_SELECT_TRIGGER_CLASS}>
+      <Select.Trigger
+        aria-label={ariaLabel}
+        data-search-filter={isSearch ? "" : undefined}
+        data-filter-trigger={isSearch ? "" : undefined}
+        data-filtered={isSearch && value !== "all" ? "" : undefined}
+        className={cn(
+          isSearch ? SEARCH_FILTER_TRIGGER_CLASS : FILTER_SELECT_TRIGGER_CLASS,
+          triggerClassName,
+        )}
+      >
         <span className="flex min-w-0 items-center gap-1.5">
           {selected.icon}
           <span className="truncate">{selected.label}</span>
         </span>
         <Select.Icon>
-          <ChevronDownIcon className="size-3.5 text-text-muted" />
+          <ChevronDownIcon
+            className={cn("size-3.5 shrink-0", isSearch ? "opacity-65" : "text-text-muted")}
+          />
         </Select.Icon>
       </Select.Trigger>
       <Select.Portal>
@@ -138,10 +159,10 @@ export function SenderFilterSelect({
           position="popper"
           sideOffset={4}
           data-dropdown-frame
-          className={FILTER_SELECT_CONTENT_CLASS}
+          className={cn(FILTER_SELECT_CONTENT_CLASS, contentClassName)}
         >
           <Select.Viewport className="p-1">
-            <FilterSelectItem value="all" icon={<SearchIcon className="size-3.5" />}>
+            <FilterSelectItem value="all" icon={<UserIcon className="size-3.5" />}>
               {t("search.allSenders")}
             </FilterSelectItem>
             <Select.Group>
@@ -304,5 +325,8 @@ function senderFilterLabel(
       ),
     };
   }
-  return { label: t("search.allSenders"), icon: <SearchIcon className="size-3.5" /> };
+  return {
+    label: t("search.allSenders"),
+    icon: <UserIcon className="size-3.5 shrink-0 opacity-70" />,
+  };
 }

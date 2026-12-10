@@ -11,7 +11,9 @@ import {
   FilterSelectItem,
   FILTER_SELECT_TRIGGER_CLASS,
   FILTER_SELECT_CONTENT_CLASS,
+  SEARCH_FILTER_TRIGGER_CLASS,
 } from "@/components/ui/filter-select";
+import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 
 /**
@@ -40,6 +42,9 @@ export function WorkspaceFilterSelect({
   allIcon,
   showArchivedSuffix = false,
   ariaLabel = t("workspaces.projectFilter"),
+  variant = "default",
+  triggerClassName,
+  contentClassName,
 }: {
   value: WorkspaceFilterValue;
   /** Full list — every workspace the viewer can see is offered. */
@@ -51,6 +56,9 @@ export function WorkspaceFilterSelect({
   /** Tag rows whose workspace is itself archived (Archived panel). */
   showArchivedSuffix?: boolean;
   ariaLabel?: string;
+  variant?: "default" | "search";
+  triggerClassName?: string;
+  contentClassName?: string;
 }): JSX.Element {
   const { data: agents = [] } = useAgents();
   // Every visible workspace is offered: the `kind === 'regular' || kind ===
@@ -70,15 +78,28 @@ export function WorkspaceFilterSelect({
     allIcon,
   );
 
+  const isSearch = variant === "search";
+
   return (
     <Select.Root value={value} onValueChange={(v) => onChange(v as WorkspaceFilterValue)}>
-      <Select.Trigger aria-label={ariaLabel} className={FILTER_SELECT_TRIGGER_CLASS}>
+      <Select.Trigger
+        aria-label={ariaLabel}
+        data-search-filter={isSearch ? "" : undefined}
+        data-filter-trigger={isSearch ? "" : undefined}
+        data-filtered={isSearch && value !== "all" ? "" : undefined}
+        className={cn(
+          isSearch ? SEARCH_FILTER_TRIGGER_CLASS : FILTER_SELECT_TRIGGER_CLASS,
+          triggerClassName,
+        )}
+      >
         <span className="flex min-w-0 items-center gap-1.5">
           {selected.icon}
           <span className="truncate">{selected.label}</span>
         </span>
         <Select.Icon>
-          <ChevronDownIcon className="size-3.5 text-text-muted" />
+          <ChevronDownIcon
+            className={cn("size-3.5 shrink-0", isSearch ? "opacity-65" : "text-text-muted")}
+          />
         </Select.Icon>
       </Select.Trigger>
       <Select.Portal>
@@ -86,7 +107,7 @@ export function WorkspaceFilterSelect({
           position="popper"
           sideOffset={4}
           data-dropdown-frame
-          className={FILTER_SELECT_CONTENT_CLASS}
+          className={cn(FILTER_SELECT_CONTENT_CLASS, contentClassName)}
         >
           <Select.Viewport className="p-1">
             <FilterSelectItem value="all" icon={allIcon}>

@@ -28,4 +28,8 @@ export const search = {
   recent: "Recent",
   private: "Private",
   showingSome: "Showing {shown} of {total}. Refine the name to find more.",
+  removeScope: "Remove scope filter",
+  clearFilters: "Reset",
+  clearSearch: "Clear search",
+  thread: "Thread",
 } as const;
