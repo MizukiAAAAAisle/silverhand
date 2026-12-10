@@ -24,7 +24,7 @@ import type { ConversationPaneCapabilities } from "@/features/conversations/pane
 import { t } from "@/lib/i18n";
 
 const TITLE_CLASS =
-  "min-w-0 truncate font-serif text-base leading-4.5 font-semibold text-text-primary";
+  "min-w-0 truncate font-serif text-base leading-5 font-semibold text-text-primary";
 
 /** Both header arms — the channel `#` and the DM avatar — share this one box edge
  *  so switching conversation kind never resizes the identity. */
