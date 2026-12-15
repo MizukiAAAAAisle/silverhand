@@ -216,3 +216,7 @@
 [data-theme="studio-light"] [data-modal-shell] {
   border-width: 0;
 }
+
+[data-theme="studio-light"] [data-offline-secondary-action] {
+  border-color: var(--border);
+}

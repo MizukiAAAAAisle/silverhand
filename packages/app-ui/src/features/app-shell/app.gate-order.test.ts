@@ -13,10 +13,13 @@ import type { BackendUnreachable, SetupRequired, ViewerState } from "../session/
 // that does NOT depend on user-facing wording or iconography, so copy
 // edits never break this pin (the whole point of the rewrite).
 //
-//   - Unreachable: the login form with the connection message it echoes.
+//   - Connecting skeleton: `data-gate="connecting"` with zero form/input tags.
+//   - Unreachable: `data-gate="backend-unreachable"` with zero form/input tags.
 //   - Registration gate: the email + password form fields, with the
 //     `autocomplete` mode distinguishing signup (new-password) from
 //     login (current-password).
+const SIG_CONNECTING_GATE = 'data-gate="connecting"';
+const SIG_UNREACHABLE_GATE = 'data-gate="backend-unreachable"';
 const SIG_REG_EMAIL_FIELD = 'type="email"';
 const SIG_REG_PASSWORD_FIELD = 'type="password"';
 const SIG_REG_SIGNUP_AUTOCOMPLETE = 'autoComplete="new-password"';
@@ -119,23 +122,31 @@ afterEach(() => {
 });
 
 describe("app.tsx gate ordering (D4.a Commit 6 part 2)", () => {
-  it("loading branch: viewer.data is undefined → no gate renders", async () => {
+  it("loading branch: viewer.data is undefined → renders quiet connecting skeleton with no input/form", async () => {
     const html = await renderApp(undefined);
-    // Neither gate's structural signal should be present while loading.
+    expect(html).toContain(SIG_CONNECTING_GATE);
     expect(html).not.toContain(SIG_REG_EMAIL_FIELD);
+    expect(html).not.toMatch(/<input\b/i);
+    expect(html).not.toMatch(/<form\b/i);
   });
 
-  it("backend_unreachable branch: the login page reports the connection and keeps the server row", async () => {
+  it("backend_unreachable branch: renders offline gate with zero input/form and keeps server switch action", async () => {
     const viewer: BackendUnreachable = {
       backend_unreachable: true,
       server_url: "https://down.example.test",
       message: "connect ECONNREFUSED 127.0.0.1:443",
     };
     const html = await renderApp(viewer);
-    expect(html).toContain("ECONNREFUSED");
-    expect(html).toContain(SIG_REG_LOGIN_AUTOCOMPLETE);
-    expect(html).not.toContain(SIG_REG_SIGNUP_AUTOCOMPLETE);
+    expect(html).toContain(SIG_UNREACHABLE_GATE);
+    expect(html).toContain("down.example.test");
+    expect(html).toContain("data-offline-retry=");
     expect(html).toContain('aria-label="Change server"');
+    // Anti-misidentification guard (#136): default offline DOM must never render login/form inputs.
+    expect(html).not.toMatch(/<input\b/i);
+    expect(html).not.toMatch(/<form\b/i);
+    expect(html).not.toContain(SIG_REG_EMAIL_FIELD);
+    expect(html).not.toContain(SIG_REG_LOGIN_AUTOCOMPLETE);
+    expect(html).not.toContain(SIG_REG_SIGNUP_AUTOCOMPLETE);
   });
 
   it("registration_required (signup enabled) branch: RegistrationGate renders the signup form", async () => {
@@ -149,8 +160,7 @@ describe("app.tsx gate ordering (D4.a Commit 6 part 2)", () => {
     // Signup mode wires the password field(s) to the new-password
     // autocomplete; login mode would use current-password.
     expect(html).toContain(SIG_REG_SIGNUP_AUTOCOMPLETE);
-    // The unreachable gate must NOT appear when registration is the
-    // intended branch.
+    expect(html).not.toContain(SIG_UNREACHABLE_GATE);
   });
 
   it("registration_required (signup disabled) branch: RegistrationGate renders the login form (current-password, no new-password)", async () => {
@@ -163,9 +173,27 @@ describe("app.tsx gate ordering (D4.a Commit 6 part 2)", () => {
     expect(html).toContain(SIG_REG_LOGIN_AUTOCOMPLETE);
     // Login mode suppresses the new-password (signup/confirm) wiring.
     expect(html).not.toContain(SIG_REG_SIGNUP_AUTOCOMPLETE);
+    expect(html).not.toContain(SIG_UNREACHABLE_GATE);
   });
 
-  it("GATE ORDER (Cindy P1-2): synthetic ViewerState satisfying BOTH backend_unreachable AND registration_required renders the unreachable login page", async () => {
+  it("authenticated viewer branch: enters the registered app shell without offline or login gates", async () => {
+    const viewer = {
+      id: "usr_normal_1",
+      name: "miaomi",
+      display_name: "Miaomi",
+      email: "miaomi@example.test",
+      avatar_url: null,
+      created_at: 1700000000000,
+      updated_at: 1700000000000,
+    } as unknown as ViewerState;
+    const html = await renderApp(viewer);
+    expect(html).not.toContain(SIG_CONNECTING_GATE);
+    expect(html).not.toContain(SIG_UNREACHABLE_GATE);
+    expect(html).not.toContain(SIG_REG_EMAIL_FIELD);
+    expect(html).not.toContain('data-gate="update-required"');
+  });
+
+  it("GATE ORDER (Cindy P1-2): synthetic ViewerState satisfying BOTH backend_unreachable AND registration_required renders the offline gate, not the login form", async () => {
     // This payload should never appear on the wire — the IPC only
     // emits one arm at a time. The synthetic case here is the
     // load-bearing regression bait: if a future edit flipped the
@@ -180,7 +208,9 @@ describe("app.tsx gate ordering (D4.a Commit 6 part 2)", () => {
       suggested_name: "",
     } as unknown as ViewerState;
     const html = await renderApp(synthetic);
-    expect(html).toContain("mixed");
+    expect(html).toContain(SIG_UNREACHABLE_GATE);
+    expect(html).not.toMatch(/<input\b/i);
+    expect(html).not.toMatch(/<form\b/i);
     expect(html).not.toContain(SIG_REG_SIGNUP_AUTOCOMPLETE);
   });
 
@@ -218,8 +248,10 @@ describe("app.tsx gate ordering (D4.a Commit 6 part 2)", () => {
       server_api_epoch: 2,
     } as unknown as ViewerState;
     const html = await renderApp(synthetic);
-    expect(html).toContain("mixed");
+    expect(html).toContain(SIG_UNREACHABLE_GATE);
     expect(html).not.toContain('data-gate="update-required"');
+    expect(html).not.toMatch(/<input\b/i);
+    expect(html).not.toMatch(/<form\b/i);
   });
 });
 

@@ -102,10 +102,24 @@
     opacity: 0.25;
   }
 }
+@keyframes offline-gate-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.offline-gate-fade {
+  animation: offline-gate-in 180ms var(--ease, ease-out) both;
+}
 @media (prefers-reduced-motion: reduce) {
   .grid-loader-cell {
     animation: none;
     opacity: 0.6;
+  }
+  .offline-gate-fade {
+    animation: none;
   }
 }
 
