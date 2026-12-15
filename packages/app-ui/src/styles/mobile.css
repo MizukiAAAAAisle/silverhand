@@ -346,9 +346,9 @@
   display: block;
   margin-bottom: clamp(32px, 6dvh, 56px);
 }
-/* The form fills the page so the legal link and the server row settle at the
-   bottom edge, leaving the open space between the form and them. */
-:root:where([data-layout="compact"]) .auth-layout [data-auth-form] {
+/* The form (and offline gate) fills the page so the bottom footer settles at
+   the bottom edge, leaving open breathing room between the actions and it. */
+:root:where([data-layout="compact"]) .auth-layout :is([data-auth-form], [data-gate="backend-unreachable"]) {
   display: flex;
   flex: 1 0 auto;
   flex-direction: column;

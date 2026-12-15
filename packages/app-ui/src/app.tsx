@@ -41,6 +41,11 @@ import {
 } from "@/features/session/hooks";
 import { useServerEnvironment } from "@/features/session/server-environment";
 import { BootGate } from "@/features/app-shell/startup-failure-scene";
+import {
+  BackendUnreachableGate,
+  SessionConnectingSkeleton,
+  useSessionConnectPhase,
+} from "@/features/app-shell/backend-unreachable-gate";
 import { EmbeddedProfileSetupGate } from "@/features/app-shell/embedded-profile-setup-gate";
 import { RegistrationGate } from "@/features/app-shell/registration-gate";
 import { UpdateRequiredGate } from "@/features/app-shell/update-required-gate";
@@ -91,9 +96,16 @@ export function App({
         ? ("enabled" as const)
         : ("disabled" as const)
       : undefined;
+  const [timeoutRetrying, setTimeoutRetrying] = useState(false);
   const retry = (): void => {
     void viewer.refetch();
     void environment.refetch();
+  };
+  const retryFromTimeout = (): void => {
+    setTimeoutRetrying(true);
+    void Promise.allSettled([viewer.refetch(), environment.refetch()]).finally(() => {
+      setTimeoutRetrying(false);
+    });
   };
   const [navigationLaunch] = useState(() => new NavigationLaunch(initialNavigationUrl));
   const [hasSignedIn, setHasSignedIn] = useState(false);
@@ -101,8 +113,9 @@ export function App({
   useEffect(() => {
     if (authenticated) setHasSignedIn(true);
   }, [authenticated]);
+  const connectPhase = useSessionConnectPhase(!viewer.data);
 
-  // Three-way render: loading → registration gate → registered shell.
+  // Three-way render: loading → offline/update/registration gate → registered shell.
   // Critical: each branch returns BEFORE any further hooks, and the
   // shell lives in a separate component (`RegisteredAppShell`) so the
   // hook order is stable inside `App` across re-renders. If we kept
@@ -111,30 +124,32 @@ export function App({
   // would crash with "Rendered more hooks than during the previous
   // render".
   // A relaunch (the OS reclaims the WebView in the background) starts with no
-  // session answer. Until it arrives, paint the bare canvas the native launch
-  // screen already shows: a signed-in user must not see the login form flash.
-  if (loginFirst && !viewer.data) {
-    return <div className="h-screen w-screen bg-bg-base" />;
-  }
+  // session answer. Show the quiet brand skeleton (0–2s brand + loader, 2–8s
+  // connecting hint) and fall back to the offline gate after 8s so a signed-in
+  // user never sees a blank screen or a login form flash.
   if (!viewer.data) {
-    return (
-      <div className="grid h-screen w-screen place-items-center bg-bg-base text-xs text-text-muted">
-        {t("common.loading")}
-      </div>
-    );
+    if (connectPhase === "timed_out") {
+      return (
+        <BackendUnreachableGate
+          serverUrl={environment.data?.url}
+          message={t("appShell.unreachable.timeoutDetail")}
+          retrying={timeoutRetrying}
+          showServerAddress
+          onRetry={retryFromTimeout}
+        />
+      );
+    }
+    return <SessionConnectingSkeleton showHint={connectPhase === "connecting"} />;
   }
 
   // Reached only before anyone signed in this session: a signed-in viewer keeps
   // the app and the status banner reports the connection instead.
   if (isBackendUnreachable(viewer.data)) {
     return (
-      <RegistrationGate
-        signupEnabled={false}
-        preferLogin
-        autoFocus={!loginFirst}
-        connectionStatus={viewer.data.message}
-        connectionChecking={viewer.isFetching}
-        connectionReady={false}
+      <BackendUnreachableGate
+        serverUrl={viewer.data.server_url || environment.data?.url}
+        message={viewer.data.message}
+        retrying={viewer.isFetching}
         showServerAddress
         onRetry={retry}
       />
@@ -155,7 +170,7 @@ export function App({
   if (isRegistrationRequired(viewer.data)) {
     // Signup or login is chosen once on mount, so wait for the server's answer.
     if (environment.isPending) {
-      return <div className="h-screen w-screen bg-bg-base" />;
+      return <SessionConnectingSkeleton showHint={false} />;
     }
     return (
       <RegistrationGate

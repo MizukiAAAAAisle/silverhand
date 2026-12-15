@@ -652,3 +652,15 @@
   background: var(--bg-control-primary);
   color: var(--text-on-control-primary);
 }
+
+[data-theme="poster"] [data-offline-host-chip] {
+  border: 1.5px solid var(--poster-ink);
+  background-color: var(--poster-paper-2);
+  color: var(--poster-ink);
+}
+
+[data-theme="poster"] [data-offline-reassurance] {
+  border: 1.5px solid var(--border);
+  border-radius: 0;
+  background-color: var(--poster-paper-2);
+}
