@@ -179,6 +179,9 @@ describe("CSS three-layer theme architecture contract", () => {
 
     const files = walkFiles(APP_UI_SRC, new Set([".css", ".ts", ".tsx"]));
     const violations: string[] = [];
+    // Fork token (Android safe area, #128): call sites keep an inline env()
+    // fallback so the layout stays correct when the variable is unset.
+    const forkFallbackAllowed = new Set(["--app-safe-top"]);
 
     for (const file of files) {
       const rel = path.relative(APP_UI_SRC, file).replaceAll(path.sep, "/");
@@ -187,7 +190,7 @@ describe("CSS three-layer theme architecture contract", () => {
         : readFileSync(file, "utf8");
       for (const match of content.matchAll(/var\(\s*(--[a-z0-9-]+)\s*,/g)) {
         const token = match[1];
-        if (token && guaranteed.has(token)) {
+        if (token && guaranteed.has(token) && !forkFallbackAllowed.has(token)) {
           violations.push(`${rel}: var(${token}, ...)`);
         }
       }

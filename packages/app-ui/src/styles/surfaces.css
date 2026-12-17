@@ -111,7 +111,7 @@
   }
 }
 .offline-gate-fade {
-  animation: offline-gate-in 180ms var(--ease, ease-out) both;
+  animation: offline-gate-in 180ms var(--ease) both;
 }
 @media (prefers-reduced-motion: reduce) {
   .grid-loader-cell {

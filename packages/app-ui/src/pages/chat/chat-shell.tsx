@@ -57,7 +57,6 @@ export function ChatShell({
   } = model;
 
   const workspaceActions = useWorkspaceActions(workspaces, selectedWorkspaceId);
-  const { savedFilter, setSavedFilter } = useChatBrowse();
 
   useEffect(
     () =>

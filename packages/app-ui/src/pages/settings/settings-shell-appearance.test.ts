@@ -9,6 +9,8 @@ import { SettingsShell } from "./settings-shell";
 vi.mock("@/platform", () => ({ getPlatform: () => ({}) }));
 vi.mock("@/router", () => ({ useNav: () => ({ go: () => undefined }) }));
 vi.mock("@/navigation/layout", () => ({ useCompactLayout: () => true }));
+vi.mock("@/features/changelog/use-changelogs", () => ({ useChangelogEnabled: () => false }));
+vi.mock("./components/changelog-pane", () => ({ ChangelogPane: () => null }));
 vi.mock("@/components/layout/pane-shell", () => ({
   PaneHeader: () => null,
   PaneShell: ({ children }: { children: React.ReactNode }) => children,

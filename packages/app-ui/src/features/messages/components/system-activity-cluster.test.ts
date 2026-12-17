@@ -59,11 +59,7 @@ function seededTask(overrides: Partial<TaskSummaryDto> = {}): TaskSummaryDto {
   };
 }
 
-function renderCluster(
-  messages: MessageDto[],
-  seededTasks: TaskSummaryDto[] = [],
-  jump: { locateMessageId?: string; jumpMessageId?: string } = {},
-): string {
+function renderCluster(messages: MessageDto[], seededTasks: TaskSummaryDto[] = []): string {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   for (const t of seededTasks) {
     if (t.place.kind !== "workspace") throw new Error("workspace fixture expected");
@@ -87,7 +83,6 @@ function renderCluster(
           { value: { workspaceId: "ws-1", conversationId: "conv-1", onOpenTask: () => undefined } },
           React.createElement(SystemActivityCluster, {
             messages,
-            ...jump,
             channelsByName: new Map(),
             onOpenChannelRef: () => undefined,
           }),
@@ -140,54 +135,6 @@ describe("SystemActivityCluster (PR-10)", () => {
     const other = makeSystemMessage("task_create", fullTaskMeta({ task_number: 7 }), { id: "e" });
     const apart = renderCluster([a, other], [seededTask()]);
     expect(apart.match(/data-system-event-row="1"/g) ?? []).toHaveLength(2);
-  });
-
-  it("renders the exact older target for location while other task runs keep their latest line", () => {
-    const a = makeSystemMessage("task_claim", fullTaskMeta(), { id: "a" });
-    const b = makeSystemMessage("task_status", fullTaskMeta({ task_status: "in_review" }), {
-      id: "b",
-    });
-    const c = makeSystemMessage("task_unclaim", fullTaskMeta(), { id: "c" });
-    const otherA = makeSystemMessage("task_create", fullTaskMeta({ task_number: 7 }), { id: "d" });
-    const otherB = makeSystemMessage("task_claim", fullTaskMeta({ task_number: 7 }), { id: "e" });
-    const messages = [a, b, c, otherA, otherB];
-    const locating = renderCluster(messages, [seededTask()], { locateMessageId: "a" });
-    expect(locating).toContain('data-system-message-id="a"');
-    expect(locating).toContain('data-system-message-id="e"');
-    expect(locating).not.toMatch(/data-system-message-id="[bcd]"/);
-    expect(locating.match(/data-system-event-row="1"/g) ?? []).toHaveLength(2);
-    expect(locating).not.toContain("msg-jump-flash");
-
-    const flashed = renderCluster(messages, [seededTask()], {
-      locateMessageId: "a",
-      jumpMessageId: "a",
-    });
-    expect(flashed.match(/data-system-message-id="a"/g) ?? []).toHaveLength(1);
-    expect(flashed.match(/msg-jump-flash/g) ?? []).toHaveLength(1);
-    expect(flashed).toMatch(/msg-jump-flash[^>]*data-system-message-id="a"/);
-  });
-
-  it("flashes the latest target without expanding the run", () => {
-    const a = makeSystemMessage("task_claim", fullTaskMeta(), { id: "a" });
-    const b = makeSystemMessage("task_status", fullTaskMeta({ task_status: "in_review" }), {
-      id: "b",
-    });
-    const html = renderCluster([a, b], [seededTask()], { jumpMessageId: "b" });
-    expect(html.match(/data-system-event-row="1"/g) ?? []).toHaveLength(1);
-    expect(html).not.toContain('data-system-message-id="a"');
-    expect(html).toMatch(/msg-jump-flash[^>]*data-system-message-id="b"/);
-  });
-
-  it("restores the latest summary when the jump is released", () => {
-    const a = makeSystemMessage("task_claim", fullTaskMeta(), { id: "a" });
-    const b = makeSystemMessage("task_status", fullTaskMeta({ task_status: "in_review" }), {
-      id: "b",
-    });
-    const html = renderCluster([a, b], [seededTask()]);
-    expect(html.match(/data-system-event-row="1"/g) ?? []).toHaveLength(1);
-    expect(html).toContain('data-system-message-id="b"');
-    expect(html).not.toContain('data-system-message-id="a"');
-    expect(html).not.toContain("msg-jump-flash");
   });
 
   it("faithfully renders whatever subtypes it is handed, without re-gating (defensive passthrough)", () => {

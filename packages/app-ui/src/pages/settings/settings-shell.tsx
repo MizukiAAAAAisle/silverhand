@@ -145,6 +145,7 @@ let sessionArchivedFilter: ArchivedFilterState = ARCHIVED_FILTER_DEFAULT;
 export function SettingsShell(): JSX.Element {
   const {
     appearance,
+    themeStatus,
     setTheme,
     setMarkdownFont,
     setMarkdownFontSize,

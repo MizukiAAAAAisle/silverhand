@@ -4,7 +4,7 @@ import {
   assertApiProxyPath,
   isHostDeleteApiPath,
 } from "../local-host/local-host-claim.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { apiPaths, serverFeatures, type UserDto } from "@silverhand/shared";
 import {
   extractViewerUserFromProxyResponse,

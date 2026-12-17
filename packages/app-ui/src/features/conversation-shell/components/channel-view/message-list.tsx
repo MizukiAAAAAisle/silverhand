@@ -75,7 +75,6 @@ export function MessageList({
   exportHeader,
   highlightedMessageId,
   jumpToMessageId,
-  jumpAttemptId,
   jumpPrimePending = false,
   onJumped,
   onLocateOffWindow,
@@ -135,8 +134,6 @@ export function MessageList({
   exportHeader: ScreenshotHeader | null;
   highlightedMessageId?: string | null;
   jumpToMessageId: string | null;
-  /** Distinguishes repeated requests for the same message. */
-  jumpAttemptId?: number;
   /** When true, App is still resolving a `primeAround` for the current
    *  `jumpToMessageId`. The jump effect waits in the `idx === -1`
    *  branch instead of giving up. */
@@ -384,11 +381,7 @@ export function MessageList({
   // priming the around-window.
   const jumpTargetIdx = useMemo(() => {
     if (!jumpToMessageId) return -1;
-    return items.findIndex((it) =>
-      it.kind === "cluster"
-        ? it.messages.some((m) => m.id === jumpToMessageId)
-        : it.message.id === jumpToMessageId,
-    );
+    return items.findIndex((it) => it.kind === "message" && it.message.id === jumpToMessageId);
   }, [items, jumpToMessageId]);
 
   // The reader is entering a fresh stream; the previous channel's state must
@@ -399,7 +392,6 @@ export function MessageList({
     setIsAtBottom(true);
     setShowScrollBottom(false);
     setFlashedMessageId(null);
-    setOrdinaryJumpError(null);
   }, [channelId]);
 
   // A fresh jump overrides any prior back-to-bottom request and the previous
@@ -412,10 +404,7 @@ export function MessageList({
     }
     dispatchBottomAnchor({ type: "cancel" });
     setFlashedMessageId(null);
-    // Releasing a failed target is not a new attempt: retain its diagnostic
-    // until another owner starts or this conversation is replaced.
-    setOrdinaryJumpError((previous) => (previous?.owner === jumpOwner ? previous : null));
-  }, [jumpToMessageId, channelId, jumpAttemptId, jumpOwner]);
+  }, [jumpToMessageId, channelId]);
 
   // Prepends and head-trims keep the scroller mounted: it holds the reader's
   // first visible row in place itself. Only a disjoint window remounts, and
@@ -450,18 +439,11 @@ export function MessageList({
     }
     const target = items[jumpTargetIdx];
     if (!target) return;
-    // System members have their own DOM/visibility locate loop below. Ordinary
-    // rows wait for successful publication there before starting their flash.
-    if (
-      target.kind !== "cluster" &&
-      !(isCommittedMessage(target.message) && target.message.from_kind === "system")
-    )
-      return;
-    const key = `${jumpOwner}:${itemKey(target)}`;
+    const key = `${channelId}:${jumpToMessageId}`;
     if (lastJumpScrollKeyRef.current === key) return;
-    if (scrollerRef.current?.scrollToKey(itemKey(target), "center"))
-      lastJumpScrollKeyRef.current = key;
-  }, [channelId, items, itemKey, jumpTargetIdx, jumpToMessageId, jumpOwner]);
+    lastJumpScrollKeyRef.current = key;
+    scrollerRef.current?.scrollToKey(itemKey(target), "center");
+  }, [channelId, items, itemKey, jumpTargetIdx, jumpToMessageId]);
 
   // The reset's latest window is spent by its first real mount, after the
   // transient empty `resetQueries` produces.
@@ -573,190 +555,23 @@ export function MessageList({
   // (App clears `jumpTarget` on 404; for any other miss, signal `onJumped` so
   // the parent doesn't sit on a stuck target).
   useEffect(() => {
-    if (!jumpToMessageId || !jumpOwner || !surfaceActive) return;
-    const owner = jumpOwner;
-    if (failedSystemOwner.current === owner) return;
-    if (systemLocateBudget.current.owner !== owner)
-      systemLocateBudget.current = { owner, frames: 0 };
-    if (items.length === 0) return; // Preserve the existing empty-cache/prime boundary.
+    if (!jumpToMessageId) return;
+    if (items.length === 0) {
+      // Empty cache. If App is priming, wait; otherwise let the next
+      // data update re-trigger this effect — clearing the target now
+      // would lose the user's visual hint.
+      return;
+    }
     if (jumpTargetIdx === -1) {
-      if (!jumpPrimePending && activeJumpOwner.current === owner) onJumped?.();
-      return; // A released miss is never a located event.
+      if (jumpPrimePending) return; // wait for prime
+      onJumped?.();
+      return;
     }
     if (isFetchingEarlier) return;
-    const target = items[jumpTargetIdx];
-    const system =
-      target?.kind === "cluster" ||
-      (target?.kind === "message" &&
-        isCommittedMessage(target.message) &&
-        target.message.from_kind === "system");
-    if (!system) {
-      if (ordinaryJumpError?.owner === owner) return;
-      const key = `${owner}:${itemKey(target!)}`;
-      if (lastJumpScrollKeyRef.current === key) return;
-      if (ordinaryLocateBudget.current.owner !== owner)
-        ordinaryLocateBudget.current = { owner, frames: 0 };
-      let cancelled = false;
-      let frame = 0;
-      const fail = (error: unknown): void => {
-        if (cancelled || activeJumpOwner.current !== owner) return;
-        setFlashedMessageId(null);
-        setOrdinaryJumpError({ owner, channelId, error: String(error) });
-        // Release a failed jump without publishing a successful flash.
-        try {
-          onJumped?.();
-        } catch (secondary) {
-          setOrdinaryJumpError({
-            owner,
-            channelId,
-            error: `${String(error)}; release failed: ${String(secondary)}`,
-          });
-        }
-      };
-      const position = (): void => {
-        if (cancelled || activeJumpOwner.current !== owner) return;
-        try {
-          if (scrollerRef.current?.scrollToKey(itemKey(target!), "center")) {
-            lastJumpScrollKeyRef.current = key;
-            setShowScrollBottom(true);
-            setFlashedMessageId(jumpToMessageId);
-            return;
-          }
-          // The scroller publishes its first-paint window in later frames.
-          // Keep the same finite budget across list rerenders for this owner.
-          if (++ordinaryLocateBudget.current.frames >= 60)
-            throw new Error("Message row was not published for scrolling");
-          frame = requestAnimationFrame(position);
-        } catch (error) {
-          fail(error);
-        }
-      };
-      position();
-      return () => {
-        cancelled = true;
-        try {
-          cancelAnimationFrame(frame);
-        } catch (error) {
-          if (activeJumpOwner.current === owner)
-            setOrdinaryJumpError({ owner, channelId, error: String(error) });
-        }
-      };
-    }
-    if (isLoading) return;
-    setSystemLocate({ owner, messageId: jumpToMessageId, status: "locating" });
-    let frame = 0;
-    let cancelled = false;
-    let positioned: Element | null = null;
-    const fail = (error: unknown): void => {
-      if (activeJumpOwner.current !== owner) return;
-      failedSystemOwner.current = owner;
-      setFlashedMessageId(null);
-      setSystemLocate((previous) => ({
-        owner,
-        messageId: jumpToMessageId,
-        status: "failed",
-        firstError:
-          previous?.owner === owner && previous.firstError ? previous.firstError : String(error),
-      }));
-      // Release control, not a successful locate. No flash is published.
-      try {
-        onJumped?.();
-      } catch (secondary) {
-        setSystemLocate((previous) =>
-          previous?.owner === owner
-            ? {
-                ...previous,
-                secondaryErrors: [...(previous.secondaryErrors ?? []), String(secondary)],
-              }
-            : previous,
-        );
-      }
-    };
-    const locate = (): void => {
-      if (cancelled || activeJumpOwner.current !== owner || failedSystemOwner.current === owner)
-        return;
-      try {
-        const root = viewportRef.current;
-        const nodes = root
-          ? [...root.querySelectorAll<HTMLElement>("[data-system-message-id]")].filter(
-              (node) =>
-                node.dataset.systemMessageId === jumpToMessageId &&
-                node.dataset.messageConversationId === channelId,
-            )
-          : [];
-        if (nodes.length > 1) throw new Error("Ambiguous system message jump target");
-        const node = nodes[0];
-        if (root && node && !node.closest('[inert], [aria-hidden="true"]')) {
-          if (positioned !== node) {
-            node.scrollIntoView({ block: "center" });
-            positioned = node;
-          }
-          const rect = node.getBoundingClientRect(),
-            viewport = root.getBoundingClientRect();
-          const style = getComputedStyle(node);
-          const left = Math.max(rect.left, viewport.left, 0),
-            right = Math.min(rect.right, viewport.right, innerWidth);
-          const top = Math.max(rect.top, viewport.top, 0),
-            bottom = Math.min(rect.bottom, viewport.bottom, innerHeight);
-          if (
-            rect.width > 0 &&
-            rect.height > 0 &&
-            right > left &&
-            bottom > top &&
-            style.display !== "none" &&
-            style.visibility !== "hidden"
-          ) {
-            setSystemLocate({ owner, messageId: jumpToMessageId, status: "located" });
-            setShowScrollBottom(true);
-            setFlashedMessageId(jumpToMessageId);
-            return;
-          }
-        }
-        // Same finite 60-frame locate budget as the existing reply pane;
-        // retained across regroup/rerenders for this attempt, not restarted.
-        if (++systemLocateBudget.current.frames >= 60)
-          throw new Error("System message member did not become visible");
-        frame = requestAnimationFrame(locate);
-      } catch (error) {
-        fail(error);
-      }
-    };
-    frame = requestAnimationFrame(locate);
-    return () => {
-      cancelled = true; // Invalid before cancellation, even if it invokes/throws.
-      try {
-        cancelAnimationFrame(frame);
-      } catch (error) {
-        failedSystemOwner.current = owner;
-        setFlashedMessageId(null);
-        setSystemLocate((previous) =>
-          previous?.owner === owner
-            ? {
-                ...previous,
-                status: "failed",
-                firstError: previous.firstError ?? String(error),
-                secondaryErrors: previous.firstError
-                  ? [...(previous.secondaryErrors ?? []), String(error)]
-                  : previous.secondaryErrors,
-              }
-            : previous,
-        );
-      }
-    };
-  }, [
-    jumpToMessageId,
-    jumpOwner,
-    surfaceActive,
-    jumpPrimePending,
-    jumpTargetIdx,
-    items,
-    isLoading,
-    isFetchingEarlier,
-    onJumped,
-    channelId,
-    itemKey,
-    ordinaryJumpError,
-  ]);
+
+    setShowScrollBottom(true);
+    setFlashedMessageId(jumpToMessageId);
+  }, [jumpToMessageId, jumpPrimePending, jumpTargetIdx, items.length, isFetchingEarlier, onJumped]);
 
   // One-shot flash lifecycle. The flash visual is declarative — the row
   // renders `.msg-jump-flash` from its `jumpFlash` prop, so a remount that
@@ -764,10 +579,8 @@ export function MessageList({
   // only hold the flag for the 3s animation, then clear it and signal
   // `onJumped` (the single jumpTarget cleanup point).
   useEffect(() => {
-    if (!flashedMessageId || !jumpOwner || !surfaceActive) return;
-    const owner = jumpOwner;
+    if (!flashedMessageId) return;
     const timer = setTimeout(() => {
-      if (activeJumpOwner.current !== owner) return;
       setFlashedMessageId(null);
       onJumped?.();
     }, 3000);
@@ -799,8 +612,6 @@ export function MessageList({
         return (
           <SystemActivityCluster
             messages={item.messages}
-            locateMessageId={surfaceActive ? jumpToMessageId : null}
-            jumpMessageId={surfaceActive ? flashedMessageId : null}
             conversationRefsById={conversationRefsById}
             onOpenConversationRef={rowOpenConversationRef}
             channelsByName={channelsByName}
@@ -817,7 +628,6 @@ export function MessageList({
         return (
           <SystemMessage
             message={m}
-            jumpFlash={surfaceActive && flashedMessageId === m.id}
             conversationRefsById={conversationRefsById}
             onOpenConversationRef={rowOpenConversationRef}
             channelsByName={channelsByName}
@@ -890,9 +700,7 @@ export function MessageList({
       authorUserAvatarUrls,
       agentAvatarUrls,
       highlightedMessageId,
-      jumpToMessageId,
       flashedMessageId,
-      surfaceActive,
       authorContinuations,
       userResolver,
     ],
@@ -917,23 +725,7 @@ export function MessageList({
 
   return (
     <ComposerTarget.Provider value={streamKey}>
-      <div
-        data-message-list
-        className="relative min-h-0 min-w-0 flex-1 flex flex-col"
-        data-message-jump-error={
-          ordinaryJumpError?.channelId === channelId ? ordinaryJumpError.error : undefined
-        }
-        data-message-jump-error-owner={
-          ordinaryJumpError?.channelId === channelId ? ordinaryJumpError.owner : undefined
-        }
-        data-system-jump-state={systemLocate?.status}
-        data-system-jump-message-id={systemLocate?.messageId}
-        data-system-jump-owner={systemLocate?.owner}
-        data-system-jump-error={systemLocate?.firstError}
-        data-system-jump-secondary={
-          systemLocate?.secondaryErrors ? JSON.stringify(systemLocate.secondaryErrors) : undefined
-        }
-      >
+      <div className="relative min-h-0 min-w-0 flex-1 flex flex-col">
         <MessageActionChrome
           surface={actions}
           renderCtx={{

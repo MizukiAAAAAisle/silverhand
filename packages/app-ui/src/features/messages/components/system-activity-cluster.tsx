@@ -47,8 +47,6 @@ import { foldTaskRuns } from "../model/fold-task-runs";
  */
 export interface SystemActivityClusterProps {
   messages: MessageDto[];
-  locateMessageId?: string | null;
-  jumpMessageId?: string | null;
   conversationRefsById?: Map<string, WorkspaceChannelReference>;
   onOpenConversationRef?: (id: string) => void;
   channelsByName?: Map<string, ChannelReference | null>;
@@ -58,26 +56,18 @@ export interface SystemActivityClusterProps {
 
 export const SystemActivityCluster = memo(function SystemActivityCluster({
   messages,
-  locateMessageId,
-  jumpMessageId,
   ...rowProps
 }: SystemActivityClusterProps): JSX.Element {
   return (
     <div className="system-activity-cluster" data-system-activity-cluster={String(messages.length)}>
       {foldTaskRuns(messages).map((fold) => (
-        <TaskEventFoldRow
-          key={fold.key}
-          events={fold.events}
-          locateMessageId={locateMessageId}
-          jumpMessageId={jumpMessageId}
-          {...rowProps}
-        />
+        <TaskEventFoldRow key={fold.key} events={fold.events} {...rowProps} />
       ))}
     </div>
   );
 });
 
-type RowProps = Omit<SystemActivityClusterProps, "messages" | "locateMessageId" | "jumpMessageId">;
+type RowProps = Omit<SystemActivityClusterProps, "messages">;
 
 /** One task as one block: its latest line, expanding into the task's history
  *  timeline on demand. */

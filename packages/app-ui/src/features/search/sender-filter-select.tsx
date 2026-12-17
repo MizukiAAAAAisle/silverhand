@@ -167,8 +167,6 @@ export function SenderFilterSelect({
 
   const isSearch = variant === "search";
 
-  const isSearch = variant === "search";
-
   return (
     <Select.Root
       open={open}

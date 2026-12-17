@@ -130,13 +130,14 @@ export function NavigationProvider({
     },
     [guardListeners],
   );
+  const runRef = useRef<ReturnType<typeof useNativeNavigation> | null>(null);
   useEffect(() => {
     launch.consume();
     store.activate();
     const removeSystemBack = bindSystemBack(getPlatform().systemBack, {
       active: () => store.active,
       canBack: () => store.getSnapshot().canBack,
-      back: () => { run(store.back); },
+      back: () => { runRef.current?.(store.back); },
     });
     const disconnect = connectAddress(
       store,
@@ -156,9 +157,10 @@ export function NavigationProvider({
       store.dispose();
       window.history.replaceState(null, "", "#/chat");
     };
-  }, [store, allowed, launch, run]);
+  }, [store, allowed, launch]);
 
   const run = useNativeNavigation(store, allowed, dark, subscribeGuards, snapshot);
+  runRef.current = run;
   const registerLeaveGuard = useCallback(
     (guard: () => boolean) => {
       guards.add(guard);

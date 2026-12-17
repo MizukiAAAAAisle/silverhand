@@ -956,9 +956,6 @@ function ActiveChannelView({
                   ) : null
                 }
                 highlightedMessageId={highlightedMessageId ?? null}
-                jumpAttemptId={
-                  jumpTarget?.channelId === conversation.id ? jumpTarget.attemptId : undefined
-                }
                 onOpenThread={onOpenThread}
                 threadUnreadByRoot={threadUnreadByRoot}
                 conversationRefsById={conversationRefsById}
