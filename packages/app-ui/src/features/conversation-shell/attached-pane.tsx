@@ -1,10 +1,14 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
 import {
   PAGE_SWAP_EXIT_S,
   PageSwapTransition,
   pageSwapVariants,
 } from "@/components/layout/page-swap";
+import {
+  PaneOverlayModeProvider,
+  usePaneOverlayMode,
+} from "@/components/layout/pane-overlay-state";
 import { paneOwner, type Pane } from "@/navigation/panes";
 import { ChannelSettingsPanel } from "./components/channel-settings-panel";
 import { HumanView } from "@/features/profile/human-view";
@@ -77,6 +81,7 @@ function DrillInPane({
   detail: ReactNode;
 }): JSX.Element {
   const reducedMotion = useReducedMotion();
+  const parentMode = usePaneOverlayMode();
   const listRef = useRef<HTMLDivElement>(null);
   const open = detailKey !== null;
 
@@ -89,13 +94,15 @@ function DrillInPane({
     <div className="relative h-full min-h-0 w-full">
       <motion.div
         ref={listRef}
-        className="h-full"
+        className="flex h-full min-h-0 flex-col"
         custom={1}
         variants={pageSwapVariants(!!reducedMotion, PAGE_SWAP_EXIT_S)}
         initial={false}
         animate={open ? "exit" : "visible"}
       >
-        {list}
+        <PaneOverlayModeProvider value={open ? "covered" : parentMode}>
+          {list}
+        </PaneOverlayModeProvider>
       </motion.div>
       <AnimatePresence initial={false} custom={open ? 1 : -1}>
         {open ? (
@@ -105,10 +112,19 @@ function DrillInPane({
             enterDelay={PAGE_SWAP_EXIT_S}
             className="absolute inset-0"
           >
-            {detail}
+            <PresenceOverlayMode>{detail}</PresenceOverlayMode>
           </PageSwapTransition>
         ) : null}
       </AnimatePresence>
     </div>
   );
+}
+
+/** Keeps an exiting `DrillInPane` detail view from overlapping the returning
+ *  list's native header while `AnimatePresence` finishes its exit pass. */
+function PresenceOverlayMode({ children }: { children: ReactNode }): JSX.Element {
+  const present = useIsPresent();
+  const parentMode = usePaneOverlayMode();
+  const mode = parentMode === "exiting" || !present ? "exiting" : parentMode;
+  return <PaneOverlayModeProvider value={mode}>{children}</PaneOverlayModeProvider>;
 }

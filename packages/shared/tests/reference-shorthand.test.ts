@@ -34,6 +34,23 @@ describe('rewriteShorthandReferences — positions', () => {
     );
   });
 
+  it('leaves a scoped package name alone even when its scope is a member', () => {
+    const body = 'bump @Alice/pkg@1.0.73, cc @shiki';
+    expect(rewriteShorthandReferences(body, roster)).toBe(
+      'bump @Alice/pkg@1.0.73, cc <silverhand://human/shiki>',
+    );
+  });
+
+  it('leaves a dotted scope alone and keeps a sentence-final mention', () => {
+    const resolve: ShorthandResolver = (handle) => (handle === 'team' ? 'agent' : null);
+    expect(rewriteShorthandReferences('@team.dev/tools@1.0.0', resolve)).toBe(
+      '@team.dev/tools@1.0.0',
+    );
+    expect(rewriteShorthandReferences('谢谢 @team.', resolve)).toBe(
+      '谢谢 <silverhand://agent/team>.',
+    );
+  });
+
   it('returns the body unchanged when it contains no `@` at all', () => {
     const body = 'A plain body with #task:1 and a [link](https://example.com).';
     expect(rewriteShorthandReferences(body, roster)).toBe(body);
@@ -242,6 +259,24 @@ describe('findShorthandCandidates', () => {
   it('agrees with the rewrite on the even-backslash case', () => {
     // One predicate, so the parity fix cannot land on one side only.
     expect(findShorthandCandidates('\\\\@Alice')).toEqual(['Alice']);
+  });
+
+  it('ignores npm-style scoped package names', () => {
+    for (const body of [
+      '看下 @scope/pkg@1.0.73 这个包',
+      'install @Alice/pkg',
+      'pin @Alice@2',
+      'see (@scope/pkg)',
+      'use @team.dev/tools@1.0.0',
+      'use @team.dev@1',
+    ]) {
+      expect(findShorthandCandidates(body), body).toEqual([]);
+    }
+  });
+
+  it('still lists a sentence-final handle', () => {
+    expect(findShorthandCandidates('谢谢 @team.')).toEqual(['team']);
+    expect(findShorthandCandidates('thanks @team. See a/b')).toEqual(['team']);
   });
 
   it('lists a canonical reference as nothing — it needs no roster', () => {

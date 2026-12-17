@@ -3,10 +3,20 @@ import { registerPlugin, type PluginListenerHandle } from "@capacitor/core";
 import type {
   BannerEvent,
   BannerNotice,
+  ReleaseNotice,
+  ReleaseNoticeEvent,
   ToastEvent,
   ToastNotice,
   ComposerEvent,
   ComposerState,
+  MessageStreamEvent,
+  MessageStreamAck,
+  MessageStreamLayout,
+  MessageStreamLayoutAck,
+  ChatListEvent,
+  MePageEvent,
+  NavRailEvent,
+  ChannelHeaderEvent,
   ContextMenu,
   ContextMenuChoice,
   TitlebarEvent,
@@ -19,13 +29,19 @@ import type {
   AuthScreenState,
   FilterSheetEvent,
   FilterSheetState,
+  ConfirmDialogOptions,
+  CreateSheetEvent,
+  ProjectSettingsEvent,
+  ModalSheetEvent,
   BackendProxyRequest,
   BackendProxyResponse,
   ClientAuthResult,
   PasswordRecoveryCall,
   PasswordRecoveryResult,
-  NativeNavigationState,
-  NativeNavigationIntent,
+  NativeNavigationCommand,
+  NativeNavigationEvent,
+  NativeNavigationSnapshot,
+  OverlayCutout,
 } from "@silverhand/client";
 
 export interface NativeSocketEvent {
@@ -41,31 +57,74 @@ export interface NativeBridge {
     activity?: boolean;
     tasks?: boolean;
   }): Promise<void>;
-  navigationSync(state: NativeNavigationState): Promise<{ tabBarHeight: number }>;
+  navigationCommand(
+    command: NativeNavigationCommand,
+  ): Promise<{ snapshot?: NativeNavigationSnapshot }>;
+  navigationDidCommitPage(input: {
+    session: string;
+    revision: number;
+    pageId: string;
+  }): Promise<void>;
   navigationReset(input: { session: string }): Promise<void>;
   navigationAvatar(input: { base64?: string }): Promise<void>;
+  overlayCutouts(input: { cutouts: OverlayCutout[] }): Promise<void>;
   /** The language the page resolved; native tabs and sheets follow it. */
   setLocale(input: { locale: "en" | "zh" }): Promise<void>;
-  /** Groups of page controls the iPhone Duo vertical bar draws. */
   /** The wide layout's native titlebar; a null state removes it. */
   titlebar(input: { state: TitlebarState | null }): Promise<void>;
   titlebarEndSearch(input: { clear: boolean }): Promise<void>;
-  /** A compact page's header as the native navigation bar; icons are base64
-   * PNG. A null state removes it. */
-  pageBar(input: { state: PageBarState | null }): Promise<void>;
-  pageBarBackProgress(input: { progress: number | null }): Promise<void>;
-  /** The compact composer; menu and picker icons are base64 PNG. */
+  /** A compact page's header as the native navigation bar; icons are semantic
+   * glyph identifiers resolved natively. A null state removes it. */
+  pageBar(input: { pageKey?: string; state: PageBarState | null }): Promise<void>;
+  /** The compact composer; menu icons are semantic glyph identifiers resolved natively. */
   composerSync(input: { state: ComposerState }): Promise<void>;
+  /** Releases staged native file handles once uploaded or discarded. */
+  composerReleaseFiles(input: { refs: string[] }): Promise<void>;
   /** Removes the composer if it shows draft `key`; without a key, whatever it shows. */
   composerRemove(input: { key?: string }): Promise<void>;
+  /** Incremental sync for one native message stream pane. */
+  messageStreamLayout(input: MessageStreamLayout): Promise<MessageStreamLayoutAck>;
+  messageStreamSync(input: { json: string }): Promise<MessageStreamAck>;
+  /** Removes the native message stream for pane `key`. */
+  messageStreamRemove(input: { key?: string }): Promise<void>;
+  /** The compact Chats list for page overlay `key`, sent whole as JSON. */
+  chatListSync(input: { json: string }): Promise<void>;
+  chatListRemove(input: { key: string }): Promise<void>;
+  /** The native Me tab page for page overlay `key`, sent whole as JSON. */
+  mePageSync(input: { json: string }): Promise<void>;
+  mePageRemove(input: { key: string }): Promise<void>;
+  /** The native iPad wide navigation rail, sent whole as JSON. */
+  navRailSync(input: { json: string }): Promise<void>;
+  navRailRemove(): Promise<void>;
+  /** The native wide channel/thread pane header + view tab strip, sent whole as JSON. */
+  channelHeaderSync(input: { json: string }): Promise<void>;
+  channelHeaderRemove(input: { key: string }): Promise<void>;
+  /** Shows a read-only selectable native text sheet for partial text selection. */
+  messageStreamSelectText(input: {
+    text: string;
+    title: string;
+    closeLabel: string;
+  }): Promise<void>;
+  /** Shows an HTML attachment in an isolated native WKWebView sheet. */
+  previewHtml(input: {
+    attachmentId: string;
+    html: string;
+    title: string;
+    closeLabel: string;
+    shareLabel: string;
+  }): Promise<void>;
+  /** Streams an audio/video attachment in a native AVPlayerViewController. */
+  previewMedia(input: { attachmentId: string; filename: string; mimeType?: string }): Promise<void>;
   /** The compact message-selection bar, in the composer's place. */
   selectionBarSync(input: { state: SelectionBarState }): Promise<void>;
   /** Removes the selection bar if it shows pane `key`. */
   selectionBarRemove(input: { key: string }): Promise<void>;
-  /** A notice over the bars; the icon is base64 PNG. */
+  /** A notice over the bars; glyph icons are asset identifiers. */
   bannerShow(input: BannerNotice): Promise<void>;
   toastShow(input: ToastNotice): Promise<void>;
   toastDismiss(input: { id?: string }): Promise<void>;
+  releaseNoticeShow(input: ReleaseNotice): Promise<void>;
+  releaseNoticeDismiss(input: { id?: string }): Promise<void>;
   composerSetText(input: {
     key: string;
     text: string;
@@ -74,7 +133,7 @@ export interface NativeBridge {
   }): Promise<void>;
   addListener(
     event: "navigation",
-    handler: (intent: NativeNavigationIntent) => void,
+    handler: (event: NativeNavigationEvent) => void,
   ): Promise<PluginListenerHandle>;
   getProfile(): Promise<{ server_url: string; updated_at: number } | { server_url: null }>;
   saveProfile(input: {
@@ -94,7 +153,10 @@ export interface NativeBridge {
   upload(input: {
     path: string;
     fields: Array<{ name: string; value: string }>;
-    files: Array<{ fieldName: string; filename: string; contentType: string; base64: string }>;
+    files: Array<
+      | { fieldName: string; filename: string; contentType: string; base64: string }
+      | { fieldName: string; filename: string; contentType: string; nativeRef: string }
+    >;
   }): Promise<BackendProxyResponse>;
   openSocket(input: { id: string; url: string }): Promise<void>;
   sendSocket(input: { id: string; data: string }): Promise<void>;
@@ -106,6 +168,7 @@ export interface NativeBridge {
   previewPng(input: {
     base64?: string;
     attachmentId?: string;
+    nativeRef?: string;
     title: string;
     shareLabel: string;
     closeLabel: string;
@@ -124,6 +187,13 @@ export interface NativeBridge {
   /** The filter sheet; a newer state updates the one showing. */
   filterSheetShow(input: { state: FilterSheetState }): Promise<void>;
   filterSheetHide(): Promise<void>;
+  confirmDialogShow(input: ConfirmDialogOptions): Promise<{ confirmed: boolean }>;
+  createSheetShow(input: { json: string }): Promise<void>;
+  createSheetHide(): Promise<void>;
+  projectSettingsSheetShow(input: { json: string }): Promise<void>;
+  projectSettingsSheetHide(): Promise<void>;
+  modalSheetShow(input: { json: string }): Promise<void>;
+  modalSheetHide(): Promise<void>;
   openExternal(input: { url: string }): Promise<void>;
   appVersion(): Promise<{ version: string }>;
   addListener(
@@ -149,6 +219,26 @@ export interface NativeBridge {
     handler: (event: ComposerEvent) => void,
   ): Promise<PluginListenerHandle>;
   addListener(
+    event: "messageStream",
+    handler: (event: MessageStreamEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    event: "chatList",
+    handler: (event: ChatListEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    event: "mePage",
+    handler: (event: MePageEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    event: "navRail",
+    handler: (event: NavRailEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    event: "channelHeader",
+    handler: (event: ChannelHeaderEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
     event: "selectionBar",
     handler: (event: SelectionBarEvent) => void,
   ): Promise<PluginListenerHandle>;
@@ -158,12 +248,28 @@ export interface NativeBridge {
   ): Promise<PluginListenerHandle>;
   addListener(event: "toast", handler: (event: ToastEvent) => void): Promise<PluginListenerHandle>;
   addListener(
+    event: "releaseNotice",
+    handler: (event: ReleaseNoticeEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
     event: "authScreen",
     handler: (event: AuthScreenEvent) => void,
   ): Promise<PluginListenerHandle>;
   addListener(
     event: "filterSheet",
     handler: (event: FilterSheetEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    event: "createSheet",
+    handler: (event: CreateSheetEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    event: "projectSettingsSheet",
+    handler: (event: ProjectSettingsEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    event: "modalSheet",
+    handler: (event: ModalSheetEvent) => void,
   ): Promise<PluginListenerHandle>;
   addListener(
     event: "fold",

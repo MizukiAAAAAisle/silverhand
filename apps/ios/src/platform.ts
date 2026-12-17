@@ -8,19 +8,34 @@ import {
   MINIMUM_SERVER_API_EPOCH,
 } from "@silverhand/shared";
 import type { NativeBridge } from "./bridge";
+import { decodeBase64Bytes } from "./bridge-helpers";
 import { NativeEventSocket } from "./event-socket";
-import { createIOSNavigation } from "./navigation";
-import { createIOSTitlebar } from "./titlebar";
+import { createIOSNavigation, createSerialBridgeQueue } from "./navigation";
 import { createIOSPageBar } from "./page-bar";
 import { createIOSBanner } from "./banner";
-import { createIOSToast } from "./toast";
 import { createIOSComposer } from "./composer";
-import { createIOSSelectionBar } from "./selection-bar";
 import { createIOSFiles, encodeBytes } from "./files";
-import { createIOSAuthScreen } from "./auth-screen";
 import { createIOSFilterSheet } from "./filter-sheet";
 import { createIOSAvatarMaker } from "./avatar-maker";
-import { createIOSContextMenu } from "./context-menu";
+import {
+  createIOSAuthScreen,
+  createIOSChannelHeader,
+  createIOSChatList,
+  createIOSMePage,
+  createIOSMessageStream,
+  createIOSNavRail,
+  createIOSSelectionBar,
+} from "./surfaces";
+import {
+  createIOSConfirmDialog,
+  createIOSContextMenu,
+  createIOSCreateSheet,
+  createIOSModalSheet,
+  createIOSProjectSettingsSheet,
+  createIOSReleaseNotice,
+  createIOSTitlebar,
+  createIOSToast,
+} from "./sheets";
 
 function parse(text?: string): unknown {
   try {
@@ -63,18 +78,30 @@ export function createIOSPlatform(
       };
   };
 
+  const navigationQueue = createSerialBridgeQueue();
+
   return {
     setLocale: (locale) => void bridge.setLocale({ locale }),
-    navigation: createIOSNavigation(bridge),
+    navigation: createIOSNavigation(bridge, navigationQueue),
     titlebar: createIOSTitlebar(bridge),
-    pageBar: createIOSPageBar(bridge),
+    pageBar: createIOSPageBar(bridge, navigationQueue),
     composer: createIOSComposer(bridge),
+    messageStream: createIOSMessageStream(bridge),
+    chatList: createIOSChatList(bridge),
+    mePage: createIOSMePage(bridge),
+    navRail: createIOSNavRail(bridge),
+    channelHeader: createIOSChannelHeader(bridge),
     selectionBar: createIOSSelectionBar(bridge),
     banner: createIOSBanner(bridge),
     toast: createIOSToast(bridge),
+    releaseNotice: createIOSReleaseNotice(bridge),
     avatarMaker: createIOSAvatarMaker(bridge),
     authScreen: createIOSAuthScreen(bridge),
     filterSheet: createIOSFilterSheet(bridge),
+    confirmDialog: createIOSConfirmDialog(bridge),
+    createSheet: createIOSCreateSheet(bridge),
+    projectSettingsSheet: createIOSProjectSettingsSheet(bridge),
+    modalSheet: createIOSModalSheet(bridge),
     contextMenu: contextMenu ? createIOSContextMenu(bridge) : undefined,
     client: {
       getConnectionPolicy: async () => ({ allow_insecure_remote: false }),
@@ -125,8 +152,6 @@ export function createIOSPlatform(
         if (upgrade) return upgrade;
         let serverUrl = "";
         try {
-          const profile = await bridge.getProfile();
-          serverUrl = profile.server_url ?? "";
           const state = await bridge.authState();
           serverUrl = state.serverUrl;
           if (state.info.status !== 200)
@@ -145,6 +170,10 @@ export function createIOSPlatform(
           if (result.kind === "rejected") return unauthenticated;
           return { status: "backend_unreachable", server_url: serverUrl, message: result.message };
         } catch (error) {
+          if (!serverUrl) {
+            const profile = await bridge.getProfile().catch(() => null);
+            serverUrl = profile?.server_url ?? "";
+          }
           return { status: "backend_unreachable", server_url: serverUrl, message: String(error) };
         }
       },
@@ -176,7 +205,7 @@ export function createIOSPlatform(
         if (response.bodyBase64 !== undefined) {
           return {
             ...response,
-            bodyBytes: Uint8Array.from(atob(response.bodyBase64), (char) => char.charCodeAt(0)),
+            bodyBytes: decodeBase64Bytes(response.bodyBase64),
           };
         }
         return response;
@@ -185,12 +214,21 @@ export function createIOSPlatform(
         bridge.upload({
           path: input.path,
           fields: input.fields,
-          files: input.files.map((file) => ({
-            fieldName: file.fieldName,
-            filename: file.filename,
-            contentType: file.contentType,
-            base64: encodeBytes(file.bytes),
-          })),
+          files: input.files.map((file) =>
+            "nativeRef" in file
+              ? {
+                  fieldName: file.fieldName,
+                  filename: file.filename,
+                  contentType: file.contentType,
+                  nativeRef: file.nativeRef,
+                }
+              : {
+                  fieldName: file.fieldName,
+                  filename: file.filename,
+                  contentType: file.contentType,
+                  base64: encodeBytes(file.bytes),
+                },
+          ),
         }),
       recordEventWsDiagnostic: async () => {},
       onEpochUpdateRequired: (handler) => {
@@ -203,6 +241,7 @@ export function createIOSPlatform(
     },
     files: createIOSFiles(bridge),
     storeUrl: "https://apps.apple.com/app/id6817665320",
+    appPlatform: "ios",
     getAppVersion: async () => (await bridge.appVersion()).version,
   };
 }

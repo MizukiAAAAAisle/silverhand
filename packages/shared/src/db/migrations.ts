@@ -4465,6 +4465,117 @@ export const migrations: Migration[] = [
       );
     `,
   },
+  {
+    version: 109,
+    name: 'message_search_candidates',
+    up: `
+      CREATE TABLE message_search_keys (
+        docid INTEGER PRIMARY KEY,
+        message_id TEXT NOT NULL UNIQUE
+      );
+      CREATE VIRTUAL TABLE message_search_grams USING fts5(
+        grams, content='', detail=none, columnsize=0, tokenize='trigram'
+      );
+      INSERT INTO message_search_keys(docid, message_id) SELECT rowid, id FROM messages WHERE id IS NOT NULL;
+      INSERT INTO message_search_grams(rowid, grams) SELECT rowid, hex(lower(content)) FROM messages WHERE id IS NOT NULL;
+      CREATE TRIGGER messages_search_insert AFTER INSERT ON messages WHEN NEW.id IS NOT NULL BEGIN
+        INSERT INTO message_search_keys(message_id) VALUES (NEW.id);
+        INSERT INTO message_search_grams(rowid, grams)
+          VALUES ((SELECT docid FROM message_search_keys WHERE message_id=NEW.id), hex(lower(NEW.content)));
+      END;
+      CREATE TRIGGER messages_search_delete BEFORE DELETE ON messages BEGIN
+        INSERT INTO message_search_grams(message_search_grams, rowid, grams)
+          SELECT 'delete', docid, hex(lower(OLD.content)) FROM message_search_keys WHERE message_id=OLD.id;
+        DELETE FROM message_search_keys WHERE message_id=OLD.id;
+      END;
+      CREATE TRIGGER messages_search_update AFTER UPDATE OF id, content ON messages
+      WHEN OLD.content IS NOT NEW.content OR OLD.id IS NOT NEW.id BEGIN
+        INSERT INTO message_search_grams(message_search_grams, rowid, grams)
+          SELECT 'delete', docid, hex(lower(OLD.content)) FROM message_search_keys WHERE message_id=OLD.id;
+        DELETE FROM message_search_keys WHERE message_id=OLD.id;
+        INSERT INTO message_search_keys(message_id) SELECT NEW.id WHERE NEW.id IS NOT NULL;
+        INSERT INTO message_search_grams(rowid, grams)
+          SELECT docid, hex(lower(NEW.content)) FROM message_search_keys WHERE message_id=NEW.id;
+      END;
+      CREATE INDEX idx_messages_search_recency ON messages(created_at DESC, seq DESC, id DESC);
+    `,
+  },
+  {
+    version: 110,
+    name: 'purge_revoked_hosts',
+    // Revoke lifecycle is retired in favor of unified computer deletion.
+    // Remove any historical revoked computers and their rooted agents on
+    // startup under foreign_keys = ON so dependent rows and triggers cascade.
+    up: `
+      DELETE FROM agents
+       WHERE host_id IN (SELECT id FROM hosts WHERE revoked_at IS NOT NULL);
+      DELETE FROM hosts
+       WHERE revoked_at IS NOT NULL;
+    `,
+  },
+  {
+    version: 111,
+    name: 'direct_pair_hidden',
+    // Per-viewer DM list visibility (#task:3301): lets a user close/hide a
+    // direct_pair from their own sidebar list (synced across devices) without
+    // deleting the conversation or affecting the counterpart. Any new message
+    // inserted into the conversation clears hidden rows for all endpoints so
+    // incoming or sent activity automatically reopens the DM.
+    up: `
+      CREATE TABLE direct_pair_hidden (
+        user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        hidden_at       INTEGER NOT NULL,
+        PRIMARY KEY (user_id, conversation_id)
+      );
+      CREATE INDEX idx_direct_pair_hidden_conversation
+        ON direct_pair_hidden(conversation_id);
+      CREATE TRIGGER messages_unhide_direct_pair
+        AFTER INSERT ON messages
+        BEGIN
+          DELETE FROM direct_pair_hidden
+           WHERE conversation_id = NEW.conversation_id;
+        END;
+    `,
+  },
+  {
+    version: 112,
+    name: 'message_quote_reply',
+    // Structured quote-reply reference (#task:3303): orthogonal to
+    // `thread_root_id` (reply-cluster container). Deliberately carries NO
+    // `ON DELETE SET NULL` foreign key so a deleted target message still
+    // projects as `{ id, unavailable: true }` instead of erasing the fact
+    // that the message quoted something.
+    up: `
+      ALTER TABLE messages ADD COLUMN quote_message_id TEXT;
+      CREATE INDEX idx_messages_quote_message_id
+        ON messages(quote_message_id)
+        WHERE quote_message_id IS NOT NULL;
+    `,
+  },
+  {
+    version: 113,
+    name: 'changelogs',
+    // Server-authoritative release notes (#task:3307). Scoped by (platform, version)
+    // because desktop and iOS ship on independent version lines while `'all'` covers
+    // shared/server releases.
+    up: `
+      CREATE TABLE changelogs (
+        id            TEXT PRIMARY KEY,
+        version       TEXT NOT NULL,
+        platform      TEXT NOT NULL CHECK (platform IN ('all', 'desktop', 'ios')),
+        title         TEXT NOT NULL,
+        body_markdown TEXT NOT NULL,
+        status        TEXT NOT NULL DEFAULT 'published' CHECK (status IN ('draft', 'published')),
+        published_at  INTEGER,
+        created_at    INTEGER NOT NULL,
+        updated_at    INTEGER NOT NULL,
+        UNIQUE (platform, version)
+      );
+      CREATE INDEX idx_changelogs_published
+        ON changelogs(status, platform, published_at DESC, created_at DESC);
+    `,
+  },
 ];
 
 /**

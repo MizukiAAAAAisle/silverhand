@@ -1,5 +1,5 @@
 import { type FocusEvent, useCallback, useState } from "react";
-import { AddReactionIcon, BookmarkIcon, ThreadIcon } from "@/icons";
+import { AddReactionIcon, BookmarkIcon, QuoteIcon, ThreadIcon } from "@/icons";
 import { t } from "@/lib/i18n";
 import { ReactionPicker } from "./reaction-picker";
 
@@ -17,6 +17,7 @@ export function MessageHoverToolbar({
   shown,
   onPickerOpenChange,
   onReact,
+  onQuoteReply,
   onStartThread,
   saved,
   onSave,
@@ -24,6 +25,7 @@ export function MessageHoverToolbar({
   shown: boolean;
   onPickerOpenChange: (open: boolean) => void;
   onReact?: (emoji: string) => void;
+  onQuoteReply?: () => void;
   onStartThread?: () => void;
   saved: boolean;
   onSave?: () => void;
@@ -76,6 +78,13 @@ export function MessageHoverToolbar({
               }
             />
           ) : null}
+          {onQuoteReply ? (
+            <ActionButton
+              icon={<QuoteIcon className="size-3.5" />}
+              label={t("messages.quoteReply")}
+              onClick={onQuoteReply}
+            />
+          ) : null}
           {onStartThread ? (
             <ActionButton
               icon={<ThreadIcon className="size-3.5" />}
@@ -99,7 +108,7 @@ export function MessageHoverToolbar({
 
 // Concentric with the toolbar frame: its corner minus the frame's `p-0.5`.
 const TOOLBAR_BUTTON_CLASS =
-  "flex size-6 items-center justify-center rounded-[max(0px,calc(var(--floating-radius,var(--radius-md))-2px))] transition-colors hover:bg-(--bg-hover) focus-outline";
+  "flex size-6 items-center justify-center rounded-[max(0px,calc(var(--floating-radius)-2px))] transition-colors hover:bg-(--bg-hover) focus-outline";
 
 function ActionButton({
   icon,

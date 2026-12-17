@@ -39,6 +39,7 @@ import {
   type DateFilterValue,
 } from "@/components/ui/date-filter-select";
 import { FloatingPaneChrome, PaneHeader, PaneShell } from "../../components/layout/pane-shell";
+import { EmptyState } from "@/components/ui/empty-state";
 import { t } from "@/lib/i18n";
 import { useCompactLayout } from "@/navigation/layout";
 
@@ -182,7 +183,7 @@ export function SavedListView({
     <PaneShell>
       <FloatingPaneChrome>
         <PaneHeader
-          icon={<BookmarkIcon className="size-3.5 fill-current" />}
+          icon={<BookmarkIcon className="size-3.5" />}
           title={t("chat.saved")}
           count={data ? items.length : undefined}
           trailing={
@@ -198,7 +199,7 @@ export function SavedListView({
         {showFilters ? (
           <FilterPanel
             disclosure={filterDisclosure}
-            className="shrink-0 border-b border-border-subtle px-4 py-3"
+            className="shrink-0 border-b border-border-subtle px-(--pane-inset) py-3"
           >
             <div className="flex flex-wrap items-end gap-3">
               <FilterBlock label={t("chat.project")} className="w-full sm:w-72">
@@ -231,13 +232,22 @@ export function SavedListView({
         ) : null}
       </FloatingPaneChrome>
 
-      <div className="flex-1 overflow-y-auto px-4 py-3">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-(--pane-inset) py-3">
         {isLoading ? (
           <SavedListSkeleton />
         ) : items.length === 0 ? (
-          <div className="rounded-md border border-dashed border-border px-4 py-8 text-center text-sm text-text-muted">
-            {hasFilters ? t("chat.noMatches") : t("chat.noSavedMessages")}
-          </div>
+          <EmptyState
+            fill
+            title={hasFilters ? t("chat.noMatches") : t("chat.noSavedMessages")}
+            action={
+              hasFilters
+                ? {
+                    label: t("conversationShell.clearFilters"),
+                    onClick: () => onFilterChange(SAVED_FILTER_DEFAULT),
+                  }
+                : undefined
+            }
+          />
         ) : (
           <ul className="space-y-2">
             {items.map((item) => (

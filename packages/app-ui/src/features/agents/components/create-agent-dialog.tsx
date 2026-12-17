@@ -1,13 +1,8 @@
 import { useRuntimeModels } from "../hooks/use-runtime-models";
 import { ModelRefreshButton } from "./model-refresh-button";
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent, type JSX } from "react";
 import { RefreshIcon } from "@/icons";
-import type {
-  AgentSessionScope,
-  CreateAgentInput,
-  RuntimeAvailabilityState,
-  RuntimeKind,
-} from "@silverhand/shared";
+import type { AgentSessionScope, RuntimeAvailabilityState, RuntimeKind } from "@silverhand/shared";
 import { RUNTIME_CATALOG, runtimeDefaultModel } from "@silverhand/shared";
 import {
   Dialog,
@@ -20,7 +15,7 @@ import { Combobox } from "@/components/ui/combobox";
 import { Input, Label } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
-import { describeApiError } from "@/lib/api-error-message";
+import { getOptionalPlatform } from "@/platform";
 import {
   NameAvailabilityHint,
   NameCheckingIcon,
@@ -39,7 +34,14 @@ import {
   runtimeChipDisabled,
   runtimeSectionHint,
 } from "../model/runtime-detection-ui";
+import { createAgentInputFromDraft, friendlyCreateError } from "../model/create-agent-model";
+import { CreateAgentNativeSheet } from "./create-agent-native-sheet";
 import { t } from "@/lib/i18n";
+
+export {
+  createAgentInputFromDraft,
+  type CreateAgentSubmitDraft,
+} from "../model/create-agent-model";
 
 // The picker lists only offerable runtimes (`selectable`) — shiki: 没支持的
 // 直接不展示 (no roadmap/"coming soon" rows in a focused create task). Which
@@ -57,7 +59,7 @@ function chipClass(isSelected: boolean, isDisabled = false): string {
   return (
     CHIP_BASE +
     (isSelected
-      ? "border-text-primary bg-[var(--bg-row-selected)] text-text-on-selected"
+      ? "border-text-primary bg-chip-selected text-text-chip-selected"
       : "border-border-subtle text-text-primary hover:border-border")
   );
 }
@@ -85,31 +87,16 @@ const EMPTY_RUNTIME_GATE: RuntimeGate = {
   selectedAbsent: false,
 };
 
-export interface CreateAgentSubmitDraft {
-  name: string;
-  runtime: RuntimeKind;
-  model: string;
-  hostId: string | null;
-  sessionScope: AgentSessionScope;
+export function CreateAgentDialog(props: CreateAgentDialogProps): JSX.Element | null {
+  const modalSheet = getOptionalPlatform()?.modalSheet;
+  if (modalSheet) {
+    return <CreateAgentNativeSheet sheet={modalSheet} {...props} />;
+  }
+
+  return <WebCreateAgentDialog {...props} />;
 }
 
-/** Canonical product submit shape. Conversation scope remains the wire
- * default for old clients; only a positive Agent-scoped choice widens the
- * payload. This function is the path the real form submits through, so tests
- * can exercise both branches without a second form-only mirror. */
-export function createAgentInputFromDraft(draft: CreateAgentSubmitDraft): CreateAgentInput {
-  const input: CreateAgentInput = {
-    name: draft.name.trim(),
-    runtime: draft.runtime,
-  };
-  const trimmedModel = draft.model.trim();
-  if (trimmedModel) input.model = trimmedModel;
-  if (draft.hostId) input.host_id = draft.hostId;
-  if (draft.sessionScope === "agent") input.session_scope = "agent";
-  return input;
-}
-
-export function CreateAgentDialog({
+function WebCreateAgentDialog({
   open,
   onOpenChange,
   onCreated,
@@ -570,26 +557,4 @@ function RuntimePicker({
       {runtimeHint ? <div className="text-xs text-text-muted">{runtimeHint}</div> : null}
     </div>
   );
-}
-
-const agentCreateErrorMessages = (): Record<string, string> => ({
-  local_host_ambiguous: t("agentPage.chooseWhichComputerShould"),
-  local_host_unbound: t("agentPage.noConnectedComputerCan"),
-  host_attach_pending: t("agentPage.thatComputerIsNot"),
-  host_revoked: t("agentPage.thatComputerIsntAvailable"),
-  host_not_owned: t("agentPage.thatComputerIsntAvailable"),
-  host_missing: t("agentPage.thatComputerIsntAvailable"),
-});
-
-/** Map a create-agent failure to a calm, user-facing line. Known
- *  host-placement codes keep their tailored copy; new backend errors still
- *  surface their structured reason instead of disappearing behind a generic
- *  retry message. */
-function friendlyCreateError(err: unknown): string {
-  return describeApiError(err, {
-    actionLabel: t("agentPage.couldntCreateTheAgent"),
-    backendUnreachableMessage: t("agentPage.cantReachTheBackend"),
-    fallbackMessage: t("agentPage.couldntCreateTheAgent2"),
-    knownCodeMessages: agentCreateErrorMessages(),
-  });
 }

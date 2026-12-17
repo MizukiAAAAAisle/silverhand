@@ -32,6 +32,9 @@ import { MessageTaskTag } from "./message-task-tag";
 import { AttachmentList } from "./message-attachments";
 import { MessageOptions } from "./message-options";
 import { useAnswerMessage, useWithdrawAnswer } from "../hooks/use-answer-message";
+import { useComposerTarget } from "../mention-to-composer";
+import { buildQuotedMessagePreview, requestQuoteReplyInComposer } from "../quote-reply-to-composer";
+import { MessageQuotePreview } from "./quote-reply-preview";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 
@@ -67,6 +70,8 @@ export interface MessageItemProps {
   onOpenAttachment?: (attachment: AttachmentSnapshot) => void;
   /** Open a `.md` / `.html` attachment in a main-pane tab. */
   onExpandAttachment?: (attachment: AttachmentSnapshot) => void;
+  /** Click handler for locating a referenced message in this stream (e.g. quote preview). */
+  onLocateMessage?: (messageId: string) => void;
   onStartThread?: (msg: CachedMessage, jumpToMessageId?: string) => void;
   /** When this message has an open thread anchored to it, the count of
    *  non-system replies in that thread. Drives the button label
@@ -282,6 +287,7 @@ function ActorMessageItem({
   onOpenConversationRef,
   onOpenAttachment,
   onExpandAttachment,
+  onLocateMessage,
   onStartThread,
   threadReplyCount,
   threadReplySummary,
@@ -316,6 +322,11 @@ function ActorMessageItem({
   // slice B, Cindy review). The action-surface handlers keep their committed
   // guard as defense-in-depth, but rendering is gated here.
   const committed = isCommittedMessage(message);
+  const composerTarget = useComposerTarget();
+  const handleQuoteReply =
+    committed && canParticipate && composerTarget
+      ? () => requestQuoteReplyInComposer(composerTarget, buildQuotedMessagePreview(message))
+      : undefined;
   const isCurrentUser = isUser && isCurrentUserId(message.from_user_id);
   const mode = useMessageLayoutMode();
   const alignRight = mode === "user-right" && isCurrentUser;
@@ -379,8 +390,8 @@ function ActorMessageItem({
   const [reactionPickerOpen, setReactionPickerOpen] = useState(false);
   const toggleReaction = useToggleReaction();
   const answerTarget = { channelId: message.conversation_id, messageId: message.id };
-  const answerMessage = useAnswerMessage(answerTarget);
-  const withdrawAnswer = useWithdrawAnswer(answerTarget);
+  const answerMessage = useAnswerMessage();
+  const withdrawAnswer = useWithdrawAnswer();
   // The reaction delta's routing identity, read off this row (#task:1753) — the
   // ACK's authoritative recovery needs the channel + thread context, not just the
   // message id, to reach every projection that displays the row.
@@ -507,11 +518,14 @@ function ActorMessageItem({
         busy={answerMessage.isPending || withdrawAnswer.isPending}
         onAnswer={(pick) =>
           answerMessage.mutate({
-            ...(pick.optionIds.length > 0 ? { option_ids: pick.optionIds } : {}),
-            ...(pick.other !== null ? { other: pick.other } : {}),
+            target: answerTarget,
+            input: {
+              ...(pick.optionIds.length > 0 ? { option_ids: pick.optionIds } : {}),
+              ...(pick.other !== null ? { other: pick.other } : {}),
+            },
           })
         }
-        onWithdraw={() => withdrawAnswer.mutate()}
+        onWithdraw={() => withdrawAnswer.mutate(answerTarget)}
       />
     ) : null;
   const attachmentsNode =
@@ -637,6 +651,17 @@ function ActorMessageItem({
         authorModel={continuesPrevious || alignRight ? null : authorModelNode}
         timestamp={continuesPrevious || alignRight ? null : timestampNode}
         taskTag={taskTag}
+        quotePreview={
+          message.quoted_message ? (
+            <MessageQuotePreview
+              quote={message.quoted_message}
+              alignRight={alignRight}
+              agentAvatarUrls={authorAgentAvatarUrls}
+              humanAvatarUrls={authorUserAvatarUrls}
+              onLocateMessage={onLocateMessage}
+            />
+          ) : null
+        }
         body={bodyNode}
         attachments={attachmentsNode}
         reactions={reactionsNode}
@@ -667,6 +692,7 @@ function ActorMessageItem({
               ? (emoji) => toggleReaction.mutate({ target: reactionTarget, emoji, remove: false })
               : undefined
           }
+          onQuoteReply={handleQuoteReply}
           onStartThread={
             onStartThread && threadReplyCount === undefined && canParticipate
               ? () => onStartThread(message)
@@ -693,6 +719,7 @@ function ActorMessageItem({
           ? (emoji) => toggleReaction.mutate({ target: reactionTarget, emoji, remove: false })
           : undefined
       }
+      onQuoteReply={handleQuoteReply}
       onReplyInThread={
         committed && onStartThread && canParticipate ? () => onStartThread(message) : undefined
       }

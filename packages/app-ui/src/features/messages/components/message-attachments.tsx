@@ -4,11 +4,13 @@ import { useState, type ReactNode } from "react";
 import { DocumentIcon, ExpandIcon } from "@/icons";
 import { useCompactLayout } from "@/navigation/layout";
 import type { AttachmentSnapshot } from "@silverhand/shared";
-import { resolveAttachmentLabels } from "@silverhand/shared";
+import { attachmentMediaKind, resolveAttachmentLabels } from "@silverhand/shared";
 import {
   attachmentImageUrl,
   useAttachmentImage,
 } from "@/features/attachments/use-attachment-image";
+import { AttachmentMediaTile } from "./attachment-media-tile";
+import { AttachmentLabelBadge, formatBytes } from "./attachment-helpers";
 import { Lightbox } from "./lightbox";
 import { AttachmentDownloadGlyph, AttachmentTaskGlyph } from "./attachment-task-glyph";
 import { saveAttachmentToDisk } from "../model/save-attachment";
@@ -87,7 +89,7 @@ export function AttachmentList({
 const STACK_MIN_IMAGES = 2;
 
 function isImageAttachment(attachment: AttachmentSnapshot): boolean {
-  return attachment.content_type.startsWith("image/");
+  return attachmentMediaKind(attachment.content_type, attachment.filename) === "image";
 }
 
 /** Tilt of the cards behind the top picture, nearest first. */
@@ -184,7 +186,8 @@ export function AttachmentTile({
   onExpandAttachment?: (attachment: AttachmentSnapshot) => void;
 }): JSX.Element {
   const compact = useCompactLayout();
-  const isImage = attachment.content_type.startsWith("image/");
+  const mediaKind = attachmentMediaKind(attachment.content_type, attachment.filename);
+  const isImage = mediaKind === "image";
   // The owner supplies the destination tab controller, directly or via a sibling
   // pane relay. Legacy generic MIME types still classify by filename suffix.
   const previewable =
@@ -269,6 +272,17 @@ export function AttachmentTile({
     );
   }
 
+  if (mediaKind === "audio" || mediaKind === "video") {
+    return (
+      <AttachmentMediaTile
+        attachment={attachment}
+        kind={mediaKind}
+        label={label}
+        canExport={canExport}
+      />
+    );
+  }
+
   if (!canExport) {
     // Non-member preview: a non-image attachment has no inline
     // render, so its "preview" is the file reference itself — a static,
@@ -336,25 +350,4 @@ export function AttachmentTile({
       {label ? <AttachmentLabelBadge label={label} /> : null}
     </div>
   );
-}
-
-/** The `Image #N` / `File #N` reference caption under a received attachment
- *  tile (#task:1324). It's a reference identifier, not a status/action badge —
- *  so it's rendered as light, document-caption-style text centered under the
- *  tile, NOT an accent pill (which would over-read as a chip and steal the
- *  saturated-hue budget). Non-interactive here (unlike the composer's insert
- *  button): on a sent message the label is already fixed. */
-export function AttachmentLabelBadge({ label }: { label: string }): JSX.Element {
-  return (
-    <span className="block w-full text-center font-mono text-(length:--text-badge) text-text-muted">
-      {label}
-    </span>
-  );
-}
-
-export function formatBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
-  return `${(n / 1024 / 1024 / 1024).toFixed(1)} GB`;
 }

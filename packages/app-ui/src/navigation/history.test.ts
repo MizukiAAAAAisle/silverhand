@@ -9,6 +9,8 @@ describe("navigation targets", () => {
     ["/chat/w/w/c/c?pane=threads", "/chat/w/w/c/c"],
     ["/chat/w/w/c/c?pane=settings.members", "/chat/w/w/c/c?pane=settings"],
     ["/chat/w/w/c/c", "/chat"],
+    ["/chat/w/w?pane=settings", "/chat/w/w"],
+    ["/chat/w/w", null],
     ["/chat/saved", "/chat"],
     ["/chat/search", "/chat"],
     ["/chat/search?conversation=c1&scopeLabel=general&scopeKind=channel", "/chat"],

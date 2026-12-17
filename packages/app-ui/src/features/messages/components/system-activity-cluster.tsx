@@ -1,6 +1,13 @@
 import dayjs from "dayjs";
-import { memo } from "react";
-import type { MessageDto, UserDto } from "@silverhand/shared";
+import { memo, useState } from "react";
+import { type MessageDto, type UserDto, readTaskSystemMetadata } from "@silverhand/shared";
+import { ChevronDownIcon } from "@/icons";
+import { t } from "@/lib/i18n";
+import {
+  TASK_HISTORY_PREVIEW_COUNT,
+  TaskHistoryList,
+} from "@/features/tasks/components/task-history-section";
+import { useTaskHistory } from "@/features/tasks/hooks/use-task-history";
 import { SystemMessage } from "./system-message";
 import type { ChannelReference } from "./channel-ref";
 import type { WorkspaceChannelReference } from "./conversation-ref";
@@ -72,26 +79,70 @@ export const SystemActivityCluster = memo(function SystemActivityCluster({
 
 type RowProps = Omit<SystemActivityClusterProps, "messages" | "locateMessageId" | "jumpMessageId">;
 
-/** Show one line per task run. During an explicit jump, render its exact event
- * so the stream can locate and flash it. The full sequence lives in Task History. */
-function TaskEventFoldRow({
-  events,
-  locateMessageId,
-  jumpMessageId,
-  ...rowProps
-}: RowProps & {
-  events: MessageDto[];
-  locateMessageId?: string | null;
-  jumpMessageId?: string | null;
-}) {
-  const targetId = locateMessageId ?? jumpMessageId;
-  const target = targetId == null ? undefined : events.find(({ id }) => id === targetId);
-  const event = target ?? events[events.length - 1]!;
+/** One task as one block: its latest line, expanding into the task's history
+ *  timeline on demand. */
+function TaskEventFoldRow({ events, ...rowProps }: RowProps & { events: MessageDto[] }) {
+  const [open, setOpen] = useState(false);
+  const latest = events[events.length - 1]!;
+  const taskId = readTaskSystemMetadata(latest.metadata)?.task_id ?? null;
 
   return (
-    <div data-activity-row className="relative">
-      <ActivityTime at={event.created_at} />
-      <SystemMessage message={event} jumpFlash={event.id === jumpMessageId} {...rowProps} />
+    <div data-task-fold={open ? "open" : "closed"}>
+      <div data-activity-row className="relative">
+        <ActivityTime at={latest.created_at} />
+        <SystemMessage message={latest} {...rowProps} />
+        {taskId ? (
+          <button
+            type="button"
+            data-task-fold-toggle
+            aria-expanded={open}
+            aria-label={t("tasks.history.expand")}
+            onClick={() => setOpen(!open)}
+            className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-(--control-radius) text-text-muted hover:bg-bg-hover hover:text-text-primary focus-outline"
+          >
+            <ChevronDownIcon className="size-3" aria-hidden />
+          </button>
+        ) : null}
+      </div>
+      {open && taskId ? <TaskFoldTimeline taskId={taskId} /> : null}
+    </div>
+  );
+}
+
+export function TaskFoldTimeline({
+  taskId,
+  initialShowAll = false,
+}: {
+  taskId: string;
+  initialShowAll?: boolean;
+}): JSX.Element | null {
+  const { data: entries } = useTaskHistory(taskId);
+  const [showAll, setShowAll] = useState(initialShowAll);
+  if (!entries || entries.length === 0) return null;
+
+  const hasMore = entries.length > TASK_HISTORY_PREVIEW_COUNT;
+  const list = (
+    <TaskHistoryList
+      entries={entries}
+      limit={showAll || !hasMore ? undefined : TASK_HISTORY_PREVIEW_COUNT}
+    />
+  );
+
+  return (
+    <div data-task-fold-timeline data-task-fold-expanded={showAll && hasMore ? "all" : "preview"}>
+      {showAll && hasMore ? <div data-task-fold-scroll>{list}</div> : list}
+      {hasMore ? (
+        <button
+          type="button"
+          data-task-fold-more
+          onClick={() => setShowAll(!showAll)}
+          className="w-fit cursor-pointer text-(length:--text-meta) text-text-muted underline-offset-2 hover:text-text-secondary hover:underline focus-outline"
+        >
+          {showAll
+            ? t("tasks.history.showLess")
+            : t("tasks.history.showAll", { count: entries.length })}
+        </button>
+      ) : null}
     </div>
   );
 }

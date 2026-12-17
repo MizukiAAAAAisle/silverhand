@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import type { ComponentPropsWithoutRef, ReactElement, ReactNode } from "react";
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { ChevronRightIcon } from "@/icons";
+import { CheckIcon, ChevronRightIcon } from "@/icons";
 import { cn } from "@/lib/cn";
+import { useStreamCover } from "@/lib/stream-cover-scope";
+import type { MenuSections } from "./menu-model";
 
 const MENU_CONTENT_CLASS =
   "z-[var(--z-popover)] min-w-[180px] rounded-md border border-border bg-bg-floating p-1 text-xs text-text-primary shadow-popover outline-none";
@@ -50,7 +52,12 @@ let closeOpenMenu: (() => void) | null = null;
 
 function useSingleOpenMenu() {
   const [generation, setGeneration] = useState(0);
-  const closeRef = useRef(() => setGeneration((value) => value + 1));
+  const [isOpen, setIsOpen] = useState(false);
+  useStreamCover(isOpen);
+  const closeRef = useRef(() => {
+    setIsOpen(false);
+    setGeneration((value) => value + 1);
+  });
 
   useEffect(() => {
     const close = closeRef.current;
@@ -62,6 +69,7 @@ function useSingleOpenMenu() {
   }, []);
 
   const onOpenChange = useCallback((open: boolean) => {
+    setIsOpen(open);
     const close = closeRef.current;
     if (open) {
       if (closeOpenMenu && closeOpenMenu !== close) {
@@ -206,6 +214,44 @@ export function AppContextMenuSub({
   );
 }
 
+/** Menu entries as context-menu items: groups divided by separators, a
+ *  submenu for an entry that has one, a check on the chosen one. */
+export function AppContextMenuEntries({ sections }: { sections: MenuSections }): JSX.Element {
+  const shown = sections.filter((section) => section.length > 0);
+
+  return (
+    <>
+      {shown.map((section, index) => (
+        <Fragment key={section[0]!.id}>
+          {index > 0 ? <AppContextMenuSeparator /> : null}
+          {section.map((entry) => {
+            const icon = entry.Icon ? <entry.Icon className="size-3.5" /> : null;
+            if (entry.submenu) {
+              return (
+                <AppContextMenuSub key={entry.id} icon={icon} label={entry.label}>
+                  <AppContextMenuEntries sections={entry.submenu} />
+                </AppContextMenuSub>
+              );
+            }
+
+            return (
+              <AppContextMenuItem
+                key={entry.id}
+                icon={icon}
+                trailing={entry.checked ? <CheckIcon className="size-3.5" /> : undefined}
+                disabled={entry.disabled}
+                onSelect={entry.run}
+              >
+                {entry.label}
+              </AppContextMenuItem>
+            );
+          })}
+        </Fragment>
+      ))}
+    </>
+  );
+}
+
 export function AppDropdownMenu({
   trigger,
   children,
@@ -221,8 +267,11 @@ export function AppDropdownMenu({
    *  `min-w-*` than the shared default for compact menus. */
   contentClassName?: string;
 }): JSX.Element {
+  const [open, setOpen] = useState(false);
+  useStreamCover(open);
+
   return (
-    <DropdownMenu.Root>
+    <DropdownMenu.Root open={open} onOpenChange={setOpen}>
       <DropdownMenu.Trigger asChild>{trigger}</DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content

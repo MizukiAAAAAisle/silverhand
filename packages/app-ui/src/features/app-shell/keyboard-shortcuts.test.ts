@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   NAV_SECTION_SHORTCUTS,
   dispatchNavSection,
+  historyNavigationStep,
   resolveContextualClose,
   tabCycleStep,
   type ContextualCloseState,
@@ -149,5 +150,40 @@ describe("tabCycleStep", () => {
     expect(tabCycleStep(key({ key: "Tab", metaKey: true }))).toBe(0);
     expect(tabCycleStep(key({ key: "Tab", ctrlKey: true, altKey: true }))).toBe(0);
     expect(tabCycleStep(key({ key: "]", code: "BracketRight", metaKey: true }))).toBe(0);
+  });
+});
+
+describe("historyNavigationStep", () => {
+  const key = (over: Partial<Parameters<typeof historyNavigationStep>[0]>) => ({
+    code: "",
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    ...over,
+  });
+
+  it("maps ⌘[ / ⌘] on macOS and leaves Option+← / Option+→ free for text/IME navigation", () => {
+    expect(historyNavigationStep(key({ code: "BracketLeft", metaKey: true }), true)).toBe(-1);
+    expect(historyNavigationStep(key({ code: "BracketRight", metaKey: true }), true)).toBe(1);
+    expect(historyNavigationStep(key({ code: "ArrowLeft", altKey: true }), true)).toBe(0);
+    expect(historyNavigationStep(key({ code: "ArrowRight", altKey: true }), true)).toBe(0);
+  });
+
+  it("maps Alt+← / Alt+→ on non-Apple platforms", () => {
+    expect(historyNavigationStep(key({ code: "ArrowLeft", altKey: true }), false)).toBe(-1);
+    expect(historyNavigationStep(key({ code: "ArrowRight", altKey: true }), false)).toBe(1);
+  });
+
+  it("stays disjoint from ⌘⇧[ / ⌘⇧] tab cycling and editor ⌘← / ⌘→ chords", () => {
+    expect(
+      historyNavigationStep(key({ code: "BracketLeft", metaKey: true, shiftKey: true }), true),
+    ).toBe(0);
+    expect(
+      historyNavigationStep(key({ code: "BracketRight", metaKey: true, shiftKey: true }), true),
+    ).toBe(0);
+    expect(historyNavigationStep(key({ code: "ArrowLeft", metaKey: true }), true)).toBe(0);
+    expect(historyNavigationStep(key({ code: "ArrowRight", metaKey: true }), true)).toBe(0);
+    expect(historyNavigationStep(key({ code: "BracketLeft", ctrlKey: true }), false)).toBe(0);
   });
 });

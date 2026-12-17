@@ -10,20 +10,21 @@ export function ChatBrowseSidebar({
   model,
   actions,
   fill = false,
+  native = false,
 }: {
   model: ChatShellModel;
   actions: WorkspaceActions;
   fill?: boolean;
+  /** Docked sidebar inside ChatShell (as opposed to the rail hover peek). */
+  native?: boolean;
 }): JSX.Element {
   const {
     nav,
-    view,
     selectedWorkspaceId,
     directDraftTarget,
     workspaces,
     workspacesLoading,
     agentsById,
-    savedItems,
     attentionBadges,
     handleSelectChannel,
     handleJumpToMessage,
@@ -74,11 +75,17 @@ export function ChatBrowseSidebar({
       }),
   );
 
+  const hasLoudUnread =
+    (attentionBadges?.direct_pairs ?? 0) > 0 ||
+    rows.some((w) => !w.archived && (w.unread ?? 0) > 0);
+
   return (
     <ChatSidebar
       fill={fill}
+      native={native}
       workspacesLoading={workspacesLoading}
       workspaces={rows}
+      hasLoudUnread={hasLoudUnread}
       agentsById={agentsById}
       selectedWorkspaceId={selectedWorkspaceId}
       // The tree's ONE selection object (a
@@ -107,10 +114,8 @@ export function ChatBrowseSidebar({
       // row, instead of a bare jump.
       onSelectConversation={selectConversation}
       onCreateWorkspace={createWorkspace}
-      savedActive={view === "saved"}
       onSelectSaved={selectSaved}
       onSelectSearch={selectSearch}
-      savedCount={savedItems?.length}
       onOpenThread={openThread}
     />
   );

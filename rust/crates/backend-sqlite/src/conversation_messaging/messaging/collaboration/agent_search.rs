@@ -18,7 +18,7 @@ use silverhand_backend_core::{
         ConversationPlacementKind, ConversationRosterPolicy, MessageTargetCoordinates,
     },
     foundation::identity::{AgentId, ConversationId, WorkspaceId},
-    foundation::name_canonicalization::fold_case_only,
+    foundation::name_canonicalization::{exceptional_search_scalars, fold_case_only},
     foundation::persistence::PersistenceFailure,
 };
 use sqlx::{Row, Sqlite, Transaction};
@@ -36,7 +36,7 @@ pub struct SqliteAgentSearch {
 impl<E> MessagingStore<E> {
     pub fn agent_search(&self) -> SqliteAgentSearch {
         SqliteAgentSearch {
-            pool: self.pool().clone(),
+            pool: self.pool().for_search(),
         }
     }
 }
@@ -285,7 +285,7 @@ async fn resolve_scope(
 }
 
 /// Stream one ordered authorized query until enough fold matches or exhaustion.
-/// No scan cap or LIKE prefilter: full Unicode folding defines inclusion. The
+/// Full Unicode folding defines inclusion; the index only narrows candidates. The
 /// SQLx row stream bounds adapter buffering; unlike repeated keyset queries it
 /// does not re-plan/re-sort the remaining scope every 256 non-matches.
 async fn collect_hits(
@@ -294,9 +294,7 @@ async fn collect_hits(
     scope: &AuthorizedScope,
     query: &AgentSearchQuery,
 ) -> Result<Vec<RawHit>, PersistenceFailure> {
-    use futures_util::TryStreamExt;
     let folded_needle = fold_case_only(&query.text);
-    let mut hits = Vec::new();
     let (statement, scope_id) = match (&scope.conversation, query.include_system) {
         (Some(conversation), true) => (CONV_ALL, conversation.as_str()),
         (Some(conversation), false) => (CONV_NOSYS, conversation.as_str()),
@@ -309,10 +307,62 @@ async fn collect_hits(
             scope.workspace.as_ref().expect("workspace scope").as_str(),
         ),
     };
-    let mut rows = sqlx::query(statement)
+    let candidates = super::search_candidates::candidate_ids(tx, &folded_needle, true)
+        .await
+        .map_err(AgentSearchStoreError::from)?;
+    let sparse_request = |ids: String| {
+        sqlx::query(SPARSE_HITS)
+            .bind(agent.as_str())
+            .bind(scope_id)
+            .bind(ids)
+            .bind(scope.conversation.is_some())
+            .bind(query.include_system)
+    };
+    if let Some(ids) = candidates {
+        return read_hits(tx, sparse_request(ids), &folded_needle, query.limit).await;
+    }
+    if scope.conversation.is_none() {
+        // Common terms often fill a page from the newest messages alone. If they don't,
+        // resume with the complete scoped query; a small workspace never scans the globe.
+        let newest: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM messages ORDER BY created_at DESC, seq DESC, id DESC LIMIT 512",
+        )
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(AgentSearchStoreError::from)?;
+        let head = read_hits(
+            tx,
+            sparse_request(serde_json::json!(newest).to_string()),
+            &folded_needle,
+            query.limit,
+        )
+        .await?;
+        if head.len() as i64 == query.limit {
+            return Ok(head);
+        }
+    }
+    // Broad postings use the authorized scope. Filter in SQLite before sorting
+    // and transferring message bodies. A folded match either contains the
+    // ASCII-lowered literal or uses at least one exceptional source scalar.
+    let alternatives: Vec<char> = exceptional_search_scalars(&folded_needle).take(9).collect();
+    let literal = (alternatives.len() <= 8).then_some(folded_needle.as_str());
+    let request = sqlx::query(statement)
         .bind(agent.as_str())
         .bind(scope_id)
-        .fetch(&mut **tx);
+        .bind(literal)
+        .bind(serde_json::json!(alternatives).to_string());
+    read_hits(tx, request, &folded_needle, query.limit).await
+}
+
+async fn read_hits(
+    tx: &mut Transaction<'_, Sqlite>,
+    request: sqlx::query::Query<'_, Sqlite, sqlx::sqlite::SqliteArguments>,
+    folded_needle: &str,
+    limit: i64,
+) -> Result<Vec<RawHit>, PersistenceFailure> {
+    use futures_util::TryStreamExt;
+    let mut hits = Vec::new();
+    let mut rows = request.fetch(&mut **tx);
     while let Some(row) = rows.try_next().await.map_err(AgentSearchStoreError::from)? {
         #[cfg(test)]
         if let Ok(entered) = SEARCH_ROW_ENTERED.try_with(Clone::clone) {
@@ -320,9 +370,9 @@ async fn collect_hits(
             std::future::pending::<()>().await;
         }
         let raw = decode_raw_hit(&row)?;
-        if fold_case_only(&raw.content).contains(&folded_needle) {
+        if fold_case_only(&raw.content).contains(folded_needle) {
             hits.push(raw);
-            if hits.len() as i64 >= query.limit {
+            if hits.len() as i64 >= limit {
                 break;
             }
         }
@@ -331,7 +381,7 @@ async fn collect_hits(
 }
 
 macro_rules! candidate_sql {
-    ($scopepred:literal, $system:literal) => {
+    ($source:literal, $scopepred:literal, $system:literal, $filter:expr) => {
         concat!(
             "SELECT m.id AS id, m.conversation_id AS conversation_id, m.content AS content, \
              m.seq AS seq, m.created_at AS created_at, m.from_kind AS from_kind, \
@@ -340,7 +390,9 @@ macro_rules! candidate_sql {
              m.author_display_name AS author_display_name, \
              conv.placement_kind AS placement_kind, conv.roster_policy AS roster_policy, \
              conv.workspace_id AS workspace_id, conv.title AS ctitle \
-             FROM messages m JOIN conversations conv ON conv.id = m.conversation_id \
+             FROM ",
+            $source,
+            " JOIN conversations conv ON conv.id = m.conversation_id \
              WHERE (\
                (conv.placement_kind = 'workspace' AND EXISTS (\
                   SELECT 1 FROM conversation_agents ca_p \
@@ -352,16 +404,35 @@ macro_rules! candidate_sql {
             $scopepred,
             " ",
             $system,
+            $filter,
             " ORDER BY m.created_at DESC, m.seq DESC, m.id DESC"
         )
     };
 }
 
-// seq is only conversation-local: id remains the global tie breaker.
-const CONV_ALL: &str = candidate_sql!("conv.id = ?2", "");
-const CONV_NOSYS: &str = candidate_sql!("conv.id = ?2", "AND m.from_kind <> 'system'");
-const WS_ALL: &str = candidate_sql!("conv.workspace_id = ?2", "");
-const WS_NOSYS: &str = candidate_sql!("conv.workspace_id = ?2", "AND m.from_kind <> 'system'");
+macro_rules! scoped_scan {
+    ($scope:literal, $system:literal) => {
+        candidate_sql!(
+            "messages m",
+            $scope,
+            $system,
+            " AND (?3 IS NULL OR instr(lower(m.content), ?3) > 0 OR EXISTS (\
+             SELECT 1 FROM json_each(?4) alt WHERE instr(m.content, alt.value) > 0))"
+        )
+    };
+}
+
+const CONV_ALL: &str = scoped_scan!("conv.id = ?2", "");
+const CONV_NOSYS: &str = scoped_scan!("conv.id = ?2", "AND m.from_kind <> 'system'");
+const WS_ALL: &str = scoped_scan!("conv.workspace_id = ?2", "");
+const WS_NOSYS: &str = scoped_scan!("conv.workspace_id = ?2", "AND m.from_kind <> 'system'");
+
+const SPARSE_HITS: &str = candidate_sql!(
+    "json_each(?3) ids CROSS JOIN messages m ON m.id=ids.value",
+    "((?4 AND conv.id=?2) OR (NOT ?4 AND conv.workspace_id=?2))",
+    "AND (?5 OR m.from_kind <> 'system')",
+    ""
+);
 
 /// JS-safe integer gate at store→projection: a stored numeric JS can't
 /// represent exactly is a read error, not a truncated wire number.
@@ -835,6 +906,33 @@ mod tests {
             }
             read.pool.close().await;
         }
+    }
+
+    #[tokio::test]
+    async fn broad_postings_keep_folded_hits_in_the_authorized_scan() {
+        let (_dir, read) = seeded().await;
+        sqlx::query(
+            "WITH RECURSIVE n(i) AS (SELECT 10 UNION ALL SELECT i+1 FROM n WHERE i<2060) \
+             INSERT INTO messages(id,conversation_id,from_kind,content,seq,created_at) \
+             SELECT 'noise-' || i,'chan','system','STRASSE',i,i FROM n",
+        )
+        .execute(&read.pool)
+        .await
+        .unwrap();
+        let mut request = query("strasse");
+        request.include_system = false;
+        let result = read
+            .search(
+                &agent("agent-a"),
+                None,
+                &SearchScopeSelector::Conversation(conv("chan")),
+                &request,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.hits.len(), 1);
+        assert_eq!(result.hits[0].message_id, "m1");
     }
 
     #[tokio::test]

@@ -510,6 +510,7 @@ mod tests {
             let (a, b) = tokio::join!(
                 app.clone().oneshot(
                     Request::get("/first/private-id?token=private-query")
+                        .header("user-agent", "Silverhand/1.2.3")
                         .body(Body::empty())
                         .unwrap()
                 ),
@@ -533,6 +534,8 @@ mod tests {
             .iter()
             .find(|event| event["fields"]["request"]["route"] == "/second")
             .unwrap();
+        assert_eq!(first["fields"]["request"]["user_agent"], "Silverhand/1.2.3");
+        assert_eq!(second["fields"]["request"]["user_agent"], "none");
         assert_eq!(first["fields"]["phases"]["auth.test"]["count"], 1);
         assert!(first["fields"]["phases"]["db.test"].is_null());
         assert_eq!(second["fields"]["phases"]["db.test"]["count"], 1);
@@ -796,11 +799,9 @@ mod tests {
                         "search.resolve",
                         "search.workspaces",
                         "search.channels",
-                        "search.message_count",
                         "search.messages",
                         "search.assemble",
                         "search.wire",
-                        "db.statement:search.message_count",
                         "db.statement:search.messages",
                     ] {
                         assert_eq!(phases[name]["count"], 1, "{name}: {phases}");

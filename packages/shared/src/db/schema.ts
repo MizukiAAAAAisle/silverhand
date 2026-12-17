@@ -632,6 +632,10 @@ export interface MessageRow {
    * See docs/thread-reply-cluster-v1.md.
    */
   thread_root_id: string | null;
+  /** Structured quote-reply reference (v112, #task:3303). Orthogonal to
+   *  `thread_root_id`: points to a same-stream message without moving this
+   *  message into a thread. */
+  quote_message_id?: string | null;
 }
 
 /**
@@ -855,4 +859,17 @@ export interface NotificationRow {
   payload: string | null;
   read_at: number | null;
   created_at: number;
+}
+
+/** Server-authoritative release notes row (v113, #task:3307). */
+export interface ChangelogRow {
+  id: string;
+  version: string;
+  platform: 'all' | 'desktop' | 'ios';
+  title: string;
+  body_markdown: string;
+  status: 'draft' | 'published';
+  published_at: number | null;
+  created_at: number;
+  updated_at: number;
 }

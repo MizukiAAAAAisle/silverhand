@@ -1710,9 +1710,11 @@ describe("Markdown mermaid fences (#task:1322)", () => {
     expect(html).not.toContain("code-block__copy");
   });
 
-  it("a non-mermaid fence still renders the interactive code block", () => {
+  it("a non-mermaid fence still renders the headerless interactive code block with floating copy", () => {
     const html = renderInteractive("```ts\nconst x = 1;\n```");
     expect(html).toContain("code-block__copy");
+    expect(html).not.toContain("code-block__header");
+    expect(html).not.toContain("code-block__lang");
     expect(html).not.toContain("mermaid-diagram");
   });
 
@@ -1926,4 +1928,38 @@ describe("Markdown locators (#task:2120)", () => {
       expect(html).not.toContain('role="button"');
     });
   }
+});
+
+describe("Markdown local file links (#2)", () => {
+  it.each([
+    ["/Users/demo/screen.png", "/Users/demo/screen.png"],
+    ["~/Downloads/test.png", "~/Downloads/test.png"],
+    ["file:///Users/demo/my%20report.html#section", "/Users/demo/my report.html"],
+  ])(
+    "renders local file destination %s as a non-navigable file action button with decoded path tooltip",
+    (href, expectedTitle) => {
+      const html = render(`[Report](${href})`);
+      expect(html).toContain("<button");
+      expect(html).toContain("data-local-file-link");
+      expect(html).toContain(`title="${expectedTitle}"`);
+      expect(html).not.toContain("href=");
+    },
+  );
+
+  it("keeps file links inert in non-interactive exports, blocks file: image src, and demotes sanitized remote file:// links to text", () => {
+    const exported = renderToStaticMarkup(
+      React.createElement(Markdown, {
+        content: "[Report](/tmp/report.html)",
+        interactive: false,
+      }),
+    );
+    expect(exported).toContain("Report");
+    expect(exported).not.toMatch(/<button|href=/);
+
+    expect(render("![private](file:///tmp/private.png)")).not.toContain("file://");
+
+    const remoteFile = render("[Share](file://server/share/doc.pdf)");
+    expect(remoteFile).toContain("Share");
+    expect(remoteFile).not.toMatch(/<a |<button|href=/);
+  });
 });

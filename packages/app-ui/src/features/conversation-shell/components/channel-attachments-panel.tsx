@@ -34,6 +34,7 @@ import {
 } from "@/features/messages/model/author-presentation";
 import { useAuthorAvatarObjectUrls } from "@/features/messages/hooks/author-avatar-hooks";
 import { CollectionItemCard } from "@/components/layout/collection-item-card";
+import { iconMarkup } from "@/components/layout/native-page-bar";
 import { SidePanelHeader, SidePanelHeaderTitle } from "@/components/layout/side-panel-header";
 import {
   INITIAL_ATTACHMENTS_WINDOW,
@@ -128,6 +129,8 @@ export function ChannelAttachmentsPanel({
     >
       <SidePanelHeader
         onClose={onClose}
+        nativeIdentity={{ kind: "glyph", icon: iconMarkup(AttachmentIcon) }}
+        nativeFloating={false}
         nativeBar={{
           title: t("conversationShell.attachments"),
           subtitle: parentTitle ? `#${parentTitle}` : undefined,
@@ -317,7 +320,6 @@ export function ChannelAttachmentsContent({
               <p className="text-sm text-text-primary">
                 {t("conversationShell.noMatchingAttachments")}
               </p>
-              <p className="text-xs text-text-muted">{t("conversationShell.noFilesMatchThe")}</p>
               <button
                 type="button"
                 onClick={() => setFilter(ALL_ATTACHMENTS_FILTER)}
@@ -330,7 +332,6 @@ export function ChannelAttachmentsContent({
             <div className="flex h-full flex-col items-center justify-center gap-1 px-6 text-center">
               <AttachmentIcon className="size-6 text-text-muted/50" />
               <p className="text-sm text-text-primary">{t("conversationShell.noAttachmentsYet")}</p>
-              <p className="text-xs text-text-muted">{t("conversationShell.filesSentInThis")}</p>
             </div>
           )
         ) : (
@@ -340,7 +341,7 @@ export function ChannelAttachmentsContent({
             firstItemIndex={attachWindow.firstItemIndex}
             groupCounts={groupCounts}
             groupContent={(index) => (
-              <div className="bg-(--pane-bg,var(--bg-base))">
+              <div className="bg-(--pane-bg)">
                 <div className="pb-1 pt-2 text-(length:--text-badge) font-medium uppercase tracking-wide text-text-muted">
                   {groups[index]?.label ?? ""}
                 </div>

@@ -1,11 +1,16 @@
 /* ── Markdown body — applied to .markdown-body wrapper around <ReactMarkdown> ── */
+/* Keep max-width as a definite length (not `min(100%, ...)`): a percentage-bearing
+   max-width is unresolvable during a `width: fit-content` parent's intrinsic sizing,
+   causing `[data-own-bubble]` to stretch to the unwrapped line width while `.markdown-body`
+   wraps at 640px inside it. Normal block flow + `min-width: 0` + the bubble wrapper's
+   `max-w-full` already prevent overflowing narrower containers. */
 .markdown-body {
   min-width: 0;
-  max-width: 100%;
-  line-height: calc(var(--appearance-markdown-font-size, var(--md-prose-size, 14px)) + 8px);
+  max-width: var(--prose-max-width, 640px);
+  line-height: 1.7;
   overflow-wrap: anywhere;
   font-family: var(--appearance-prose-font, var(--font-sans));
-  font-size: var(--appearance-markdown-font-size, var(--md-prose-size, 14px));
+  font-size: var(--appearance-markdown-font-size, var(--md-prose-size));
 }
 .markdown-body > *:first-child {
   margin-top: 0;
@@ -120,12 +125,48 @@
   padding: 0.06em 0.3em;
   margin-inline: 0.15em;
   font-family: var(--appearance-code-font, var(--font-mono));
-  font-size: calc(var(--appearance-markdown-font-size, var(--md-prose-size, 14px)) - 2px);
+  font-size: calc(var(--appearance-markdown-font-size, var(--md-prose-size)) - 2px);
   color: var(--text-inline-code);
   background: var(--bg-inline-code);
-  border: var(--border-inline-code);
+  border: none;
   border-radius: var(--inline-code-radius);
   overflow-wrap: anywhere;
+}
+
+/* A file path reads as a path, not a link or a chip: body ink behind a file
+   glyph, an underline, a muted line suffix; copies on click. */
+.markdown-body code[data-file-path] {
+  padding: 0;
+  margin-inline: 0.1em;
+  color: var(--text-primary);
+  font-weight: 500;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--text-faint);
+  text-underline-offset: 0.25em;
+  transition: text-decoration-color 0.12s;
+}
+.markdown-body code[data-file-path] [data-file-path-head] {
+  white-space: nowrap;
+}
+.markdown-body code[data-file-path] [data-file-path-head]::before {
+  content: "";
+  display: inline-block;
+  width: 0.85em;
+  height: 0.85em;
+  margin-inline-end: 0.3em;
+  vertical-align: -0.08em;
+  background: var(--text-faint);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.6'%3E%3Cpath d='M4 1.8h5l3 3v9.4H4z'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+}
+.markdown-body code[data-file-path] [data-file-path-line] {
+  color: var(--text-faint);
+}
+.markdown-body code[data-file-path]:hover {
+  text-decoration-color: var(--text-muted);
 }
 
 .markdown-body [data-mention-kind] {
@@ -137,7 +178,7 @@
 [data-channel-ref-state],
 [data-conversation-ref],
 [data-locator-ref] {
-  font-size: calc(var(--appearance-markdown-font-size, var(--md-prose-size, 14px)) - 2px);
+  font-size: calc(var(--appearance-markdown-font-size, var(--md-prose-size)) - 2px);
 }
 
 .markdown-body [data-task-ref],
@@ -151,8 +192,7 @@
   min-width: 0;
   max-width: 100%;
   align-items: center;
-  font-family: var(--task-ref-font, inherit);
-  font-weight: var(--task-ref-weight);
+  font-weight: 500;
 }
 [data-task-ref] [data-task-ref-label] {
   min-width: 0;
@@ -161,9 +201,7 @@
   white-space: nowrap;
 }
 [data-task-ref] [data-task-ref-num] {
-  font-family: var(--task-ref-number-font, inherit);
-  font-weight: var(--task-ref-number-weight, inherit);
-  letter-spacing: var(--task-ref-number-tracking, inherit);
+  font-weight: 500;
 }
 /* Event rows state the status next to the reference, so only prose shows it. */
 [data-task-ref] [data-task-ref-status] {
@@ -179,13 +217,13 @@
   align-items: center;
   gap: 0.45em;
   padding: var(--task-ref-inset) 0.55em;
-  font-size: calc(var(--appearance-markdown-font-size, var(--md-prose-size, 14px)) * 0.86);
+  font-size: calc(var(--appearance-markdown-font-size, var(--md-prose-size)) * 0.86);
   font-weight: 400;
   line-height: 1.45;
   color: var(--text-primary);
   white-space: nowrap;
   vertical-align: baseline;
-  background-color: color-mix(in srgb, var(--text-primary) var(--task-ref-mix), transparent);
+  background-color: var(--chip-bg);
   border-radius: var(--task-ref-radius);
   transition: background-color 120ms ease;
 }
@@ -199,7 +237,7 @@
   color: var(--text-muted);
 }
 .markdown-body [data-task-ref][data-task-ref-state="resolved"]:hover {
-  background-color: color-mix(in srgb, var(--text-primary) var(--task-ref-hover-mix), transparent);
+  background-color: color-mix(in srgb, var(--text-primary) 10%, transparent);
 }
 /* The cube is 9px, so its button stretches over the chip's leading edge and
    full height to stay an easy target. */
@@ -245,9 +283,10 @@
 }
 
 .markdown-body .code-block {
+  position: relative;
   max-width: 100%;
   margin: 0.5em 0;
-  border: var(--code-block-border-width, 1px) solid var(--border-island);
+  border: var(--code-block-border-width) solid var(--border-island);
   border-radius: var(--control-radius);
   background: var(--bg-island);
   overflow: hidden;
@@ -260,7 +299,7 @@
   --code-block-header-height: 32px;
   height: var(--code-block-header-height);
   padding: 0 0.6em;
-  background: var(--code-block-header-bg, var(--bg-island-deep));
+  background: var(--code-block-header-bg);
   border-bottom: var(--control-border-width) solid var(--border-island);
   font-family: var(--appearance-code-font, var(--font-mono));
   font-size: 0.75em;
@@ -274,12 +313,58 @@
 .markdown-body .code-block__copy {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   padding: 0.15em;
   color: var(--text-muted);
   transition: color 120ms ease;
 }
 .markdown-body .code-block__copy:hover {
   color: var(--text-primary);
+}
+/* Headerless code blocks float Copy at the top-right corner on hover/focus,
+   keeping an opaque island fill so scrolled code never collides with the icon. */
+.markdown-body .code-block > .code-block__copy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 1;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: var(--control-border-width) solid color-mix(in srgb, var(--text-island) 16%, transparent);
+  border-radius: var(--radius-sm);
+  background: var(--bg-island);
+  color: color-mix(in srgb, var(--text-island) 72%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 140ms ease,
+    color 120ms ease,
+    background-color 120ms ease;
+}
+.markdown-body .code-block:hover > .code-block__copy,
+.markdown-body .code-block:focus-within > .code-block__copy,
+.markdown-body .code-block > .code-block__copy[data-copied="true"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+.markdown-body .code-block > .code-block__copy:hover {
+  color: var(--text-island);
+  background: color-mix(in srgb, var(--text-island) 10%, var(--bg-island));
+}
+.markdown-body .code-block > .code-block__copy:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+@media (hover: none), (pointer: coarse) {
+  .markdown-body .code-block > .code-block__copy {
+    opacity: 0.78;
+    pointer-events: auto;
+  }
+  .markdown-body .code-block > .code-block__copy:active,
+  .markdown-body .code-block > .code-block__copy[data-copied="true"] {
+    opacity: 1;
+  }
 }
 .markdown-body .code-block pre {
   margin: 0;
@@ -291,7 +376,7 @@
   border-radius: 0;
   color: var(--text-island);
   font-family: var(--appearance-code-font, var(--font-mono));
-  font-size: var(--appearance-markdown-font-size, var(--md-code-size, 14px));
+  font-size: var(--appearance-markdown-font-size, var(--md-code-size));
   line-height: 1.5;
 }
 .markdown-body .code-block--expanded pre {
@@ -477,7 +562,7 @@
   padding: 0.7em 0.9em;
   overflow: visible;
   text-align: center;
-  background: var(--mermaid-diagram-bg, var(--bg-island));
+  background: var(--mermaid-diagram-bg);
 }
 .markdown-body .mermaid-block__canvas {
   width: max-content;
@@ -491,11 +576,6 @@
 .markdown-body .mermaid-fallback__note {
   font-size: 0.9em;
   color: var(--text-muted);
-}
-
-/* The in-review hue is the own bubble's fill, so that cube turns white there. */
-[data-own-bubble] [data-task-ref][data-task-ref-tone="in_review"] [data-task-ref-cube] {
-  background-color: #fff;
 }
 
 @keyframes msg-jump-flash {
@@ -512,22 +592,42 @@
   animation: msg-jump-flash 3s ease-in-out;
 }
 
-/* The own bubble is a saturated fill, so everything written inside it is
-   re-inked white: the theme's ink, accent and reference colours would vanish
-   into the blue or fight it. Code blocks keep their own island ground. */
-[data-own-bubble] {
+/* The own bubble is a dark monochrome fill in every theme, so foreground,
+   surface and code-block tokens inside it are re-inked for a dark ground
+   (including neutral task-ref cubes so dark-ink themes like Poster stay
+   legible). Mermaid viewports keep the root `--mermaid-diagram-bg` because
+   their SVG palette tracks the page theme (and replays verbatim in the
+   fullscreen lightbox). */[data-own-bubble] {
+  color-scheme: dark;
+  corner-shape: var(--corner-shape);
   --text-primary: #fff;
   --text-secondary: rgb(255 255 255 / 0.85);
   --text-muted: rgb(255 255 255 / 0.7);
+  --text-faint: rgb(255 255 255 / 0.5);
   --accent: #fff;
   --accent-hover: rgb(255 255 255 / 0.85);
   --accent-soft: rgb(255 255 255 / 0.2);
   --text-inline-code: #fff;
   --bg-inline-code: rgb(255 255 255 / 0.2);
-  --border-inline-code: none;
   --border: rgb(255 255 255 / 0.5);
   --border-subtle: rgb(255 255 255 / 0.3);
   --bg-elevated: rgb(255 255 255 / 0.12);
+  --bg-island: color-mix(in srgb, var(--bg-message-bubble) 68%, #000);
+  --code-block-header-bg: rgb(255 255 255 / 0.06);
+  --border-island: rgb(255 255 255 / 0.16);
+  --text-island: rgb(255 255 255 / 0.92);
+  --hljs-base: var(--text-island);
+  --hljs-keyword: #ff7b72;
+  --hljs-string: #a5d6ff;
+  --hljs-number: #79c0ff;
+  --hljs-comment: rgb(255 255 255 / 0.55);
+  --hljs-meta: #d2a8ff;
+  --hljs-addition: #7ee787;
+  --hljs-deletion: #ffa198;
+  --hljs-selection-bg: rgb(255 255 255 / 0.24);
+  --hljs-selection-text: #fff;
+  --task-status-todo-solid: rgb(255 255 255 / 0.7);
+  --task-status-closed-solid: rgb(255 255 255 / 0.7);
   color: #fff;
 }
 [data-own-bubble] .markdown-body a,

@@ -13,7 +13,8 @@ pub use agent::{
     INTERNAL_AGENT_ATTACHMENT_DOWNLOAD_PATH, INTERNAL_AGENT_ATTACHMENT_LOCATE_PATH,
     INTERNAL_AGENT_ATTACHMENT_PATH, INTERNAL_AGENT_ATTACHMENTS_PATH,
     agent_attachment_download_router, agent_attachment_locate_router,
-    agent_attachment_update_router, agent_attachment_upload_router,
+    agent_attachment_update_router, agent_attachment_update_router_with_limit,
+    agent_attachment_upload_router, agent_attachment_upload_router_with_limit,
 };
 pub use first_send::{FirstSendAttachmentStore, FirstSendUploads, StagedFirstSendFile};
 pub(crate) use first_send::{
@@ -35,7 +36,7 @@ use axum::{
     Json, Router,
     body::Body,
     extract::{DefaultBodyLimit, Extension, FromRequest, Multipart, Path, Query, Request, State},
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -60,7 +61,7 @@ use silverhand_backend_core::{
         },
         environment::EnvironmentUnavailable,
     },
-    foundation::blob_store::{BlobNamespace, BlobReadOutcome, BlobStore},
+    foundation::blob_store::{BlobByteRange, BlobNamespace, BlobStore, BlobStreamReadOutcome},
     foundation::identity::{AgentId, ConversationId, UserId},
     foundation::wire_number::JsSafeInteger,
     foundation::wire_text,
@@ -69,7 +70,9 @@ use silverhand_backend_filesystem::foundation::blob_store::{
     LocalBlobAliasOutcome, LocalBlobAliasStore,
 };
 
-use crate::conversation_messaging::messaging::author_wire::author_dto;
+use crate::conversation_messaging::messaging::{
+    admission::MAX_MESSAGE_ATTACHMENTS, author_wire::author_dto,
+};
 
 pub const CHANNEL_ATTACHMENTS_PATH: &str = "/api/channels/{id}/attachments";
 pub const CHANNEL_ATTACHMENT_SENDERS_PATH: &str = "/api/channels/{id}/attachments/senders";
@@ -78,9 +81,55 @@ pub const ATTACHMENT_CHANGED_EVENT: &str = "attachment_changed";
 
 const DEFAULT_LIST_LIMIT: u16 = 50;
 const MAX_LIST_LIMIT: u16 = 100;
-const MAX_FILE_BYTES: usize = 10 * 1024 * 1024;
-const MULTIPART_ENVELOPE_BYTES: usize = MAX_FILE_BYTES + 1024 * 1024;
+pub const DEFAULT_MAX_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
+pub const MIN_MAX_ATTACHMENT_BYTES: usize = 1024;
+pub const MAX_CONFIGURABLE_ATTACHMENT_BYTES: usize = 512 * 1024 * 1024;
+pub const MIN_REQUEST_BODY_CEILING_BYTES: usize = 16 * 1024 * 1024;
+pub const FIRST_SEND_TOTAL_PAYLOAD_CAP_BYTES: usize = 128 * 1024 * 1024;
+const MULTIPART_ENVELOPE_OVERHEAD: usize = 1024 * 1024;
+const MAX_INITIAL_UPLOAD_CAPACITY: usize = 1024 * 1024;
 const ATTACHMENT_ID_BYTES: usize = 12;
+
+pub fn multipart_envelope_bytes(max_attachment_bytes: usize) -> usize {
+    max_attachment_bytes.saturating_add(MULTIPART_ENVELOPE_OVERHEAD)
+}
+
+pub fn first_send_payload_cap_bytes(max_attachment_bytes: usize) -> usize {
+    max_attachment_bytes
+        .saturating_mul(MAX_MESSAGE_ATTACHMENTS)
+        .min(FIRST_SEND_TOTAL_PAYLOAD_CAP_BYTES)
+        .max(max_attachment_bytes)
+}
+
+pub fn first_send_body_bytes(max_attachment_bytes: usize) -> usize {
+    first_send_payload_cap_bytes(max_attachment_bytes).saturating_add(MULTIPART_ENVELOPE_OVERHEAD)
+}
+
+pub fn request_body_ceiling_bytes(max_attachment_bytes: usize) -> usize {
+    first_send_body_bytes(max_attachment_bytes).max(MIN_REQUEST_BODY_CEILING_BYTES)
+}
+
+pub(super) fn too_large_response(limit: usize) -> Response {
+    let message = if limit.is_multiple_of(1024 * 1024) {
+        format!("attachment exceeds {} MiB", limit / (1024 * 1024))
+    } else {
+        format!("attachment exceeds {limit} bytes")
+    };
+    coded(StatusCode::PAYLOAD_TOO_LARGE, message, "too_large")
+}
+
+pub(super) fn total_too_large_response(limit: usize) -> Response {
+    let message = if limit.is_multiple_of(1024 * 1024) {
+        format!("attachments exceed {} MiB", limit / (1024 * 1024))
+    } else {
+        format!("attachments exceed {limit} bytes")
+    };
+    coded(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        message,
+        "attachments_too_large",
+    )
+}
 
 struct Inner<R, W, B, E, P> {
     reads: R,
@@ -88,6 +137,7 @@ struct Inner<R, W, B, E, P> {
     blobs: B,
     environment: E,
     publisher: P,
+    max_attachment_bytes: usize,
 }
 
 struct AttachmentState<R, W, B, E, P>(Arc<Inner<R, W, B, E, P>>);
@@ -117,12 +167,49 @@ where
     E: SendClock + SendEntropy + Send + Sync + 'static,
     P: AttachmentChangedPublisher + Send + Sync + 'static,
 {
+    router_with_limit(
+        reads,
+        writes,
+        blobs,
+        environment,
+        publisher,
+        DEFAULT_MAX_ATTACHMENT_BYTES,
+    )
+}
+
+pub fn router_with_limit<R, W, B, E, P>(
+    reads: R,
+    writes: W,
+    blobs: B,
+    environment: E,
+    publisher: P,
+    max_attachment_bytes: usize,
+) -> Router
+where
+    R: AttachmentListReadPort
+        + AttachmentSenderFacetReadPort
+        + AttachmentDownloadReadPort
+        + Send
+        + Sync
+        + 'static,
+    W: AttachmentWriteAdmissionPort
+        + AttachmentCreateUnitOfWork
+        + AttachmentContentUpdateUnitOfWork
+        + AttachmentDeleteUnitOfWork
+        + Send
+        + Sync
+        + 'static,
+    B: BlobStore + LocalBlobAliasStore + Send + Sync + 'static,
+    E: SendClock + SendEntropy + Send + Sync + 'static,
+    P: AttachmentChangedPublisher + Send + Sync + 'static,
+{
     let state = AttachmentState(Arc::new(Inner {
         reads,
         writes,
         blobs,
         environment,
         publisher,
+        max_attachment_bytes,
     }));
     Router::new()
         .route(
@@ -139,7 +226,9 @@ where
                 .patch(update::<R, W, B, E, P>)
                 .delete(delete::<R, W, B, E, P>),
         )
-        .layer(DefaultBodyLimit::max(MULTIPART_ENVELOPE_BYTES))
+        .layer(DefaultBodyLimit::max(multipart_envelope_bytes(
+            max_attachment_bytes,
+        )))
         .with_state(state)
 }
 
@@ -264,6 +353,7 @@ async fn download<R, W, B, E, P>(
     State(state): State<AttachmentState<R, W, B, E, P>>,
     principal: Option<Extension<UserId>>,
     Path(path): Path<IdPath>,
+    headers: HeaderMap,
 ) -> Response
 where
     R: AttachmentDownloadReadPort,
@@ -299,36 +389,43 @@ where
         }
     };
     let record = bound.record();
-    let read = match state.0.blobs.read(record.blob()).await {
-        Ok(BlobReadOutcome::Found(read)) => read,
-        Ok(BlobReadOutcome::Missing) => {
+    match serve_attachment_stream(
+        record,
+        &state.0.blobs,
+        headers.get(header::RANGE),
+        headers.get(header::IF_RANGE),
+    )
+    .await
+    {
+        Ok(response) => response,
+        Err(AttachmentStreamError::Missing) => {
             tracing::error!(
                 attachment =
                     crate::foundation::safe_log_field::safe_display(&(attachment.as_str())),
                 "committed attachment blob is missing"
             );
-            return internal();
+            internal()
         }
-        Err(error) => {
+        Err(AttachmentStreamError::SizeMismatch { expected, actual }) => {
+            tracing::error!(
+                attachment =
+                    crate::foundation::safe_log_field::safe_display(&(attachment.as_str())),
+                expected,
+                actual,
+                "attachment blob size differs from committed row"
+            );
+            internal()
+        }
+        Err(AttachmentStreamError::Storage(error)) => {
             tracing::error!(
                 error_chain = crate::foundation::safe_log_field::safe_display(
                     &(crate::foundation::error::describe(&error))
                 ),
                 "attachment blob read failed"
             );
-            return internal();
+            internal()
         }
-    };
-    if i64::try_from(read.actual_size()).ok() != Some(record.size().get()) {
-        tracing::error!(
-            attachment = crate::foundation::safe_log_field::safe_display(&(attachment.as_str())),
-            expected = record.size().get(),
-            actual = read.actual_size(),
-            "attachment blob size differs from committed row"
-        );
-        return internal();
     }
-    download_success(record, read.into_bytes())
 }
 
 async fn upload<R, W, B, E, P>(
@@ -375,7 +472,7 @@ where
             return internal();
         }
     };
-    let file = match multipart_file(request).await {
+    let file = match multipart_file(request, state.0.max_attachment_bytes).await {
         Ok(value) => value,
         Err(response) => return *response,
     };
@@ -611,11 +708,11 @@ where
             return internal();
         }
     };
-    let file = match multipart_file(request).await {
+    let locked_type = admission.record().content_type().clone();
+    let file = match multipart_file(request, state.0.max_attachment_bytes).await {
         Ok(value) => value,
         Err(response) => return *response,
     };
-    let locked_type = admission.record().content_type().clone();
     if !payload_matches_locked_type(&file.bytes, locked_type.as_str()) {
         return coded(
             StatusCode::BAD_REQUEST,
@@ -800,8 +897,13 @@ struct MultipartFile {
     bytes: Vec<u8>,
 }
 
-async fn multipart_file(request: Request) -> Result<MultipartFile, Box<Response>> {
-    Ok(multipart_envelope(request, false).await?.file)
+async fn multipart_file(
+    request: Request,
+    max_attachment_bytes: usize,
+) -> Result<MultipartFile, Box<Response>> {
+    Ok(multipart_envelope(request, false, max_attachment_bytes)
+        .await?
+        .file)
 }
 
 struct AgentMultipartUpload {
@@ -809,8 +911,11 @@ struct AgentMultipartUpload {
     file: MultipartFile,
 }
 
-async fn agent_multipart_upload(request: Request) -> Result<AgentMultipartUpload, Box<Response>> {
-    let envelope = multipart_envelope(request, true).await?;
+async fn agent_multipart_upload(
+    request: Request,
+    max_attachment_bytes: usize,
+) -> Result<AgentMultipartUpload, Box<Response>> {
+    let envelope = multipart_envelope(request, true, max_attachment_bytes).await?;
     Ok(AgentMultipartUpload {
         target: envelope.target.unwrap_or_default(),
         file: envelope.file,
@@ -825,30 +930,26 @@ struct MultipartEnvelope {
 async fn multipart_envelope(
     request: Request,
     capture_target: bool,
+    max_attachment_bytes: usize,
 ) -> Result<MultipartEnvelope, Box<Response>> {
+    let max_envelope_bytes = multipart_envelope_bytes(max_attachment_bytes);
+    let mut declared_content_length: Option<u64> = None;
     if let Some(declared) = request.headers().get(header::CONTENT_LENGTH) {
         let declared = declared
             .to_str()
             .ok()
             .and_then(|value| value.parse::<u64>().ok())
             .ok_or_else(|| Box::new(error(StatusCode::BAD_REQUEST, "invalid content-length")))?;
-        if declared > MULTIPART_ENVELOPE_BYTES as u64 {
-            return Err(Box::new(coded(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "attachment exceeds 10 MiB",
-                "too_large",
-            )));
+        if declared > max_envelope_bytes as u64 {
+            return Err(Box::new(too_large_response(max_attachment_bytes)));
         }
+        declared_content_length = Some(declared);
     }
     let mut multipart = Multipart::from_request(request, &())
         .await
         .map_err(|rejection| {
             Box::new(if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                coded(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "attachment exceeds 10 MiB",
-                    "too_large",
-                )
+                too_large_response(max_attachment_bytes)
             } else {
                 error(StatusCode::BAD_REQUEST, "multipart/form-data required")
             })
@@ -860,16 +961,12 @@ async fn multipart_envelope(
     loop {
         let field = multipart.next_field().await.map_err(|failure| {
             Box::new(if failure.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                coded(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "attachment exceeds 10 MiB",
-                    "too_large",
-                )
+                too_large_response(max_attachment_bytes)
             } else {
                 error(StatusCode::BAD_REQUEST, "multipart/form-data required")
             })
         })?;
-        let Some(field) = field else { break };
+        let Some(mut field) = field else { break };
         if capture_target && field.name() == Some("target") && !target_seen {
             target_seen = true;
             if field.file_name().is_none() {
@@ -877,7 +974,7 @@ async fn multipart_envelope(
                     Box::new(if failure.status() == StatusCode::PAYLOAD_TOO_LARGE {
                         coded(
                             StatusCode::PAYLOAD_TOO_LARGE,
-                            "attachment exceeds 10 MiB",
+                            "target field exceeds limit",
                             "too_large",
                         )
                     } else {
@@ -896,21 +993,28 @@ async fn multipart_envelope(
             continue;
         };
         let content_type = field.content_type().map(str::to_owned);
-        let bytes = field.bytes().await.map_err(|failure| {
+        let initial_cap = declared_content_length
+            .map(|len| usize::try_from(len).unwrap_or(MAX_INITIAL_UPLOAD_CAPACITY))
+            .unwrap_or(0)
+            .min(max_attachment_bytes)
+            .min(MAX_INITIAL_UPLOAD_CAPACITY);
+        let mut bytes = Vec::with_capacity(initial_cap);
+        while let Some(chunk) = field.chunk().await.map_err(|failure| {
             Box::new(if failure.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                coded(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "attachment exceeds 10 MiB",
-                    "too_large",
-                )
+                too_large_response(max_attachment_bytes)
             } else {
                 error(StatusCode::BAD_REQUEST, "multipart/form-data required")
             })
-        })?;
+        })? {
+            if bytes.len().saturating_add(chunk.len()) > max_attachment_bytes {
+                return Err(Box::new(too_large_response(max_attachment_bytes)));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
         found = Some(MultipartFile {
             filename,
             content_type,
-            bytes: bytes.to_vec(),
+            bytes,
         });
     }
     let Some(file) = found else {
@@ -924,13 +1028,6 @@ async fn multipart_envelope(
             StatusCode::BAD_REQUEST,
             "attachment buffer is empty",
             "invalid_buffer",
-        )));
-    }
-    if file.bytes.len() > MAX_FILE_BYTES {
-        return Err(Box::new(coded(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "attachment exceeds 10 MiB",
-            "too_large",
         )));
     }
     Ok(MultipartEnvelope { file, target })
@@ -1326,32 +1423,254 @@ pub fn changed_event(fact: &AttachmentChangedFact) -> Value {
     })
 }
 
-/// Serialize a served blob to the download wire: raw bytes with the pinned
-/// Content-Type / Content-Length / Content-Disposition / Cache-Control headers.
-/// `pub(crate)`: the agent-audit attachment face serves bytes byte-identically to
-/// this membership-gated download, so the two cannot drift on the wire.
-pub(crate) fn download_success(record: &AttachmentRecord, bytes: Vec<u8>) -> Response {
-    let mut response = Body::from(bytes).into_response();
-    response.headers_mut().insert(
+pub(crate) enum AttachmentStreamError<E> {
+    Missing,
+    SizeMismatch { expected: i64, actual: u64 },
+    Storage(E),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ParsedHttpRange {
+    Full,
+    Single(BlobByteRange),
+    Unsatisfiable,
+}
+
+/// Parse an RFC 9110 single byte-range header against `total_size`.
+/// Multi-range specs, unknown units, and syntactically malformed values degrade
+/// to [`ParsedHttpRange::Full`] per RFC 9110 §14.2.
+fn parse_http_byte_range(raw: &str, total_size: u64) -> ParsedHttpRange {
+    let trimmed = raw.trim();
+    let Some(rest) = trimmed.strip_prefix("bytes=").or_else(|| {
+        trimmed
+            .get(..6)
+            .filter(|prefix| prefix.eq_ignore_ascii_case("bytes="))
+            .map(|_| &trimmed[6..])
+    }) else {
+        return ParsedHttpRange::Full;
+    };
+    let spec = rest.trim();
+    if spec.is_empty() || spec.contains(',') {
+        return ParsedHttpRange::Full;
+    }
+    let Some((start_raw, end_raw)) = spec.split_once('-') else {
+        return ParsedHttpRange::Full;
+    };
+    let start_raw = start_raw.trim();
+    let end_raw = end_raw.trim();
+    if start_raw.is_empty() && end_raw.is_empty() {
+        return ParsedHttpRange::Full;
+    }
+    if start_raw.is_empty() {
+        let Ok(suffix) = end_raw.parse::<u64>() else {
+            return ParsedHttpRange::Full;
+        };
+        if suffix == 0 || total_size == 0 {
+            return ParsedHttpRange::Unsatisfiable;
+        }
+        let start = total_size.saturating_sub(suffix);
+        return match BlobByteRange::new(start, total_size - 1) {
+            Some(range) => ParsedHttpRange::Single(range),
+            None => ParsedHttpRange::Unsatisfiable,
+        };
+    }
+    let Ok(start) = start_raw.parse::<u64>() else {
+        return ParsedHttpRange::Full;
+    };
+    if end_raw.is_empty() {
+        if total_size == 0 || start >= total_size {
+            return ParsedHttpRange::Unsatisfiable;
+        }
+        return match BlobByteRange::new(start, total_size - 1) {
+            Some(range) => ParsedHttpRange::Single(range),
+            None => ParsedHttpRange::Unsatisfiable,
+        };
+    }
+    let Ok(end_requested) = end_raw.parse::<u64>() else {
+        return ParsedHttpRange::Full;
+    };
+    if start > end_requested {
+        return ParsedHttpRange::Unsatisfiable;
+    }
+    if total_size == 0 || start >= total_size {
+        return ParsedHttpRange::Unsatisfiable;
+    }
+    let end = end_requested.min(total_size - 1);
+    match BlobByteRange::new(start, end) {
+        Some(range) => ParsedHttpRange::Single(range),
+        None => ParsedHttpRange::Unsatisfiable,
+    }
+}
+
+fn attachment_etag(record: &AttachmentRecord) -> String {
+    format!("\"{}\"", record.blob().key().as_str())
+}
+
+/// Stream an attachment blob over HTTP with RFC 9110 single-range (`206`),
+/// strong `ETag` + `If-Range` validation, and `Accept-Ranges: bytes` support,
+/// shared across human download, agent-audit, and internal agent download faces.
+pub(crate) async fn serve_attachment_stream<B: BlobStore>(
+    record: &AttachmentRecord,
+    blobs: &B,
+    range_header: Option<&HeaderValue>,
+    if_range_header: Option<&HeaderValue>,
+) -> Result<Response, AttachmentStreamError<B::Error>> {
+    let expected_i64 = record.size().get();
+    let expected_size = u64::try_from(expected_i64).unwrap_or(0);
+    let etag = attachment_etag(record);
+    let if_range_matches = match if_range_header {
+        None => true,
+        Some(value) => value.to_str().ok().is_some_and(|raw| raw.trim() == etag),
+    };
+    let parsed_range = if !if_range_matches {
+        ParsedHttpRange::Full
+    } else {
+        range_header
+            .and_then(|value| value.to_str().ok())
+            .map(|raw| parse_http_byte_range(raw, expected_size))
+            .unwrap_or(ParsedHttpRange::Full)
+    };
+
+    match parsed_range {
+        ParsedHttpRange::Unsatisfiable => {
+            // Confirm blob presence and committed size before answering 416.
+            let probe = BlobByteRange::new(expected_size, expected_size);
+            match blobs
+                .open_stream(record.blob(), probe)
+                .await
+                .map_err(AttachmentStreamError::Storage)?
+            {
+                BlobStreamReadOutcome::Missing => Err(AttachmentStreamError::Missing),
+                BlobStreamReadOutcome::Found(stream) => Err(AttachmentStreamError::SizeMismatch {
+                    expected: expected_i64,
+                    actual: stream.total_size(),
+                }),
+                BlobStreamReadOutcome::RangeNotSatisfiable { total_size } => {
+                    if i64::try_from(total_size).ok() != Some(expected_i64) {
+                        return Err(AttachmentStreamError::SizeMismatch {
+                            expected: expected_i64,
+                            actual: total_size,
+                        });
+                    }
+                    let mut response =
+                        (StatusCode::RANGE_NOT_SATISFIABLE, Body::empty()).into_response();
+                    response
+                        .headers_mut()
+                        .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+                    response.headers_mut().insert(
+                        header::CONTENT_RANGE,
+                        HeaderValue::from_str(&format!("bytes */{expected_size}"))
+                            .expect("content-range unsatisfiable header is ASCII"),
+                    );
+                    response.headers_mut().insert(
+                        header::CACHE_CONTROL,
+                        HeaderValue::from_static("private, no-store"),
+                    );
+                    Ok(response)
+                }
+            }
+        }
+        ParsedHttpRange::Full => {
+            let stream = match blobs
+                .open_stream(record.blob(), None)
+                .await
+                .map_err(AttachmentStreamError::Storage)?
+            {
+                BlobStreamReadOutcome::Found(stream) => stream,
+                BlobStreamReadOutcome::Missing => return Err(AttachmentStreamError::Missing),
+                BlobStreamReadOutcome::RangeNotSatisfiable { total_size } => {
+                    return Err(AttachmentStreamError::SizeMismatch {
+                        expected: expected_i64,
+                        actual: total_size,
+                    });
+                }
+            };
+            if i64::try_from(stream.total_size()).ok() != Some(expected_i64) {
+                return Err(AttachmentStreamError::SizeMismatch {
+                    expected: expected_i64,
+                    actual: stream.total_size(),
+                });
+            }
+            let content_length = stream.content_length();
+            let mut response = Body::from_stream(stream.into_stream()).into_response();
+            insert_attachment_headers(response.headers_mut(), record, content_length, None);
+            Ok(response)
+        }
+        ParsedHttpRange::Single(range) => {
+            let stream = match blobs
+                .open_stream(record.blob(), Some(range))
+                .await
+                .map_err(AttachmentStreamError::Storage)?
+            {
+                BlobStreamReadOutcome::Found(stream) => stream,
+                BlobStreamReadOutcome::Missing => return Err(AttachmentStreamError::Missing),
+                BlobStreamReadOutcome::RangeNotSatisfiable { total_size } => {
+                    return Err(AttachmentStreamError::SizeMismatch {
+                        expected: expected_i64,
+                        actual: total_size,
+                    });
+                }
+            };
+            if i64::try_from(stream.total_size()).ok() != Some(expected_i64) {
+                return Err(AttachmentStreamError::SizeMismatch {
+                    expected: expected_i64,
+                    actual: stream.total_size(),
+                });
+            }
+            let content_length = stream.content_length();
+            let mut response = (
+                StatusCode::PARTIAL_CONTENT,
+                Body::from_stream(stream.into_stream()),
+            )
+                .into_response();
+            insert_attachment_headers(
+                response.headers_mut(),
+                record,
+                content_length,
+                Some((range.start(), range.end_inclusive(), expected_size)),
+            );
+            Ok(response)
+        }
+    }
+}
+
+fn insert_attachment_headers(
+    headers: &mut HeaderMap,
+    record: &AttachmentRecord,
+    content_length: u64,
+    content_range: Option<(u64, u64, u64)>,
+) {
+    headers.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_str(record.content_type().as_str())
             .expect("typed attachment content type is a valid header"),
     );
-    response.headers_mut().insert(
+    headers.insert(
         header::CONTENT_LENGTH,
-        HeaderValue::from_str(&record.size().get().to_string())
-            .expect("nonnegative size is a header"),
+        HeaderValue::from_str(&content_length.to_string()).expect("nonnegative size is a header"),
     );
-    response.headers_mut().insert(
+    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    headers.insert(
+        header::ETAG,
+        HeaderValue::from_str(&attachment_etag(record))
+            .expect("validated blob key produces an ASCII ETag"),
+    );
+    if let Some((start, end, total)) = content_range {
+        headers.insert(
+            header::CONTENT_RANGE,
+            HeaderValue::from_str(&format!("bytes {start}-{end}/{total}"))
+                .expect("content-range header is ASCII"),
+        );
+    }
+    headers.insert(
         header::CONTENT_DISPOSITION,
         HeaderValue::from_str(&content_disposition(record.filename().as_str()))
             .expect("sanitized filename produces an ASCII disposition"),
     );
-    response.headers_mut().insert(
+    headers.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, no-store"),
     );
-    response
 }
 
 fn content_disposition(filename: &str) -> String {
@@ -1431,7 +1750,7 @@ fn detect_content_type(
     ) || AttachmentContentType::parse(normalized.clone()).is_err();
     let selected = if !generic {
         normalized
-    } else if let Some(sniffed) = sniff_magic(bytes) {
+    } else if let Some(sniffed) = sniff_magic(bytes, filename) {
         sniffed.to_owned()
     } else {
         mime_from_filename(filename)
@@ -1441,7 +1760,7 @@ fn detect_content_type(
     AttachmentContentType::parse(selected).ok()
 }
 
-fn sniff_magic(bytes: &[u8]) -> Option<&'static str> {
+fn sniff_magic(bytes: &[u8], filename: &str) -> Option<&'static str> {
     if bytes.starts_with(&[0x89, 0x50, 0x4e, 0x47]) {
         return Some("image/png");
     }
@@ -1453,6 +1772,57 @@ fn sniff_magic(bytes: &[u8]) -> Option<&'static str> {
     }
     if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         return Some("image/webp");
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
+        return Some("audio/wav");
+    }
+    if bytes.starts_with(b"ID3") {
+        return Some("audio/mpeg");
+    }
+    // ADTS AAC frame sync (12-bit syncword 0xFFF, layer bits 00).
+    if bytes.len() >= 7 && bytes[0] == 0xff && (bytes[1] & 0xf6) == 0xf0 {
+        return Some("audio/aac");
+    }
+    // Raw MPEG audio (MP3 without ID3): 11-bit syncword, non-reserved version,
+    // non-zero layer, valid bitrate and sample-rate indices.
+    if bytes.len() >= 4
+        && bytes[0] == 0xff
+        && (bytes[1] & 0xe0) == 0xe0
+        && ((bytes[1] >> 3) & 0x03) != 0x01
+        && ((bytes[1] >> 1) & 0x03) != 0x00
+        && ((bytes[2] >> 4) & 0x0f) != 0x0f
+        && ((bytes[2] >> 2) & 0x03) != 0x03
+    {
+        return Some("audio/mpeg");
+    }
+    if bytes.starts_with(b"fLaC") {
+        return Some("audio/flac");
+    }
+    if bytes.starts_with(b"OggS") {
+        return match mime_from_filename(filename) {
+            Some("video/ogg") => Some("video/ogg"),
+            Some("audio/opus") => Some("audio/opus"),
+            _ => Some("audio/ogg"),
+        };
+    }
+    if bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
+        return match mime_from_filename(filename) {
+            Some("audio/webm") => Some("audio/webm"),
+            _ => Some("video/webm"),
+        };
+    }
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        let brand = &bytes[8..12];
+        if brand == b"qt  " {
+            return Some("video/quicktime");
+        }
+        if brand == b"M4A " {
+            return Some("audio/mp4");
+        }
+        return match mime_from_filename(filename) {
+            Some(mime) if mime.starts_with("audio/") || mime.starts_with("video/") => Some(mime),
+            _ => Some("video/mp4"),
+        };
     }
     if bytes.starts_with(b"%PDF") {
         return Some("application/pdf");
@@ -1481,20 +1851,42 @@ fn mime_from_filename(filename: &str) -> Option<&'static str> {
         "jpg" | "jpeg" => Some("image/jpeg"),
         "gif" => Some("image/gif"),
         "webp" => Some("image/webp"),
+        "mp3" => Some("audio/mpeg"),
+        "m4a" => Some("audio/mp4"),
+        "aac" => Some("audio/aac"),
+        "wav" => Some("audio/wav"),
+        "ogg" => Some("audio/ogg"),
+        "opus" => Some("audio/opus"),
+        "flac" => Some("audio/flac"),
+        "weba" => Some("audio/webm"),
+        "mp4" | "m4v" => Some("video/mp4"),
+        "mov" => Some("video/quicktime"),
+        "webm" => Some("video/webm"),
+        "ogv" => Some("video/ogg"),
         _ => None,
     }
 }
 
 fn payload_matches_locked_type(bytes: &[u8], locked: &str) -> bool {
-    let detected = sniff_magic(bytes).map(|value| {
+    let detected = sniff_magic(bytes, "").map(|value| {
         if value == "application/zip" {
             "zip"
+        } else if matches!(value, "video/mp4" | "video/quicktime" | "audio/mp4") {
+            "isobmff"
+        } else if matches!(value, "audio/ogg" | "audio/opus" | "video/ogg") {
+            "ogg"
+        } else if matches!(value, "video/webm" | "audio/webm") {
+            "webm"
         } else {
             value
         }
     });
     let expected = match locked {
-        "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "application/pdf" => Some(locked),
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "application/pdf"
+        | "audio/wav" | "audio/mpeg" | "audio/aac" | "audio/flac" => Some(locked),
+        "video/mp4" | "video/quicktime" | "audio/mp4" => Some("isobmff"),
+        "audio/ogg" | "audio/opus" | "video/ogg" => Some("ogg"),
+        "video/webm" | "audio/webm" => Some("webm"),
         value
             if value == "application/zip"
                 || value.ends_with("+zip")

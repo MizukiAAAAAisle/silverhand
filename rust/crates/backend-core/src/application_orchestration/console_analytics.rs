@@ -56,6 +56,9 @@ pub struct ConsoleAnalyticsSnapshot {
 
 pub const USER_PAGE_SIZE: i64 = 25;
 pub const TOP_USERS_LIMIT: i64 = 10;
+pub const WORKSPACE_PAGE_SIZE: i64 = 25;
+pub const FLEET_LIST_LIMIT: i64 = 200;
+pub const FAILURE_REASONS_LIMIT: i64 = 10;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConsoleUserActivity {
@@ -104,6 +107,86 @@ pub struct ConsoleUserDetail {
     pub generated_at_ms: i64,
     pub user: ConsoleUserActivity,
     pub daily_activity: Vec<ConsoleUserDay>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsoleWorkspacesQuery {
+    pub days: i64,
+    pub search: String,
+    pub page: i64,
+}
+
+impl ConsoleWorkspacesQuery {
+    pub fn is_valid(&self) -> bool {
+        matches!(self.days, 7 | 30)
+            && (1..=10_000).contains(&self.page)
+            && self.search.chars().count() <= 128
+            && !self.search.chars().any(char::is_control)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsoleWorkspaceActivity {
+    pub workspace_id: String,
+    pub name: String,
+    pub created_at: i64,
+    pub archived_at: Option<i64>,
+    pub member_count: i64,
+    pub agent_count: i64,
+    pub active_channels: i64,
+    pub archived_channels: i64,
+    pub message_count: i64,
+    pub last_message_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsoleWorkspacesSnapshot {
+    pub generated_at_ms: i64,
+    pub total_matching: i64,
+    pub workspaces: Vec<ConsoleWorkspaceActivity>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsoleComputerItem {
+    pub host_id: String,
+    pub name: String,
+    pub display_label: Option<String>,
+    pub kind: String,
+    pub provisioning_source: String,
+    pub owner_name: Option<String>,
+    pub agent_count: i64,
+    pub created_at: i64,
+    pub activated_at: Option<i64>,
+    pub last_seen_at: Option<i64>,
+    pub revoked_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsoleAgentItem {
+    pub agent_id: String,
+    pub name: String,
+    pub display_name: String,
+    pub runtime: String,
+    pub model: Option<String>,
+    pub session_scope: String,
+    pub materialization_status: String,
+    pub host_id: String,
+    pub host_name: String,
+    pub owner_name: String,
+    pub message_count: i64,
+    pub last_activity_at: Option<i64>,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsoleFleetSnapshot {
+    pub generated_at_ms: i64,
+    pub days: i64,
+    pub total_computers: i64,
+    pub active_computers: i64,
+    pub total_agents: i64,
+    pub computers: Vec<ConsoleComputerItem>,
+    pub agents: Vec<ConsoleAgentItem>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,6 +250,18 @@ pub trait ConsoleAnalyticsRead: Clone + Send + Sync + 'static {
         &self,
         now_ms: i64,
     ) -> impl Future<Output = Result<ConsoleAnalyticsSnapshot, PersistenceFailure>> + Send;
+
+    fn read_workspaces(
+        &self,
+        query: ConsoleWorkspacesQuery,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<ConsoleWorkspacesSnapshot, PersistenceFailure>> + Send;
+
+    fn read_fleet(
+        &self,
+        days: i64,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<ConsoleFleetSnapshot, PersistenceFailure>> + Send;
 }
 
 #[cfg(test)]

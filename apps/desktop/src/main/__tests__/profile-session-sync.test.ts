@@ -1,5 +1,10 @@
 import { SessionGeneration } from "@silverhand/client";
-import { describe, expect, it, vi } from "vitest";
+import {
+  apiProxyPathname,
+  assertApiProxyPath,
+  isHostDeleteApiPath,
+} from "../local-host/local-host-claim.js";
+import { describe, expect, it } from "vitest";
 import { apiPaths, serverFeatures, type UserDto } from "@silverhand/shared";
 import {
   extractViewerUserFromProxyResponse,
@@ -194,7 +199,9 @@ function mainSessionHarness() {
     shouldClearPasswordSession,
     logger: undefined,
     Headers,
-    assertApiProxyPath: () => {},
+    apiProxyPathname,
+    assertApiProxyPath,
+    isHostDeleteApiPath,
     proxyHeaders: () => new Headers(),
     backendUrl: (path: string) => path,
     backendFetch: () =>

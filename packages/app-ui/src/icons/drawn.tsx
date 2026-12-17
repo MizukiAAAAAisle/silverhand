@@ -5,6 +5,11 @@ import { createDrawnIcon } from "./icon";
 // `<circle>`, opened with clip paths: Chrome's GPU rasteriser antialiases
 // curved `<path>` strokes coarsely, while native shapes stay smooth. Where a
 // clip cuts a stroke, a zero-length `h0` path restores the round cap.
+//
+// Winding order invariant: iOS `CoreSVG` / `actool` ignores `clip-rule="evenodd"`
+// and evaluates compound `<clipPath>` / `<path>` geometry with the `nonzero` rule.
+// Keep cutout subpaths wound opposite to their enclosing outer contour so web
+// browsers and compiled iOS asset glyphs produce identical silhouettes.
 
 /** A lidded box with a handle slot. */
 export const ArchiveIcon = createDrawnIcon("archive", ({ id }) => (
@@ -16,6 +21,17 @@ export const ArchiveIcon = createDrawnIcon("archive", ({ id }) => (
     <rect x="4" y="0" width="16" height="21" rx="3.5" clipPath={`url(#${id}body)`} />
     <rect x="9" y="10.5" width="6" height="3" rx="1.5" />
   </>
+));
+
+/** Solid archive box matching `ArchiveIcon`'s silhouette, for active bar states. */
+export const ArchiveFilledIcon = createDrawnIcon("archive-filled", () => (
+  <g fill="currentColor" stroke="none">
+    <rect x="1.25" y="2" width="21.5" height="6" rx="2.25" />
+    <path
+      fillRule="evenodd"
+      d="M3 9.75H21V17.5A4.5 4.5 0 0 1 16.5 22H7.5A4.5 4.5 0 0 1 3 17.5ZM9.7 15.4H14.3A1.2 1.2 0 0 0 14.3 13H9.7A1.2 1.2 0 0 0 9.7 15.4Z"
+    />
+  </g>
 ));
 
 /** The archive box with an arrow out of it. */
@@ -34,7 +50,7 @@ export const UnarchiveIcon = createDrawnIcon("unarchive", ({ id }) => (
 export const SpinnerIcon = createDrawnIcon("spinner", ({ id }) => (
   <>
     <clipPath id={`${id}gap`}>
-      <path d="M-1 -1H25V25H-1ZM12 12L12 -1L25 -1L25 12Z" clipRule="evenodd" />
+      <path d="M-1 -1H25V25H-1ZM12 12L25 12L25 -1L12 -1Z" clipRule="evenodd" />
     </clipPath>
     <circle cx="12" cy="12" r="9" clipPath={`url(#${id}gap)`} />
     <path d="M12 3h0M21 12h0" />
@@ -52,7 +68,7 @@ export const ProgressIcon = createDrawnIcon("progress", () => (
 const Bubble = ({ id }: { id: string }) => (
   <>
     <clipPath id={`${id}tail`}>
-      <path d="M-1 -1H25V25H-1ZM12 12L6.82 31.32L-3.32 24.86Z" clipRule="evenodd" />
+      <path d="M-1 -1H25V25H-1ZM12 12L-3.32 24.86L6.82 31.32Z" clipRule="evenodd" />
     </clipPath>
     <circle cx="12" cy="12" r="9" clipPath={`url(#${id}tail)`} />
     <path d="M5.11 17.79L3.5 20.5L9.67 20.69" />
@@ -117,19 +133,24 @@ export const ComputerIcon = createDrawnIcon("computer", () => (
 ));
 
 export const SidebarCloseIcon = createDrawnIcon("sidebar-close", () => (
-  <>
-    <rect x="3" y="3" width="18" height="18" rx="4" />
-    <path d="M9 3v18" />
-    <path d="m16 15-3-3 3-3" />
-  </>
+  <g transform="scale(1.5)" fill="currentColor" stroke="none">
+    <path
+      fillRule="evenodd"
+      clipRule="evenodd"
+      d="M11.5 2.3125c1.675 0 3.025 1.35 3.025 3.025v5.325c0 1.675-1.35 3.025-3.025 3.025h-7c-1.675 0-3.025-1.35-3.025-3.025v-5.325c0-1.675 1.35-3.025 3.025-3.025h7zM6.525 12.6375h4.975c1.0875 0 1.975-0.875 1.975-1.975v-5.325c0-1.1-0.8875-1.975-1.975-1.975h-4.975v9.275zM4.5 3.3625c-1.0875 0-1.975 0.875-1.975 1.975v5.325c0 1.1 0.8875 1.975 1.975 1.975h0.975v-9.275h-0.975z"
+    />
+  </g>
 ));
 
 export const SidebarOpenIcon = createDrawnIcon("sidebar-open", () => (
-  <>
-    <rect x="3" y="3" width="18" height="18" rx="4" />
-    <path d="M9 3v18" />
-    <path d="m14 9 3 3-3 3" />
-  </>
+  <g transform="scale(1.5)" fill="currentColor" stroke="none">
+    <path d="M4.6625 4.8125c0.3 0 0.525 0.2375 0.525 0.525v5.325c0 0.3-0.225 0.525-0.525 0.525-0.2875 0-0.525-0.225-0.525-0.525v-5.325c0-0.2875 0.2375-0.525 0.525-0.525z" />
+    <path
+      fillRule="evenodd"
+      clipRule="evenodd"
+      d="M11.5 2.3125c1.675 0 3.025 1.35 3.025 3.025v5.325c0 1.675-1.35 3.025-3.025 3.025h-7c-1.675 0-3.025-1.35-3.025-3.025v-5.325c0-1.675 1.35-3.025 3.025-3.025h7zM4.5 3.3625c-1.0875 0-1.975 0.875-1.975 1.975v5.325c0 1.1 0.8875 1.975 1.975 1.975h7c1.0875 0 1.975-0.875 1.975-1.975v-5.325c0-1.1-0.8875-1.975-1.975-1.975h-7z"
+    />
+  </g>
 ));
 
 export const LeaveIcon = createDrawnIcon("leave", ({ id }) => (

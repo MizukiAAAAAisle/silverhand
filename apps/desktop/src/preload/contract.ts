@@ -16,7 +16,6 @@ import type {
   BackendUploadRequest,
   LocalHostProxyConfig,
   LocalHostProxyConfigResult,
-  LocalHostMutationResult,
   LocalHostSaveServerUrlResult,
   ProfileSaveWithTestResult,
   LocalHostPartialApplyState,
@@ -27,6 +26,7 @@ import type {
   AppUpdateState,
   MenuBarConversation,
   BootState,
+  LocalFileOpenResult,
 } from "@silverhand/client";
 import type { DesktopBuildConfig } from "../build-flags.js";
 
@@ -53,7 +53,6 @@ export interface DesktopBridge {
   recordEventWsDiagnostic(input: EventWsDiagnostic): Promise<void>;
 
   setPinchZoom(enabled: boolean): void;
-  rotateHostToken(input: { hostId: string }): Promise<LocalHostMutationResult>;
   getHostProxyConfig(input: { hostId: string }): Promise<LocalHostProxyConfigResult>;
   saveHostProxyConfig(input: {
     hostId: string;
@@ -81,6 +80,7 @@ export interface DesktopBridge {
   copyDiagnostics(): Promise<void>;
   reportIssue(): Promise<void>;
   openExternal(url: string): Promise<void>;
+  openLocalFile(href: string): Promise<LocalFileOpenResult>;
   openAttachmentExternal(input: {
     attachmentId: string;
     filename: string;

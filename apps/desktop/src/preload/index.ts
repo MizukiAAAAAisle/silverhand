@@ -14,7 +14,6 @@ import type {
   BackendUploadRequest,
   LocalHostProxyConfig,
   LocalHostProxyConfigResult,
-  LocalHostMutationResult,
   LocalHostSaveServerUrlResult,
   ProfileSaveWithTestResult,
   LocalHostPartialApplyState,
@@ -112,8 +111,6 @@ const api: DesktopBridge = {
     ipcRenderer.invoke("backend:upload", input),
   recordEventWsDiagnostic: (input: EventWsDiagnostic): Promise<void> =>
     ipcRenderer.invoke("eventWs:diagnostic", input),
-  rotateHostToken: (input: { hostId: string }): Promise<LocalHostMutationResult> =>
-    ipcRenderer.invoke("hosts:rotate", input),
   getHostProxyConfig: (input: { hostId: string }): Promise<LocalHostProxyConfigResult> =>
     ipcRenderer.invoke("hosts:proxyConfig:get", input),
   saveHostProxyConfig: (input: {
@@ -142,6 +139,7 @@ const api: DesktopBridge = {
   copyDiagnostics: (): Promise<void> => ipcRenderer.invoke("boot:copyDiagnostics"),
   reportIssue: (): Promise<void> => ipcRenderer.invoke("boot:reportIssue"),
   openExternal: (url: string): Promise<void> => ipcRenderer.invoke("shell:openExternal", url),
+  openLocalFile: (href: string) => ipcRenderer.invoke("shell:openLocalFile", href),
   setPinchZoom: setPreviewPinchZoom,
   /** Materialize attachment bytes to ONE stable per-id scratch file and
    *  hand it off to the OS default handler (e.g. open `.html` in the

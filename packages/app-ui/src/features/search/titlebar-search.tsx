@@ -21,6 +21,7 @@ import type { AgentDto, SearchIdentity, SearchResultDto, UserDto } from "@silver
 
 import { AVATAR_PX } from "@/components/avatar-scale";
 import { ChannelIcon } from "@/components/channel-icon";
+import { EmptyState } from "@/components/ui/empty-state";
 import { SEARCH_FILTER_TRIGGER_CLASS } from "@/components/ui/filter-select";
 import { useSidebarStyle } from "@/features/conversation-shell/use-sidebar-style";
 import { ChannelAvatar } from "@/features/conversations/components/channel-avatar";
@@ -38,6 +39,7 @@ import { useUserAvatarObjectUrls } from "@/features/users/avatar-hooks";
 import { useAuthorAvatarObjectUrls } from "@/features/messages/hooks/author-avatar-hooks";
 import { useUsers, useUsersById, makeUserNameResolver } from "@/features/users/hooks";
 import { cn } from "@/lib/cn";
+import { useStreamCover } from "@/lib/stream-cover-scope";
 import { usePageLive, usePageSettled } from "@/navigation/page-stack";
 import { useAgents } from "@/features/agents/hooks/hooks";
 import { useAgentAvatarObjectUrls } from "@/features/agents/hooks/avatar-hooks";
@@ -108,13 +110,14 @@ function isDropdownOutsideTarget(target: EventTarget | null): boolean {
 }
 
 /**
- * Unified floating search anchored in the titlebar. Serves global search (⌘K),
+ * Unified floating search modal, opened by ⌘K or the sidebar search field. Serves global search (⌘K),
  * conversation/thread-scoped search (channel/thread search button or ⌘F), and
  * project/sender/time filtering in one surface.
  */
 export function TitlebarSearch({ nav }: { nav: TitlebarSearchNav }): JSX.Element {
   useLocale();
   const [open, setOpen] = useState(false);
+  useStreamCover(open);
   const search = useTitlebarSearchModel({
     nav,
     onDone: () => setOpen(false),
@@ -162,22 +165,7 @@ export function TitlebarSearch({ nav }: { nav: TitlebarSearchNav }): JSX.Element
         setOpen(next);
       }}
     >
-      <Popover.Trigger asChild>
-        <button
-          type="button"
-          aria-label={t("common.search")}
-          className={cn(
-            "no-drag flex h-6 w-full items-center gap-2 rounded-(--control-radius) px-2.5 text-left text-xs outline-none",
-            "bg-text-primary/10 text-text-muted transition-colors hover:bg-text-primary/[0.14]",
-          )}
-        >
-          <SearchIcon className="size-3.5 shrink-0" />
-          <span className="min-w-0 flex-1 truncate">{t("search.searchEverything")}</span>
-          <kbd className="shrink-0 rounded-(--chip-radius) bg-text-primary/[0.16] px-1.5 py-0.5 font-sans text-(length:--text-badge) leading-none text-text-secondary">
-            ⌘K
-          </kbd>
-        </button>
-      </Popover.Trigger>
+      <Popover.Anchor className="pointer-events-none fixed top-[calc((var(--window-strip-height)-1.75rem)/2)] left-1/2 h-0 w-[clamp(420px,52vw,720px)] -translate-x-1/2" />
       {open
         ? createPortal(
             <div
@@ -192,7 +180,7 @@ export function TitlebarSearch({ nav }: { nav: TitlebarSearchNav }): JSX.Element
         <Popover.Content
           side="bottom"
           align="center"
-          sideOffset={-26}
+          sideOffset={0}
           avoidCollisions={false}
           data-popover-frame
           onOpenAutoFocus={(event) => {
@@ -281,6 +269,25 @@ export function NativeTitlebarSearch({
   }, [titlebar, setQuery, resetForOpen]);
 
   useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key.toLowerCase() !== "k") {
+        return;
+      }
+      const meta = event.metaKey || event.ctrlKey;
+      if (!meta || event.altKey || event.shiftKey) {
+        return;
+      }
+      event.preventDefault();
+      resetForOpen({ scope: null });
+      setOwnField(true);
+      setOpen(true);
+      requestAnimationFrame(() => inputRef.current?.focus());
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [resetForOpen]);
+
+  useEffect(() => {
     return subscribeOpenSearch((request) => {
       resetForOpen({
         scope: request.scope ?? null,
@@ -291,6 +298,8 @@ export function NativeTitlebarSearch({
       requestAnimationFrame(() => inputRef.current?.focus());
     });
   }, [resetForOpen]);
+
+  useStreamCover(open);
 
   return (
     <Popover.Root
@@ -395,7 +404,7 @@ export function UnifiedSearchPageContent({
 }
 
 const RESULTS_FRAME =
-  "no-drag z-(--z-popover) w-(--radix-popover-trigger-width) max-w-[calc(100vw-24px)] overflow-hidden bg-bg-floating shadow-modal outline-none";
+  "no-drag z-(--z-popover) w-[clamp(420px,52vw,720px)] max-w-[calc(100vw-24px)] overflow-hidden bg-bg-floating shadow-modal outline-none";
 
 type SearchKey = "up" | "down" | "tab" | "backtab" | "enter";
 
@@ -498,7 +507,7 @@ function SearchInputRow({
     }
   };
 
-  const placeholder = search.scope ? t("common.search") : t("search.searchMessagesChannelsHumans");
+  const placeholder = t("common.search");
 
   return (
     <div className="px-3 pt-3 pb-2">
@@ -919,13 +928,34 @@ function useTitlebarSearchModel({
   };
 
   const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
-  const ownerAgentAvatars = useAgentAvatarObjectUrls(agents);
-  const identityHumanAvatars = useAgentAvatarObjectUrls(
-    identityRows.flatMap((c) => (c.kind === "human" ? [c] : [])),
+  const workspaceHitOwnerAgents = useMemo(() => {
+    if (workspaceHits.length === 0) {
+      return EMPTY_AGENTS;
+    }
+    const owners: AgentDto[] = [];
+    for (const hit of workspaceHits) {
+      const ownerId = hit.workspace.owner_agent_id;
+      if (!ownerId) {
+        continue;
+      }
+      const agent = agentsById.get(ownerId);
+      if (agent) {
+        owners.push(agent);
+      }
+    }
+    return owners;
+  }, [workspaceHits, agentsById]);
+  const identityHumanSources = useMemo(
+    () => identityRows.flatMap((c) => (c.kind === "human" ? [c] : [])),
+    [identityRows],
   );
-  const identityAgentAvatars = useAgentAvatarObjectUrls(
-    identityRows.flatMap((c) => (c.kind === "agent" ? [c] : [])),
+  const identityAgentSources = useMemo(
+    () => identityRows.flatMap((c) => (c.kind === "agent" ? [c] : [])),
+    [identityRows],
   );
+  const ownerAgentAvatars = useAgentAvatarObjectUrls(workspaceHitOwnerAgents);
+  const identityHumanAvatars = useAgentAvatarObjectUrls(identityHumanSources);
+  const identityAgentAvatars = useAgentAvatarObjectUrls(identityAgentSources);
 
   return {
     query,
@@ -998,7 +1028,7 @@ function TitlebarSearchResults({
   }, [activeIndex, mode]);
 
   const showTypeTabs = !scope && hasIntent;
-  const hideScopedEmpty = !hasIntent && Boolean(scope);
+  const hideEmptyList = !hasIntent && (Boolean(scope) || sections.length === 0);
 
   return (
     <>
@@ -1017,21 +1047,23 @@ function TitlebarSearchResults({
         <p className="shrink-0 px-3.5 pt-2 text-xs text-text-muted">{t("search.showingUpTo20")}</p>
       ) : null}
 
-      {hideScopedEmpty && mode === "popover" ? null : (
+      {hideEmptyList && mode === "popover" ? null : (
         <div
           ref={listRef}
           className={cn(
             "search-list scrollbar-hide overflow-y-auto",
-            mode === "popover" ? "max-h-[min(56vh,420px)] px-1.5" : "min-h-0 flex-1 px-2",
+            mode === "popover"
+              ? "max-h-[min(56vh,420px)] px-1.5"
+              : "flex min-h-0 flex-1 flex-col px-2",
             showTypeTabs ? "pt-1 pb-2" : "py-2",
           )}
         >
           {hasIntent && search.isLoading && flatRows.length === 0 ? (
             <SearchResultsSkeleton />
-          ) : hideScopedEmpty ? null : !hasIntent && sections.length === 0 ? (
-            <SearchEmptyState text={t("search.searchAcrossYourProject")} />
-          ) : sections.length === 0 && !search.isFetching && !search.isError ? (
-            <SearchEmptyState text={t("search.noResults")} />
+          ) : hideEmptyList ? null : sections.length === 0 &&
+            !search.isFetching &&
+            !search.isError ? (
+            <SearchEmptyState text={t("search.noResults")} fill={mode !== "popover"} />
           ) : (
             sections.map((section) => (
               <section key={section.key} className="mb-2.5 last:mb-0">
@@ -1084,10 +1116,10 @@ function TitlebarSearchResults({
 
       {mode === "popover" ? (
         <div
-          data-search-divider={hideScopedEmpty ? undefined : "t"}
+          data-search-divider={hideEmptyList ? undefined : "t"}
           className={cn(
             "flex items-center justify-between gap-3 px-3.5 py-2 text-(length:--text-meta) text-text-muted",
-            !hideScopedEmpty && "border-t border-border-subtle",
+            !hideEmptyList && "border-t border-border-subtle",
           )}
         >
           <span className="flex items-center gap-3">
@@ -1221,12 +1253,14 @@ interface Section {
   rows: FlatRow[];
 }
 
-function SearchEmptyState({ text }: { text: string }): JSX.Element {
+function SearchEmptyState({ text, fill }: { text: string; fill: boolean }): JSX.Element {
   return (
-    <div className="flex min-h-55 items-center justify-center gap-2 px-4 text-center text-sm text-text-muted">
-      <SearchIcon className="size-4 shrink-0 opacity-60" />
-      {text}
-    </div>
+    <EmptyState
+      size="compact"
+      fill={fill}
+      title={text}
+      className={fill ? undefined : "min-h-55 py-0"}
+    />
   );
 }
 

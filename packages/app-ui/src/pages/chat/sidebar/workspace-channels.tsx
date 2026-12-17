@@ -1,12 +1,14 @@
 import { SidebarRowsSkeleton } from "@/components/layout/sidebar-skeleton";
 import { SidebarReveal, SidebarRevealRow } from "@/components/layout/sidebar-reveal";
 import { useMemo, useRef, type ReactNode } from "react";
-import { type ConversationVisibility } from "@silverhand/shared";
 import { useSortable } from "@dnd-kit/sortable";
-import { ChannelIcon } from "@/components/channel-icon";
-import { SidebarConversationRow, type SidebarConversation } from "./sidebar-conversation";
+import {
+  lineConversation,
+  SidebarConversationRow,
+  type SidebarConversation,
+} from "./sidebar-conversation";
 import { ChannelRowMenuItems } from "./channel-row-menu-items";
-import { SidebarEmptyRow } from "@/components/layout/sidebar-shared";
+import { SidebarBranchLayout, SidebarEmptyRow } from "@/components/layout/sidebar-shared";
 import { SortModeMenu } from "@/components/layout/sort-mode-menu";
 import {
   SortableGroup,
@@ -18,26 +20,25 @@ import {
   useArchiveChannel,
   useChannelSortState,
   useChannelsForWorkspace,
+  useJoinChannel,
   useSetSortMode,
   useStarChannel,
 } from "@/features/workspaces/hooks";
+import { deriveChannelMembership } from "@/features/channels/membership";
 import { useMessageUnreadCounts } from "@/features/channels/message-unread";
 import { useWorkspaceAttentionModes } from "@/features/attention/hooks";
-import { channelNodeBadge } from "@/features/attention/row-badges";
 import { sortModeOf } from "@/lib/viewer-sort";
-import { collapsedRevealRows, excludeStarredChannels } from "@/features/workspaces/home-grouping";
+import {
+  channelLineOf,
+  channelNodesOf,
+  revealedLines,
+  type ChannelNode,
+  type TreeLine,
+} from "../model/tree-sections";
+import { filterUnreadRows } from "../model/use-sidebar-unread-filter";
 import { t } from "@/lib/i18n";
 
-interface ChannelNode {
-  id: string;
-  title: string;
-  roster_policy: "open" | "fixed";
-  visibility: ConversationVisibility;
-  starred_at: number | null;
-  archived_at: number | null;
-  created_at: number;
-  is_member?: boolean;
-}
+const NO_AVATARS = { agentAvatarUrls: new Map(), humanAvatarUrls: new Map() };
 
 export function ChannelSortMenu({ workspaceId }: { workspaceId: string }): JSX.Element {
   const { data: viewerSort } = useChannelSortState(workspaceId, true);
@@ -82,6 +83,13 @@ interface WorkspaceChannelsProps {
    *  rows use, so no-rows ⟹ no-caption by construction. Only the collapsed GROUP
    *  passes it (to attribute a non-current branch's rows); the branch level does not. */
   revealCaption?: ReactNode;
+  /** Unread-only filter mode: show only unmuted (`loud`) unread rows plus the
+   *  active selection, wrapped with `unreadBranchHeader` only when non-empty. */
+  unreadOnly?: boolean;
+  /** Workspace header bound to the non-empty filtered row set in `unreadOnly`
+   *  mode, so a workspace whose only loud unread channel was starred never
+   *  leaves an empty header shell. */
+  unreadBranchHeader?: ReactNode;
 }
 
 export function WorkspaceChannels({
@@ -91,7 +99,9 @@ export function WorkspaceChannels({
   collapsed = false,
   pokeUnread = false,
   revealCaption,
-}: WorkspaceChannelsProps): JSX.Element {
+  unreadOnly = false,
+  unreadBranchHeader,
+}: WorkspaceChannelsProps): JSX.Element | null {
   const mountedCollapsed = useRef(collapsed);
   const { data: items = [], isLoading } = useChannelsForWorkspace(workspaceId, true);
   const { data: viewerSort } = useChannelSortState(workspaceId, true);
@@ -100,6 +110,7 @@ export function WorkspaceChannels({
   const { data: unreadData } = useMessageUnreadCounts(workspaceId, true);
   const starChannel = useStarChannel(workspaceId);
   const archiveChannel = useArchiveChannel(workspaceId);
+  const joinChannel = useJoinChannel(workspaceId);
 
   const attentionByChannel = useMemo(
     () => new Map((attentionModes?.channels ?? []).map((c) => [c.conversation_id, c])),
@@ -109,29 +120,7 @@ export function WorkspaceChannels({
   const workspaceMuted = attentionModes?.muted;
   const unreadByChannel = unreadData?.by_conversation ?? {};
 
-  // `starred_at` is viewer-local sort state, never a channel field (#task:1209).
-  // The old second column got it joined at the composition root; here the join
-  // is local — this subtree already holds both halves of the same cache entry,
-  // and a per-workspace join is what lets many workspaces render at once without
-  // app.tsx keeping one map per workspace.
-  const nodes = useMemo<ChannelNode[]>(() => {
-    const starredAt = new Map<string, number>();
-    for (const e of viewerSort?.entries ?? []) {
-      if (e.starred_at !== null) starredAt.set(e.entity_id, e.starred_at);
-    }
-    return items.map((s) => ({
-      id: s.id,
-      title: s.title,
-      roster_policy: s.roster_policy,
-      visibility: s.visibility,
-      is_member: s.is_member,
-      starred_at: starredAt.get(s.id) ?? null,
-      archived_at: s.archived_at,
-      created_at: s.created_at,
-    }));
-  }, [items, viewerSort]);
-
-  const homeTopLevel = excludeStarredChannels(nodes);
+  const homeTopLevel = useMemo(() => channelNodesOf(items, viewerSort), [items, viewerSort]);
   const { orderedGroups, onReorder } = useListDragSort<"channels", ChannelNode>({
     listKey: `channels:${workspaceId}`,
     groups: { channels: homeTopLevel },
@@ -141,64 +130,75 @@ export function WorkspaceChannels({
   });
   const ordered = orderedGroups.channels;
 
-  const conversationOf = (c: ChannelNode): SidebarConversation => {
-    const attention = attentionByChannel.get(c.id);
+  const conversationOf = (c: ChannelNode, line: TreeLine): SidebarConversation => {
     const isArchived = c.archived_at !== null;
     return {
-      id: c.id,
-      workspaceId,
-      face: {
-        glyph: (
-          <ChannelIcon
-            variant="sticker"
-            visibility={c.roster_policy === "open" ? c.visibility : undefined}
-          />
-        ),
-        title: c.title,
-        badge: channelNodeBadge(c, attention, unreadByChannel[c.id] ?? 0),
-      },
-      muted: attention?.mode === "mute",
+      ...lineConversation(line, NO_AVATARS),
       open: () => onSelectChannel(c.id, workspaceId),
       menu: (
         <ChannelRowMenuItems
           channelId={c.id}
           title={c.title}
           rosterPolicy={c.roster_policy}
-          isMember={c.is_member === true}
+          membership={deriveChannelMembership(c)}
           isArchived={isArchived}
           starred={false}
-          attention={attention}
+          attention={attentionByChannel.get(c.id)}
           workspaceMuted={workspaceMuted}
           onStar={() => starChannel.mutate({ channelId: c.id, starred: true })}
           onArchive={() =>
             archiveChannel.mutate({ channelId: c.id, archived: !isArchived, workspaceId })
           }
           archivePending={archiveChannel.isPending}
+          onJoin={() => joinChannel.mutate(c.id)}
+          joinPending={joinChannel.isPending && joinChannel.variables === c.id}
         />
       ),
     };
   };
-  const rows = ordered.map(conversationOf);
-  const rowOf = (row: SidebarConversation, sortable: boolean): JSX.Element => (
+  const rows = ordered.map((node) => {
+    const line = channelLineOf(
+      node,
+      workspaceId,
+      attentionByChannel.get(node.id),
+      unreadByChannel[node.id] ?? 0,
+    );
+    return { line, conversation: conversationOf(node, line) };
+  });
+  const rowOf = (conversation: SidebarConversation, sortable: boolean): JSX.Element => (
     <SidebarConversationRow
-      conversation={row}
-      selected={row.id === selectedChannelId}
+      conversation={conversation}
+      selected={conversation.id === selectedChannelId}
       draggable={sortable}
     />
   );
 
-  if (collapsed) {
-    const revealed = collapsedRevealRows(rows, {
-      pokeUnread,
-      isSelected: (row) => row.id === selectedChannelId,
-      isLoud: (row) => row.face.badge?.tier === "loud",
+  if (unreadOnly) {
+    const filtered = filterUnreadRows(rows, {
+      unreadOnly: true,
+      badgeOf: ({ line }) => line.badge,
+      isSelected: ({ line }) => line.id === selectedChannelId,
     });
+    if (filtered.length === 0) {
+      return null;
+    }
+    return (
+      <SidebarBranchLayout header={unreadBranchHeader}>
+        {filtered.map(({ line, conversation }) => (
+          <li key={line.id}>{rowOf(conversation, false)}</li>
+        ))}
+      </SidebarBranchLayout>
+    );
+  }
+
+  if (collapsed) {
+    const revealed = revealedLines(rows, pokeUnread, ({ line }) => line.id === selectedChannelId);
     return (
       <>
         {revealed.length > 0 ? revealCaption : null}
         <SidebarReveal initial={mountedCollapsed.current}>
-          {revealed.map((row) => (
-            <SidebarRevealRow key={row.id}>{rowOf(row, false)}</SidebarRevealRow>
+          {revealed.map(({ line, conversation }) => (
+            <SidebarRevealRow key={line.id}>{rowOf(conversation, false)}</SidebarRevealRow>
           ))}
         </SidebarReveal>
       </>
@@ -219,12 +219,12 @@ export function WorkspaceChannels({
 
   return (
     <SortableGroup
-      ids={rows.map((row) => row.id)}
+      ids={rows.map(({ line }) => line.id)}
       onReorder={(next) => onReorder("channels", next)}
     >
-      {rows.map((row) => (
-        <SortableChannelItem key={row.id} id={row.id}>
-          {rowOf(row, true)}
+      {rows.map(({ line, conversation }) => (
+        <SortableChannelItem key={line.id} id={line.id}>
+          {rowOf(conversation, true)}
         </SortableChannelItem>
       ))}
     </SortableGroup>
@@ -243,5 +243,3 @@ function SortableChannelItem({ id, children }: { id: string; children: ReactNode
     </li>
   );
 }
-
-export type { ChannelNode };

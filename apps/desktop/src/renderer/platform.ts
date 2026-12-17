@@ -27,6 +27,10 @@ export function createDesktopPlatform(
       passwordRecovery: (input) => bridge.passwordRecovery(input),
       backendRequest: (input) => bridge.backendRequest(input),
       backendUpload: (input) => bridge.backendUpload(input),
+      getAttachmentMediaUrl: (attachmentId, revision) => {
+        const base = `silverhand-media://attachment/${encodeURIComponent(attachmentId)}`;
+        return revision ? `${base}?rev=${encodeURIComponent(revision)}` : base;
+      },
       recordEventWsDiagnostic: (input) => bridge.recordEventWsDiagnostic(input),
       getServerConnectionProfile: () => bridge.getServerConnectionProfile(),
       saveServerConnectionProfile: async (input) => {
@@ -49,6 +53,7 @@ export function createDesktopPlatform(
     },
     files: {
       openExternal: (url) => bridge.openExternal(url),
+      openLocalFile: (href) => bridge.openLocalFile(href),
       openAttachmentExternal: (input) => bridge.openAttachmentExternal(input),
       saveAttachment: (input) => bridge.saveAttachment(input),
       savePngExport: (input) => bridge.savePngExport(input),
@@ -61,7 +66,6 @@ export function createDesktopPlatform(
         const { url, mode, ...localHost } = info;
         return localHost;
       },
-      rotateHostToken: (input) => bridge.rotateHostToken(input),
       getHostProxyConfig: (input) => bridge.getHostProxyConfig(input),
       saveHostProxyConfig: (input) => bridge.saveHostProxyConfig(input),
       saveServerUrl: (input) => bridge.saveServerUrl(input),
@@ -77,6 +81,7 @@ export function createDesktopPlatform(
       onContextualClose: (handler) => bridge.onContextualClose(handler),
       respondContextualClose: (id, outcome) => bridge.respondContextualClose(id, outcome),
     },
+    appPlatform: "desktop",
     getAppVersion: () => bridge.getAppVersion(),
     boot: {
       getState: () => bridge.getBootState(),

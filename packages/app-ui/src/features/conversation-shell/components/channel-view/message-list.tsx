@@ -30,7 +30,6 @@ import { groupMessages, type StreamItem } from "@/features/messages/model/group-
 import { useMessageActionSurface } from "@/features/messages/hooks/use-message-action-surface";
 import { MessageActionChrome } from "@/features/messages/components/message-action-chrome";
 import type { ScreenshotHeader } from "@/features/messages/components/message-screenshot-view";
-import { NativeComposerRoom } from "@/features/messages/components/native-composer-room";
 import { MessageRowsSkeleton } from "@/features/conversation-shell/components/conversation-view-skeleton";
 import { EmptyConversation } from "./empty-conversation";
 import {
@@ -49,6 +48,8 @@ import {
   shouldRemountForWindowReplacement,
 } from "@/features/conversation-shell/model/message-list-window";
 import { MessageScroller, type MessageScrollerHandle } from "./message-scroller";
+import { NativeMessageStream } from "./native-message-stream";
+import { getOptionalPlatform } from "@/platform";
 import { t, useLocale } from "@/lib/i18n";
 import dayjs from "dayjs";
 import { dayLabel } from "@/features/channels/day-label";
@@ -70,6 +71,7 @@ export function MessageList({
   onTrimWindow,
   agentAvatarUrls,
   leadingSlot,
+  beginningSlot,
   exportHeader,
   highlightedMessageId,
   jumpToMessageId,
@@ -124,6 +126,10 @@ export function MessageList({
    *  single batch fetch instead of three independent ones. */
   agentAvatarUrls: Map<string, string | null>;
   leadingSlot?: ReactNode;
+  /** Slack-style conversation beginning hero rendered at the very top of the
+   *  stream once the earliest message is loaded (`!hasMoreBefore`), and resting
+   *  above the composer when the stream has no messages yet. */
+  beginningSlot?: ReactNode;
   /** The conversation identity a shared screenshot opens with, from the pane
    *  that owns the conversation (a DM has no channel-list row to look up). */
   exportHeader: ScreenshotHeader | null;
@@ -325,9 +331,15 @@ export function MessageList({
   // byline from `viewerAvatarObjectUrl`, so they need not enter this batch.
   const bylineAuthors = useMemo(() => {
     const authors: (MessageAuthorDto | null)[] = [];
-    if (leadingMessage && isCommittedMessage(leadingMessage)) authors.push(leadingMessage.author);
+    if (leadingMessage && isCommittedMessage(leadingMessage)) {
+      authors.push(leadingMessage.author);
+      if (leadingMessage.quoted_message?.author) {
+        authors.push(leadingMessage.quoted_message.author);
+      }
+    }
     for (const m of messages) {
       if (isCommittedMessage(m)) authors.push(m.author);
+      if (m.quoted_message?.author) authors.push(m.quoted_message.author);
     }
     if (replySummariesByRoot) {
       for (const summary of Object.values(replySummariesByRoot)) {
@@ -343,27 +355,6 @@ export function MessageList({
   const [isAtBottom, setIsAtBottom] = useState(true);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [flashedMessageId, setFlashedMessageId] = useState<string | null>(null);
-  const jumpOwner =
-    jumpToMessageId === null
-      ? null
-      : JSON.stringify([channelId, jumpToMessageId, jumpAttemptId ?? 0]);
-  const activeJumpOwner = useRef(jumpOwner);
-  activeJumpOwner.current = surfaceActive ? jumpOwner : null;
-  const systemLocateBudget = useRef({ owner: jumpOwner, frames: 0 });
-  const failedSystemOwner = useRef<string | null>(null);
-  const ordinaryLocateBudget = useRef({ owner: jumpOwner, frames: 0 });
-  const [ordinaryJumpError, setOrdinaryJumpError] = useState<{
-    owner: string;
-    channelId: string;
-    error: string;
-  } | null>(null);
-  const [systemLocate, setSystemLocate] = useState<{
-    owner: string;
-    messageId: string;
-    status: "locating" | "located" | "failed";
-    firstError?: string;
-    secondaryErrors?: string[];
-  } | null>(null);
   // Bumped on a disjoint window replacement (latest ↔ around-message). It
   // remounts the scroller so the new window opens at its own anchor, and it
   // clears the message selection made in the window that went away.
@@ -781,11 +772,18 @@ export function MessageList({
       onJumped?.();
     }, 3000);
     return () => clearTimeout(timer);
-  }, [flashedMessageId, onJumped, jumpOwner, surfaceActive]);
+  }, [flashedMessageId, onJumped]);
 
   // In-window targets scroll and flash in place; anything else goes through
   // the owner's prime-and-jump path.
   const rowLocateMessage = useEventCallback((messageId: string) => {
+    if (leadingMessage && leadingMessage.id === messageId) {
+      if (!scrollerRef.current?.scrollToKey(leadingMessage.id, "start")) {
+        viewportRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+      }
+      setFlashedMessageId(messageId);
+      return;
+    }
     const item = items.find((it) => it.kind === "message" && it.message.id === messageId);
     if (!item) {
       onLocateOffWindow?.(messageId);
@@ -846,6 +844,7 @@ export function MessageList({
           onOpenConversationRef={rowOpenConversationRef}
           onOpenAttachment={rowOpenAttachment}
           onExpandAttachment={rowExpandAttachment}
+          onLocateMessage={rowLocateMessage}
           {...actions.rowActionProps(m)}
           onStartThread={rowStartThread}
           threadReplyCount={
@@ -914,6 +913,8 @@ export function MessageList({
     [renderItem, itemKey, dayLabels],
   );
 
+  const nativeStream = getOptionalPlatform()?.messageStream;
+
   return (
     <ComposerTarget.Provider value={streamKey}>
       <div
@@ -947,15 +948,65 @@ export function MessageList({
           workspaceId={workspaceId}
           conversationId={channelId}
           selectionKey={streamKey}
+          hostRef={viewportRef}
           header={exportHeader}
         />
         <div ref={viewportRef} className="relative min-h-0 min-w-0 flex-1">
-          {isLoading ? (
+          {nativeStream ? (
+            <NativeMessageStream
+              stream={nativeStream}
+              streamKey={streamKey}
+              channelId={channelId}
+              workspaceId={workspaceId}
+              viewportRef={viewportRef}
+              controlRef={scrollerRef}
+              surfaceActive={surfaceActive}
+              isLoading={isLoading}
+              leadingMessage={leadingMessage}
+              items={items}
+              dayLabels={dayLabels}
+              authorContinuations={authorContinuations}
+              agentsById={agentsById}
+              agentsByName={agentsByName}
+              humansByName={humansByName}
+              channelsByName={channelsByName}
+              conversationRefsById={conversationRefsById}
+              replyCountsByRoot={replyCountsByRoot}
+              replySummariesByRoot={replySummariesByRoot}
+              threadUnreadByRoot={threadUnreadByRoot}
+              replyPreviewsByRoot={replyPreviewsByRoot}
+              viewer={viewer}
+              userResolver={userResolver}
+              actions={actions}
+              hasMoreBefore={hasMoreBefore}
+              isFetchingEarlier={isFetchingEarlier}
+              hasMoreAfter={hasMoreAfter}
+              isFetchingLater={isFetchingLater}
+              isAtTail={isAtTail}
+              hasNewerLiveGap={hasNewerLiveGap}
+              canReact={canReact}
+              canParticipate={canParticipate}
+              canMutateLinkedTask={canMutateLinkedTask}
+              flashedMessageId={flashedMessageId}
+              initialAnchor={initialAnchor}
+              onLoadEarlier={handleStartReached}
+              onLoadLater={handleEndReached}
+              onAtBottomChange={handleAtBottomChange}
+              onTopItemChange={handleTopItemChange}
+              onResetToLatest={onResetToLatest}
+              onOpenThread={onOpenThread}
+              onOpenChannelRef={rowOpenChannelRef}
+              onOpenConversationRef={rowOpenConversationRef}
+              onLocateMessage={rowLocateMessage}
+              onOpenAttachment={rowOpenAttachment}
+              emptyTitle={t("conversationShell.noMessagesYet")}
+            />
+          ) : isLoading ? (
             // Initial window fetch: the message skeleton (shared with the full-view
             // skeleton), so entering a channel reads the same as every other
             // conversation-loading surface. `absolute inset-0` fills this box.
             <MessageRowsSkeleton className="absolute inset-0" />
-          ) : items.length === 0 && !leadingSlot && !leadingMessage ? (
+          ) : items.length === 0 && !leadingSlot && !leadingMessage && !beginningSlot ? (
             (emptyState ?? <EmptyConversation />)
           ) : (
             <MessageScroller<StreamItem>
@@ -971,6 +1022,7 @@ export function MessageList({
                   {/* Reserves the floating compact header's height inside the
                 scroller, so rows scroll beneath it. */}
                   <div aria-hidden data-pane-chrome-spacer />
+                  {!hasMoreBefore && beginningSlot ? beginningSlot : null}
                   {leadingSlot ? (
                     <div className="mx-auto mb-1 w-full max-w-300 px-(--message-list-gutter)">
                       {leadingSlot}
@@ -987,12 +1039,7 @@ export function MessageList({
                   ) : null}
                 </>
               }
-              footer={
-                <>
-                  <div className="h-3" data-composer-activity-room />
-                  <NativeComposerRoom />
-                </>
-              }
+              footer={<div className="h-3" data-composer-activity-room />}
               initialAnchor={initialAnchor}
               // Follow new rows only at the real conversation tail: during a jump,
               // or in an around-message window, the bottom is just the last row
@@ -1009,7 +1056,7 @@ export function MessageList({
             />
           )}
 
-          {isFetchingEarlier ? (
+          {!nativeStream && isFetchingEarlier ? (
             // Loading must not change the measured list header height: doing so
             // moves every message while the reader is waiting at the top.
             <div className="pointer-events-none absolute inset-x-0 top-[calc(var(--pane-chrome-height,0px)+12px)] flex justify-center motion-safe:animate-in motion-safe:fade-in-0">
@@ -1020,7 +1067,7 @@ export function MessageList({
             </div>
           ) : null}
 
-          {surfaceActive && (showScrollBottom || shouldResetToLatest) ? (
+          {!nativeStream && surfaceActive && (showScrollBottom || shouldResetToLatest) ? (
             <button
               type="button"
               data-scroll-bottom

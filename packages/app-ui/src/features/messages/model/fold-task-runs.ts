@@ -7,22 +7,35 @@ export interface TaskEventFold {
   events: MessageDto[];
 }
 
-/** Splits an activity run into folds of consecutive events on the same task. An
- *  event that names no task stands alone. */
+/** Splits an activity run into one fold per task, placed where the task last
+ *  appears. An event that names no task stands alone. */
 export function foldTaskRuns(messages: readonly MessageDto[]): TaskEventFold[] {
   const folds: TaskEventFold[] = [];
-  let lastTask: number | null = null;
+  const byTask = new Map<number, TaskEventFold>();
 
   for (const message of messages) {
     const task = readTaskSystemMetadataPartial(message.metadata)?.task_number ?? null;
-    const current = folds[folds.length - 1];
-    if (current && task !== null && task === lastTask) {
-      current.events.push(message);
+    const existing = task === null ? undefined : byTask.get(task);
+    if (existing) {
+      existing.events.push(message);
+      folds.splice(folds.indexOf(existing), 1);
+      folds.push(existing);
     } else {
-      folds.push({ key: message.id, events: [message] });
+      const fold = { key: message.id, events: [message] };
+      if (task !== null) byTask.set(task, fold);
+      folds.push(fold);
     }
-    lastTask = task;
   }
 
   return folds;
+}
+
+/** 1-based round of each entry: every re-entry into `in_progress` starts a new one. */
+export function progressRounds(statuses: readonly (string | null)[]): (number | null)[] {
+  let round = 0;
+  return statuses.map((status) => {
+    if (status !== "in_progress") return null;
+    round += 1;
+    return round;
+  });
 }

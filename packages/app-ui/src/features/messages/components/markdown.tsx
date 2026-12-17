@@ -40,7 +40,10 @@ import {
   StaticMentionRef,
 } from "./markdown-static-refs";
 import { CodeBlock, extractLang, extractText, OversizedContent } from "./markdown-blocks";
-import { useLocale } from "@/lib/i18n";
+import { t, useLocale } from "@/lib/i18n";
+import { toast } from "@/lib/toast";
+import { looksLikeFilePath, splitFilePathLine } from "../model/file-path";
+import { decodeLocalFilePath, isLocalFileLink, openLocalFileLink } from "../model/file-link";
 
 interface MarkdownProps {
   content: string;
@@ -223,7 +226,7 @@ function MarkdownInner({
             url.startsWith(CONVERSATION_PREFIX) ||
             url.startsWith(TASK_PREFIX) ||
             url.startsWith(BARE_TASK_PREFIX) ||
-            (key === "href" && isReferenceScheme(url))
+            (key === "href" && (isReferenceScheme(url) || isLocalFileLink(url)))
               ? url
               : defaultUrlTransform(url)
           }
@@ -456,13 +459,31 @@ function MarkdownInner({
                 }
                 return <span>{children}</span>;
               }
+              // A local path is an explicit action, never a navigable `file:`
+              // link (so middle-click / drag cannot bypass main-process gates).
+              if (href && isLocalFileLink(href)) {
+                return (
+                  <button
+                    type="button"
+                    data-local-file-link
+                    title={decodeLocalFilePath(href)}
+                    className="cursor-pointer text-accent underline underline-offset-2 hover:text-accent-hover"
+                    onClick={() => void openLocalFileLink(href)}
+                  >
+                    {children}
+                  </button>
+                );
+              }
+              if (!href) {
+                return <span>{children}</span>;
+              }
               return (
                 <a
                   {...rest}
                   href={href}
                   onClick={(e) => {
                     e.preventDefault();
-                    if (href) void getPlatform().files.openExternal(href);
+                    void getPlatform().files.openExternal(href);
                   }}
                 >
                   {children}
@@ -470,11 +491,7 @@ function MarkdownInner({
               );
             },
             pre: MarkdownPre,
-            code: ({ className, children, ...rest }) => (
-              <code className={className} {...rest}>
-                {children}
-              </code>
-            ),
+            code: MarkdownCode,
           }}
         >
           {content}
@@ -545,3 +562,42 @@ function MarkdownPre({ children }: { children?: ReactNode }): JSX.Element {
 }
 
 export const Markdown = memo(MarkdownInner);
+
+/** Inline code; a bare file path renders as a path that copies on click. */
+function MarkdownCode({
+  className,
+  children,
+  node: _node,
+  ...rest
+}: ComponentProps<"code"> & { node?: unknown }): JSX.Element {
+  const text = typeof children === "string" ? children : null;
+  if (!className && text && looksLikeFilePath(text)) {
+    const { path, line } = splitFilePathLine(text);
+    const copy = (): void => {
+      void navigator.clipboard.writeText(text).then(() => toast.success(t("messages.copied")));
+    };
+    return (
+      <code
+        {...rest}
+        data-file-path
+        role="button"
+        tabIndex={0}
+        title={text}
+        onClick={copy}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") copy();
+        }}
+      >
+        {/* The glyph holds to the first character so a wrap never strands it. */}
+        <span data-file-path-head>{path.slice(0, 1)}</span>
+        {path.slice(1)}
+        {line && <span data-file-path-line>{line}</span>}
+      </code>
+    );
+  }
+  return (
+    <code className={className} {...rest}>
+      {children}
+    </code>
+  );
+}

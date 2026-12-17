@@ -15,10 +15,13 @@ import { Button } from "@/components/ui/button";
 import type { ComposerDirectory } from "@/features/conversations/pane-mode";
 import { pendingAttachmentsBlockSend } from "@/features/messages/composer-draft-cache";
 import { onQuoteToComposer, spliceQuoteIntoDraft } from "@/features/messages/quote-to-composer";
+import { onQuoteReplyInComposer } from "@/features/messages/quote-reply-to-composer";
+import { ComposerQuoteBar } from "./quote-reply-preview";
 import { onMentionInComposer } from "@/features/messages/mention-to-composer";
 import { useEventCallback } from "@/hooks/use-event-callback";
+import { usePageLive } from "@/navigation/page-stack";
 import { useComposerDirectory } from "../hooks/use-composer-directory";
-import { useComposerDraft } from "../hooks/use-composer-draft";
+import { useChannelComposerDraft } from "../hooks/use-composer-draft";
 import { useNativeComposer, useNativeComposerPlatform } from "../hooks/use-native-composer";
 import {
   detectTrigger,
@@ -84,8 +87,9 @@ export function Composer({
   // Every send and attach path gates on one flag; only the placeholder tells
   // the reasons apart.
   const disabled = disabledProp || archived || readOnly;
+  const pageLive = usePageLive();
   const sources = useComposerDirectory(directory, conversationId);
-  const composer = useComposerDraft({
+  const composer = useChannelComposerDraft({
     conversationId,
     threadRootId,
     disabled,
@@ -101,9 +105,13 @@ export function Composer({
   const [active, setActive] = useState(0);
   // Escape hides the picker for the trigger at this position.
   const [dismissedPos, setDismissedPos] = useState<number | null>(null);
-  const [previewing, setPreviewing] = useState<{ url: string; alt: string; file?: File } | null>(
-    null,
-  );
+  const [previewing, setPreviewing] = useState<{
+    url: string;
+    alt: string;
+    file?: File;
+    nativeRef?: string;
+    attachmentId?: string;
+  } | null>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -136,8 +144,6 @@ export function Composer({
     (!draft.trim() && pending.filter((p) => p.state === "done").length === 0);
 
   const native = useNativeComposerPlatform();
-  const [accessoryHeight, setAccessoryHeight] = useState(0);
-  const accessoryRef = useRef<HTMLDivElement>(null);
   const nativeHostRef = useRef<HTMLDivElement>(null);
   const placeholder = archived
     ? t("messages.thisConversationIsArchived")
@@ -156,11 +162,13 @@ export function Composer({
     canSend: !sendDisabled,
     offersMentions,
     offersChannels,
-    accessoryHeight,
+    accessoryHeight: 0,
     picker: pickerShown ? pickerView : null,
     agentAvatarUrls: sources.agentAvatarUrls,
     humanAvatarUrls: sources.humanAvatarUrls,
     activityAgentIds,
+    attachments: pending,
+    quoteReply: composer.quoteReply,
     draft,
     caret,
     onChange: (text, nextCaret, nextComposing) => {
@@ -176,25 +184,35 @@ export function Composer({
     },
     onPick: insertPick,
     onTrigger: insertTrigger,
-    onFiles: (files) => composer.addFiles(files),
+    onNativeFiles: (files) => composer.addNativeFiles(files),
     onReserveFiles: (entries) => composer.reservePending(entries),
-    onFillFile: (key, file) => composer.fillPending(key, file),
-    onFailFile: (key) => composer.failPending(key),
+    onFillNativeFile: (key, file) => composer.fillPendingNative(key, file),
+    onFailFile: (key, reason) => composer.failPending(key, reason),
+    onRemoveAttachment: (key) => composer.removePending(key),
+    onPreviewAttachment: (key) => {
+      const item = pending.find((candidate) => candidate.key === key);
+      if (item?.contentType.startsWith("image/") && item.previewUrl) {
+        setPreviewing({
+          url: item.previewUrl,
+          alt: item.filename,
+          file: item.file,
+          nativeRef: item.nativeRef,
+          attachmentId: item.attachment?.id,
+        });
+      }
+    },
+    onInsertAttachmentLabel: (key) => {
+      const item = pending.find((candidate) => candidate.key === key);
+      if (item?.label && item.state !== "error") {
+        insertLabel(item.label);
+      }
+    },
+    onCancelQuoteReply: () => composer.setQuoteReply(null),
   });
 
   useEffect(() => {
     resizeTextarea(ref.current);
   }, [draft]);
-
-  useEffect(() => {
-    const node = accessoryRef.current;
-    if (!node) {
-      return;
-    }
-    const observer = new ResizeObserver(() => setAccessoryHeight(Math.ceil(node.offsetHeight)));
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [native, covered]);
 
   useEffect(() => {
     if (active >= items.length) {
@@ -219,7 +237,7 @@ export function Composer({
   }, [trigger, dismissedPos]);
 
   useEffect(() => {
-    if (disabled) {
+    if (disabled || !pageLive) {
       return;
     }
     return onQuoteToComposer(draftKey, (text) => {
@@ -228,15 +246,31 @@ export function Composer({
       const next = spliceQuoteIntoDraft(current, pos, text);
       applyEdit(next.text, next.caret);
     });
-  }, [draftKey, disabled]);
+  }, [draftKey, disabled, pageLive]);
 
   const insertMention = useEventCallback((handle: string) => insertAtCaret(`@${handle} `, /\S$/));
   useEffect(() => {
-    if (disabled) {
+    if (disabled || !pageLive) {
       return;
     }
     return onMentionInComposer(draftKey, insertMention);
-  }, [draftKey, disabled, insertMention]);
+  }, [draftKey, disabled, pageLive, insertMention]);
+
+  const applyQuoteReply = useEventCallback((preview: NonNullable<typeof composer.quoteReply>) => {
+    composer.setQuoteReply(preview);
+    if (native) {
+      const { text: current, caret: currentCaret } = composer.current();
+      nativeComposer.focusText(current, currentCaret);
+    } else {
+      requestAnimationFrame(() => ref.current?.focus());
+    }
+  });
+  useEffect(() => {
+    if (disabled || !pageLive) {
+      return;
+    }
+    return onQuoteReplyInComposer(draftKey, applyQuoteReply);
+  }, [draftKey, disabled, pageLive, applyQuoteReply]);
 
   /** Applies an edit made outside typing, then puts focus and the caret back
    *  after React writes the value (a selection set before that is lost). */
@@ -372,6 +406,12 @@ export function Composer({
       }
     }
 
+    if (e.key === "Escape" && composer.quoteReply) {
+      e.preventDefault();
+      composer.setQuoteReply(null);
+      return;
+    }
+
     if (e.key !== "Enter" || e.shiftKey) {
       return;
     }
@@ -401,7 +441,7 @@ export function Composer({
                     p.label && p.state !== "error" ? () => insertLabel(p.label!) : undefined
                   }
                   onPreview={
-                    p.previewUrl
+                    p.contentType.startsWith("image/") && p.previewUrl
                       ? () => setPreviewing({ url: p.previewUrl!, alt: p.filename, file: p.file })
                       : undefined
                   }
@@ -435,19 +475,16 @@ export function Composer({
       src={previewing?.url ?? ""}
       alt={previewing?.alt ?? ""}
       file={previewing?.file}
+      nativeRef={previewing?.nativeRef}
+      attachmentId={previewing?.attachmentId}
     />
   );
 
   if (native) {
-    // The native composer floats over the page; this holds the room the page
-    // gives it and the controls that float above it.
+    // The native composer and its attachment tray float over the page; this
+    // holds the pane measurement anchor and the native preview trigger.
     return (
       <div ref={nativeHostRef} data-native-composer aria-hidden={covered || undefined}>
-        {covered ? null : (
-          <div ref={accessoryRef} data-native-composer-accessory>
-            {tray}
-          </div>
-        )}
         {lightbox}
       </div>
     );
@@ -461,114 +498,125 @@ export function Composer({
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
       className={
-        "shrink-0 border-t border-border-subtle bg-(--pane-bg,var(--bg-base)) px-3 py-3 " +
+        "shrink-0 border-t border-border-subtle bg-(--pane-bg) px-3 py-3 " +
         (dragOver ? "[outline:2px_solid_var(--border-focus)] -outline-offset-2" : "")
       }
     >
-      {tray}
-      <div data-composer-frame className="relative">
+      <div data-composer-stack className="relative">
         {covered ? null : (
-          // Sits on the shell's top edge but out of flow, so a run starting or
-          // ending never resizes the message list. Hidden under a covering tab.
+          // Above the attachments and the shell, out of flow so a run starting
+          // or ending never resizes the message list. Hidden under a covering tab.
           <ComposerActivityHeader
             conversationId={conversationId}
             restrictToAgentIds={activityAgentIds}
           />
         )}
-        {picker}
-        <div
-          data-composer-shell
-          className="flex flex-col overflow-hidden rounded-(--control-radius) border border-border-subtle bg-bg-floating focus-within:border-border-focus"
-        >
-          <div data-composer-editor>
-            <textarea
-              ref={ref}
-              value={draft}
-              data-composer-input
-              onChange={(e) => {
-                composer.updateDraft(
-                  e.target.value,
-                  e.target.selectionStart ?? e.target.value.length,
-                );
-              }}
-              onKeyUp={(e) => composer.updateCaret(e.currentTarget.selectionStart ?? 0)}
-              onClick={(e) => composer.updateCaret(e.currentTarget.selectionStart ?? 0)}
-              onSelect={(e) => composer.updateCaret(e.currentTarget.selectionStart ?? 0)}
-              onKeyDown={onKeyDown}
-              onPaste={onPaste}
-              onCompositionStart={() => setComposing(true)}
-              onCompositionEnd={() => setComposing(false)}
-              disabled={disabled}
-              placeholder={placeholder}
-              className="block max-h-48 min-h-15 w-full resize-none bg-transparent px-3 py-2 text-sm text-text-primary placeholder:text-text-muted focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
-            />
-          </div>
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            className="hidden"
-            onChange={(e) => {
-              if (e.target.files) {
-                composer.addFiles(e.target.files);
-              }
-              // Reset, so choosing the same file again still fires.
-              e.target.value = "";
-            }}
-          />
-          <div data-composer-toolbar className="flex items-center justify-between px-2 py-1.5">
-            {/* `@` and `#` are absent, not disabled, where the arm offers no
-                candidates: a picker that opens on nothing is worse than none. */}
-            <div className="flex items-center gap-0.5">
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={disabled || pending.length >= MAX_ATTACHMENTS}
-                title={t("messages.attachAFile")}
-                className={COMPOSER_TOOL_CLASS}
-              >
-                <AttachFileIcon className="size-4" />
-              </button>
-              {offersMentions ? (
-                <button
-                  type="button"
-                  onClick={() => insertTrigger("@")}
-                  disabled={disabled}
-                  title={t("messages.mentionAMember")}
-                  aria-label={t("messages.mentionAMember")}
-                  data-composer-tool="mention"
-                  className={COMPOSER_TOOL_CLASS}
-                >
-                  <MentionIcon className="size-4" />
-                </button>
-              ) : null}
-              {offersChannels ? (
-                <button
-                  type="button"
-                  onClick={() => insertTrigger("#")}
-                  disabled={disabled}
-                  title={t("messages.referenceAChannel")}
-                  aria-label={t("messages.referenceAChannel")}
-                  data-composer-tool="channel"
-                  className={COMPOSER_TOOL_CLASS}
-                >
-                  <HashIcon className="size-4" />
-                </button>
-              ) : null}
+        {tray}
+        <div data-composer-frame className="relative">
+          {picker}
+          <div
+            data-composer-shell
+            className="flex flex-col overflow-hidden rounded-(--control-radius) border border-border-subtle bg-bg-floating focus-within:border-border-focus"
+          >
+            {composer.quoteReply ? (
+              <ComposerQuoteBar
+                quote={composer.quoteReply}
+                onCancel={() => composer.setQuoteReply(null)}
+              />
+            ) : null}
+            <div data-composer-editor>
+              <textarea
+                ref={ref}
+                value={draft}
+                data-composer-input
+                onChange={(e) => {
+                  composer.updateDraft(
+                    e.target.value,
+                    e.target.selectionStart ?? e.target.value.length,
+                  );
+                }}
+                onKeyUp={(e) => composer.updateCaret(e.currentTarget.selectionStart ?? 0)}
+                onClick={(e) => composer.updateCaret(e.currentTarget.selectionStart ?? 0)}
+                onSelect={(e) => composer.updateCaret(e.currentTarget.selectionStart ?? 0)}
+                onKeyDown={onKeyDown}
+                onPaste={onPaste}
+                onCompositionStart={() => setComposing(true)}
+                onCompositionEnd={() => setComposing(false)}
+                disabled={disabled}
+                placeholder={placeholder}
+                className="block max-h-48 min-h-15 w-full resize-none bg-transparent px-3 py-2 text-sm text-text-primary placeholder:text-text-muted focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+              />
             </div>
-            <Button
-              type="submit"
-              variant="default"
-              size="sm"
-              disabled={sendDisabled}
-              title={t("messages.sendEnter")}
-              data-composer-action="send"
-              data-sticker
-              data-sticker-size="md"
-              className="h-7"
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files) {
+                  composer.addFiles(e.target.files);
+                }
+                // Reset, so choosing the same file again still fires.
+                e.target.value = "";
+              }}
+            />
+            <div
+              data-composer-toolbar
+              className="flex items-center justify-between gap-2 px-2 py-1.5"
             >
-              {t("messages.send")}
-            </Button>
+              {/* `@` and `#` are absent, not disabled, where the arm offers no
+                candidates: a picker that opens on nothing is worse than none. */}
+              <div className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={disabled || pending.length >= MAX_ATTACHMENTS}
+                  title={t("messages.attachAFile")}
+                  className={COMPOSER_TOOL_CLASS}
+                >
+                  <AttachFileIcon className="size-4" />
+                </button>
+                {offersMentions ? (
+                  <button
+                    type="button"
+                    onClick={() => insertTrigger("@")}
+                    disabled={disabled}
+                    title={t("messages.mentionAMember")}
+                    aria-label={t("messages.mentionAMember")}
+                    data-composer-tool="mention"
+                    className={COMPOSER_TOOL_CLASS}
+                  >
+                    <MentionIcon className="size-4" />
+                  </button>
+                ) : null}
+                {offersChannels ? (
+                  <button
+                    type="button"
+                    onClick={() => insertTrigger("#")}
+                    disabled={disabled}
+                    title={t("messages.referenceAChannel")}
+                    aria-label={t("messages.referenceAChannel")}
+                    data-composer-tool="channel"
+                    className={COMPOSER_TOOL_CLASS}
+                  >
+                    <HashIcon className="size-4" />
+                  </button>
+                ) : null}
+              </div>
+              <Button
+                type="submit"
+                variant="default"
+                size="sm"
+                disabled={sendDisabled}
+                title={t("messages.sendEnter")}
+                data-composer-action="send"
+                data-sticker
+                data-sticker-size="md"
+                className="h-7"
+              >
+                {t("messages.send")}
+              </Button>
+            </div>
           </div>
         </div>
       </div>

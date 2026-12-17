@@ -1,17 +1,10 @@
 import { useCompactLayout } from "@/navigation/layout";
 import { MobileNavigationSlot } from "@/components/layout/mobile-header-slot";
 import { PaneGrip } from "@/components/layout/side-panel-header";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  AttachmentIcon,
-  CloseIcon,
-  FilterIcon,
-  MoreIcon,
-  PlusIcon,
-  SearchIcon,
-  SettingsIcon,
-  ThreadIcon,
-} from "@/icons";
+import { memo, useCallback, useEffect, useMemo, useRef } from "react";
+import { AttachmentIcon, CloseIcon, MoreIcon, SearchIcon, SettingsIcon, ThreadIcon } from "@/icons";
+import { AppDropdownMenu, AppDropdownMenuItem } from "@/components/menus/app-context-menu";
+import { useChannelNativeHeaders } from "./channel-view/use-channel-native-headers";
 import { Composer } from "@/features/messages/components/composer";
 import { SelectionQuoteToolbar } from "@/features/messages/components/selection-quote-toolbar";
 import { ChannelJoinBar } from "@/features/messages/components/channel-join-bar";
@@ -34,6 +27,9 @@ import { useJoinChannel } from "@/features/workspaces/hooks";
 import type { WorkspaceChannelReference } from "@/features/messages/components/conversation-ref";
 import { MemberStrip } from "./channel-view/member-strip";
 import { MessageList } from "./channel-view/message-list";
+import { ChannelIntro } from "./channel-view/channel-intro";
+import { OnboardingWelcome } from "@/features/onboarding/onboarding-welcome";
+import { useOnboarding } from "@/features/onboarding/use-onboarding";
 import { useSearchHotkey } from "@/features/search/use-search-hotkey";
 import type { SearchScope } from "@/features/search/search-scope";
 import type { MessageJumpTarget } from "@/features/channels/use-message-jump-controller";
@@ -46,33 +42,18 @@ import {
   rosterQueryTarget,
 } from "@/features/conversations/pane-mode";
 import { ConversationPaneCapabilitiesProvider } from "@/features/conversations/pane-capabilities-context";
-import { focusAgentSideSection } from "@/features/agents/components/agent-view";
-import {
-  ConversationHeaderIdentity,
-  useHeaderIdentityIcon,
-} from "./channel-view/conversation-header-identity";
+import { ConversationHeaderIdentity } from "./channel-view/conversation-header-identity";
 import { paneChrome } from "../../../components/layout/pane-chrome";
 import { FloatingPaneChrome } from "@/components/layout/pane-shell";
 import { cn } from "@/lib/cn";
-import {
-  ConversationTabBar,
-  panelPresentation,
-  tabPresentation,
-} from "./channel-view/conversation-tab-bar";
-import {
-  iconMarkup,
-  useNativeBar,
-  useNativeBarPlatform,
-  type PageBarDeclaration,
-} from "@/components/layout/native-page-bar";
-import { ChannelTasksTab, type ChannelTasksBarActions } from "./channel-view/channel-tasks-tab";
+import { ConversationTabBar } from "./channel-view/conversation-tab-bar";
+import { ChannelTasksTab } from "./channel-view/channel-tasks-tab";
 import { ChannelAttachmentTab } from "./channel-view/channel-attachment-tab";
 import { ConversationPanelTab } from "./channel-view/conversation-panel-tab";
 import { useConversationTabs } from "@/features/conversations/use-conversation-tabs";
 import { useTabCycleShortcut } from "@/features/app-shell/keyboard-shortcuts";
 import {
   adjacentTabKey,
-  isRemovable,
   tabKey,
   type PanelTabKind,
 } from "@/features/conversation-shell/model/conversation-tabs";
@@ -241,18 +222,35 @@ export const ChannelView = memo(function ChannelView(props: ChannelViewProps): J
         </main>
       );
     }
-    return (
-      <main
-        data-panel="chat"
-        className="flex h-full min-w-0 flex-1 items-center justify-center text-sm text-text-muted"
-        style={paneChrome}
-      >
-        {t("conversationShell.selectAChannel")}
-      </main>
-    );
+    return <EmptyChannelStage />;
   }
   return <ActiveChannelView {...props} conversation={props.conversation} />;
 });
+
+function EmptyChannelStage(): JSX.Element {
+  const compact = useCompactLayout();
+  const onboarding = useOnboarding();
+  if (!compact && onboarding.ready && onboarding.active) {
+    return (
+      <main
+        data-panel="chat"
+        className="flex h-full min-w-0 flex-1 flex-col overflow-hidden"
+        style={paneChrome}
+      >
+        <OnboardingWelcome />
+      </main>
+    );
+  }
+  return (
+    <main
+      data-panel="chat"
+      className="flex h-full min-w-0 flex-1 items-center justify-center text-sm text-text-muted"
+      style={paneChrome}
+    >
+      {t("conversationShell.selectAChannel")}
+    </main>
+  );
+}
 
 /**
  * Show the "+ add member" popover when the conversation can take
@@ -492,6 +490,26 @@ function ActiveChannelView({
   // and a ROSTER surface: a pair's two endpoints are not a roster, so the mode
   // withholds it outright (shiki, #task:2039).
   const compact = useCompactLayout();
+  // Files and settings fold into the header's ⋯ menu; search and threads stay out.
+  const secondaryActions = [
+    onToggleFilesList && gate.allowMemberEffects
+      ? {
+          key: "files",
+          icon: <AttachmentIcon className="size-3.5" />,
+          label: t("conversationShell.attachments"),
+          onSelect: onToggleFilesList,
+        }
+      : null,
+    canOpenSettings && !compact
+      ? {
+          key: "settings",
+          icon: <SettingsIcon className="size-3.5" />,
+          label: t("conversationShell.channelSettings"),
+          onSelect: () =>
+            settingsActive ? nav.closeChannelSettings() : nav.openChannelSettings(conversation.id),
+        }
+      : null,
+  ].filter((action) => action !== null);
   const memberStrip =
     !compact && rosterTarget !== null ? (
       <MemberStrip
@@ -602,199 +620,55 @@ function ActiveChannelView({
     onOpen: openChannelSearch,
   });
 
-  // Compact iOS draws this header natively; the page keeps every state and
-  // handler, and the web header and tab strip step aside.
-  const nativeBarAvailable = useNativeBarPlatform();
-  const nativeTitle = showThreadHeader ? (parentTitle ?? conversation.title) : conversation.title;
   const counterpart = paneMode.kind === "direct_message" ? paneMode.counterpart : null;
   const exportHeader = useMemo(
     () => ({ title: conversation.title, counterpart }),
     [conversation.title, counterpart],
   );
-  const nativeTitleIcon = useHeaderIdentityIcon(paneCaps.headerIdentity, counterpart);
-  // A pair's title opens its counterpart, as the web header's face does.
-  const openCounterpart =
-    counterpart?.status === "active"
-      ? counterpart.kind === "agent"
-        ? {
-            hint: t("conversationShell.opensActivity"),
-            run: () => {
-              focusAgentSideSection(counterpart.id, "activity");
-              nav.openAgentPanel(counterpart.id);
-            },
-          }
-        : {
-            hint: t("conversationShell.opensProfile"),
-            run: () => nav.openHumanPanel(counterpart.id),
-          }
-      : null;
-  const titleAction = showThreadHeader
-    ? null
-    : canOpenSettings
-      ? t("conversationShell.opensChannelSettings")
-      : (openCounterpart?.hint ?? null);
-  const locale = useLocale();
-  // The Tasks tab's filter and create actions, while it shows and its filters
-  // live in the native sheet.
-  const [taskBar, setTaskBar] = useState<ChannelTasksBarActions | null>(null);
-  const nativeBar = useMemo<PageBarDeclaration | null>(() => {
-    if (!nativeBarAvailable) {
-      return null;
-    }
-
-    const taskActions = taskBar
-      ? [
-          {
-            id: "task-filter",
-            label: t("tasks.filterTasks"),
-            icon: iconMarkup(FilterIcon),
-            dot: taskBar.filtered,
-          },
-          { id: "task-create", label: t("tasks.newTask"), icon: iconMarkup(PlusIcon) },
-        ]
-      : [];
-    const actions = [
-      findAvailable
-        ? {
-            id: "find",
-            label: t("common.search"),
-            accessibilityLabel: t("conversationShell.searchThisChannel"),
-            icon: iconMarkup(SearchIcon),
-          }
-        : null,
-      onToggleThreadsList && gate.allowMemberEffects
-        ? {
-            id: "threads",
-            label: t("conversationShell.threads"),
-            accessibilityLabel: hasFollowedThreadUnread
-              ? t("conversationShell.threadsUnread")
-              : undefined,
-            icon: iconMarkup(ThreadIcon),
-            selected: threadsListActive,
-            dot: hasFollowedThreadUnread,
-          }
-        : null,
-      onToggleFilesList && gate.allowMemberEffects
-        ? {
-            id: "files",
-            label: t("conversationShell.attachments"),
-            icon: iconMarkup(AttachmentIcon),
-            selected: filesListActive,
-          }
-        : null,
-      onCloseChild ? { id: "close", label: closeLabel, icon: iconMarkup(CloseIcon) } : null,
-    ].filter((action) => action !== null);
-
-    return {
-      title: nativeTitle,
-      subtitle: isArchived
-        ? t("common.archived")
-        : closed
-          ? t("conversationShell.closed")
-          : showThreadHeader
-            ? t("conversationShell.thread")
-            : undefined,
-      titleAction,
-      titleIcon: titleAction ? nativeTitleIcon : undefined,
-      actions: [taskActions, actions].filter((group) => group.length > 0),
-      overflow:
-        taskActions.length + actions.length > 1
-          ? { label: t("conversationShell.more"), icon: iconMarkup(MoreIcon) }
-          : undefined,
-      tabs: viewTabsShown
-        ? tabController.tabs.map((tab) => {
-            const key = tabKey(tab);
-            const { icon, label } = tabPresentation(tab);
-            const unread =
-              tab.kind === "panel" && tab.panel === "threads" && hasFollowedThreadUnread;
-            return {
-              id: key,
-              label,
-              accessibilityLabel: unread ? `${label} (unread)` : undefined,
-              icon: iconMarkup(icon),
-              selected: key === tabController.activeKey,
-              dot: unread,
-              closeLabel: isRemovable(tab) ? t("conversationShell.remove") : null,
-            };
-          })
-        : null,
-      addTabs:
-        viewTabsShown && addablePanels.length > 0
-          ? {
-              label: t("conversationShell.addAView"),
-              items: addablePanels.map((panel) => ({
-                id: panel,
-                label: panelPresentation()[panel].label,
-                icon: iconMarkup(panelPresentation()[panel].icon),
-              })),
-            }
-          : null,
-    };
-  }, [
-    locale,
-    taskBar,
-    nativeBarAvailable,
-    nativeTitle,
+  const nativeHeaders = useChannelNativeHeaders({
+    compact,
+    conversationId: conversation.id,
+    conversationTitle: conversation.title,
+    showThreadHeader,
+    parentTitle,
+    headerIdentity: paneCaps.headerIdentity,
+    counterpart,
+    canOpenSettings,
+    settingsActive,
+    isArchived,
+    closed,
     findAvailable,
-    onToggleThreadsList,
-    onToggleFilesList,
-    onCloseChild,
-    gate.allowMemberEffects,
+    allowMemberEffects: gate.allowMemberEffects,
     hasFollowedThreadUnread,
     threadsListActive,
     filesListActive,
     closeLabel,
-    isArchived,
-    closed,
-    showThreadHeader,
-    titleAction,
-    nativeTitleIcon,
     viewTabsShown,
-    tabController.tabs,
-    tabController.activeKey,
+    tabs: tabController.tabs,
+    activeTabKey: tabController.activeKey,
+    setActiveTab: tabController.setActive,
+    closeTab: tabController.closeTab,
+    reorderTabs: tabController.reorder,
     addablePanels,
-  ]);
-  const native = useNativeBar(nativeBar, {
-    title: () => {
-      if (canOpenSettings) {
-        nav.openChannelSettings(conversation.id);
-      } else {
-        openCounterpart?.run();
-      }
-    },
-    action: ({ id }) => {
-      if (id === "find") {
-        openChannelSearch();
-      } else if (id === "threads") {
-        onToggleThreadsList?.();
-      } else if (id === "files") {
-        onToggleFilesList?.();
-      } else if (id === "close") {
-        onCloseChild?.();
-      } else if (id === "task-filter") {
-        taskBar?.openFilters();
-      } else if (id === "task-create") {
-        taskBar?.create();
-      }
-    },
-    tab: ({ id }) => tabController.setActive(id),
-    closeTab: ({ id }) => tabController.closeTab(id),
-    moveTab: ({ id, to }) => {
-      const from = tabController.tabs.findIndex((tab) => tabKey(tab) === id);
-      if (from >= 0 && to >= 0 && to < tabController.tabs.length) {
-        tabController.reorder(from, to);
-      }
-    },
-    addTab: ({ id }) => {
-      if (id === "attachments" || id === "threads") {
-        handleAddPanel(id);
-      }
-    },
+    hasRosterTarget: rosterTarget !== null,
+    channelAgentRuntime,
+    addMemberWorkspaceId,
+    anchorMessageId,
+    openChannelSearch,
+    onToggleThreadsList,
+    onToggleFilesList,
+    onCloseChild,
+    onJumpToOriginal,
+    onAddPanel: handleAddPanel,
+    onOpenChannelSettings: nav.openChannelSettings,
+    onCloseChannelSettings: nav.closeChannelSettings,
+    onOpenAgentPanel: nav.openAgentPanel,
+    onOpenHumanPanel: nav.openHumanPanel,
   });
-  const nativeHeader = native.active;
+
   useTabCycleShortcut(
     findRootRef,
-    viewTabsShown && !nativeHeader,
+    viewTabsShown && !nativeHeaders.compactNative,
     (step) =>
       tabController.setActive(adjacentTabKey(tabController.tabs, tabController.activeKey, step)),
     true,
@@ -810,8 +684,8 @@ function ActiveChannelView({
           style={paneChrome}
         >
           <FloatingPaneChrome clearance="scroller">
-            {nativeHeader ? (
-              native.clearance
+            {nativeHeaders.anyNative ? (
+              nativeHeaders.chrome
             ) : (
               <header
                 data-conversation-header
@@ -965,49 +839,32 @@ function ActiveChannelView({
                       ) : null}
                     </button>
                   ) : null}
-                  {onToggleFilesList && gate.allowMemberEffects ? (
-                    <button
-                      type="button"
-                      data-sticker
-                      data-sticker-size="md"
-                      data-sticker-tone="neutral"
-                      onClick={onToggleFilesList}
-                      aria-label={t("conversationShell.attachments")}
-                      aria-pressed={filesListActive}
-                      title={t("conversationShell.attachments")}
-                      className={
-                        "flex size-7 shrink-0 items-center justify-center rounded-(--control-radius) " +
-                        (filesListActive
-                          ? "bg-bg-hover text-text-primary"
-                          : "text-text-secondary hover:bg-bg-hover hover:text-text-primary")
+                  {secondaryActions.length > 0 ? (
+                    <AppDropdownMenu
+                      trigger={
+                        <button
+                          type="button"
+                          data-sticker
+                          data-sticker-size="md"
+                          data-sticker-tone="neutral"
+                          aria-label={t("conversationShell.moreActions")}
+                          title={t("conversationShell.moreActions")}
+                          className="flex size-7 shrink-0 items-center justify-center rounded-(--control-radius) text-text-secondary hover:bg-bg-hover hover:text-text-primary"
+                        >
+                          <MoreIcon className="size-3.5" />
+                        </button>
                       }
                     >
-                      <AttachmentIcon className="size-3.5" />
-                    </button>
-                  ) : null}
-                  {canOpenSettings && !compact ? (
-                    <button
-                      type="button"
-                      data-sticker
-                      data-sticker-size="md"
-                      data-sticker-tone="neutral"
-                      onClick={() =>
-                        settingsActive
-                          ? nav.closeChannelSettings()
-                          : nav.openChannelSettings(conversation.id)
-                      }
-                      aria-pressed={settingsActive}
-                      aria-label={t("conversationShell.channelSettings")}
-                      title={t("conversationShell.channelSettings")}
-                      className={
-                        "flex size-7 shrink-0 items-center justify-center rounded-(--control-radius) " +
-                        (settingsActive
-                          ? "bg-bg-hover text-text-primary"
-                          : "text-text-secondary hover:bg-bg-hover hover:text-text-primary")
-                      }
-                    >
-                      <SettingsIcon className="size-3.5" />
-                    </button>
+                      {secondaryActions.map((action) => (
+                        <AppDropdownMenuItem
+                          key={action.key}
+                          icon={action.icon}
+                          onSelect={action.onSelect}
+                        >
+                          {action.label}
+                        </AppDropdownMenuItem>
+                      ))}
+                    </AppDropdownMenu>
                   ) : null}
                   {onCloseChild ? (
                     <button
@@ -1032,7 +889,7 @@ function ActiveChannelView({
           drops from `top-12` to clear the h-12 header PLUS the strip. Strip
           height is the single `--conversation-tab-strip-height` authority the bar
           itself reads, so the two never drift. */}
-            {viewTabsShown && !nativeHeader ? (
+            {viewTabsShown && !nativeHeaders.anyNative ? (
               <ConversationTabBar
                 tabs={tabController.tabs}
                 activeKey={tabController.activeKey}
@@ -1046,7 +903,7 @@ function ActiveChannelView({
             ) : null}
           </FloatingPaneChrome>
 
-          <div data-chat-column className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
             {/* Message area + activity dock share a relative box so the dock
             can float out-of-flow at the bottom (above the composer). The
             scroller's viewport height never changes when the dock shows /
@@ -1067,6 +924,25 @@ function ActiveChannelView({
                 canParticipate={gate.allowMemberEffects}
                 canMutateLinkedTask={!closed && !isArchived && gate.allowMutations}
                 agentAvatarUrls={agentAvatarUrls}
+                beginningSlot={
+                  !showThreadHeader && !anchor ? (
+                    <ChannelIntro
+                      conversationId={conversation.id}
+                      title={conversation.title}
+                      hasChannelNamespace={hasChannelNamespace}
+                      workspaceName={workspaceName}
+                      counterpart={conversation.counterpart}
+                      hasMessages={visibleMessages.length > 0}
+                      addMemberWorkspaceId={addMemberWorkspaceId}
+                      canOpenSettings={canOpenSettings}
+                      onOpenSettings={
+                        canOpenSettings ? () => nav.openChannelSettings(conversation.id) : undefined
+                      }
+                      allowMemberRead={rosterTarget !== null}
+                      agentAvatarUrls={agentAvatarUrls}
+                    />
+                  ) : null
+                }
                 leadingSlot={
                   anchor ? (
                     <QuotedMessagePreview
@@ -1120,9 +996,12 @@ function ActiveChannelView({
               // composer. `unknown` (membership still resolving) shows NEITHER — a
               // neutral state — so we never flash a Join affordance we might revoke.
               <ChannelJoinBar
+                draftKey={conversation.id}
                 onJoin={() => joinChannel.mutate(conversation.id)}
                 joining={joinChannel.isPending}
                 channelTitle={conversation.title}
+                disabled={closed}
+                covered={!chatSurfaceActive}
               />
             ) : null}
 
@@ -1137,12 +1016,12 @@ function ActiveChannelView({
             {tasksTabActive && taskBoardContainer && onOpenTask ? (
               <div
                 data-conversation-overlay
-                className="absolute inset-0 z-(--z-raised) bg-(--pane-bg,var(--bg-base))"
+                className="absolute inset-0 z-(--z-raised) bg-(--pane-bg)"
               >
                 <ChannelTasksTab
                   container={taskBoardContainer}
                   onOpenTask={onOpenTask}
-                  onBarActions={nativeHeader ? setTaskBar : undefined}
+                  onBarActions={nativeHeaders.compactNative ? nativeHeaders.setTaskBar : undefined}
                 />
               </div>
             ) : null}
@@ -1155,7 +1034,7 @@ function ActiveChannelView({
             {activeAttachmentTab ? (
               <div
                 data-conversation-overlay
-                className="absolute inset-0 z-(--z-raised) bg-(--pane-bg,var(--bg-base))"
+                className="absolute inset-0 z-(--z-raised) bg-(--pane-bg)"
               >
                 <ChannelAttachmentTab
                   key={activeAttachmentTab.attachmentId}
@@ -1182,7 +1061,7 @@ function ActiveChannelView({
             {activePanelTab ? (
               <div
                 data-conversation-overlay
-                className="absolute inset-0 z-(--z-raised) bg-(--pane-bg,var(--bg-base))"
+                className="absolute inset-0 z-(--z-raised) bg-(--pane-bg)"
               >
                 {activePanelHostable ? (
                   <ConversationPanelTab

@@ -37,7 +37,7 @@ export async function copyConversationName(name: string): Promise<void> {
 
 const SECTION_KEY_PREFIX = "silverhand:layout.sidebar-section.";
 
-function readExpanded(persistId: string, fallback: boolean): boolean {
+export function readSidebarSectionExpanded(persistId: string, fallback: boolean): boolean {
   try {
     const raw = localStorage.getItem(SECTION_KEY_PREFIX + persistId);
     if (raw === "1") return true;
@@ -48,7 +48,7 @@ function readExpanded(persistId: string, fallback: boolean): boolean {
   }
 }
 
-function persistExpanded(persistId: string, value: boolean): void {
+export function writeSidebarSectionExpanded(persistId: string, value: boolean): void {
   try {
     localStorage.setItem(SECTION_KEY_PREFIX + persistId, value ? "1" : "0");
   } catch {
@@ -61,12 +61,14 @@ export function useSidebarSectionExpanded(
   defaultExpanded: boolean,
 ): [boolean, () => void] {
   const [expanded, setExpanded] = useState(() =>
-    persistId === undefined ? defaultExpanded : readExpanded(persistId, defaultExpanded),
+    persistId === undefined
+      ? defaultExpanded
+      : readSidebarSectionExpanded(persistId, defaultExpanded),
   );
   const toggle = useCallback(() => {
     setExpanded((prev) => {
       const next = !prev;
-      if (persistId !== undefined) persistExpanded(persistId, next);
+      if (persistId !== undefined) writeSidebarSectionExpanded(persistId, next);
       return next;
     });
   }, [persistId]);
@@ -92,8 +94,8 @@ export function SidebarEmptyRow({ children }: { children: ReactNode }): JSX.Elem
 
 export function sidebarRowStateClass(selected: boolean | undefined): string {
   return selected
-    ? "navigation-row border-accent bg-bg-nav-selected text-text-nav-selected"
-    : "navigation-row border-transparent text-text-secondary hover:border-accent hover:bg-bg-nav-hover hover:text-text-primary";
+    ? "navigation-row border-transparent bg-bg-selected text-text-selected"
+    : "navigation-row border-transparent text-text-secondary hover:bg-bg-nav-hover hover:text-text-primary";
 }
 
 interface SectionProps {
@@ -113,6 +115,9 @@ interface SectionProps {
    *  With `persistId` set this is only the first-run value. */
   defaultExpanded?: boolean;
   persistId?: string;
+  /** Temporarily force the section open (e.g. while an active filter narrows
+   *  its rows) without mutating the persisted collapse preference. */
+  forceExpanded?: boolean;
   collapsedContent?: ReactNode;
   children: ReactNode;
 }
@@ -147,6 +152,7 @@ export function SidebarSection({
   collapsible = false,
   defaultExpanded = true,
   persistId,
+  forceExpanded = false,
   collapsedContent,
   children,
 }: SectionProps): JSX.Element {
@@ -154,7 +160,8 @@ export function SidebarSection({
     collapsible ? persistId : undefined,
     defaultExpanded,
   );
-  const showBody = !collapsible || expanded;
+  const effectiveExpanded = forceExpanded || expanded;
+  const showBody = !collapsible || effectiveExpanded;
   // Collapsed, but the open conversation lives in here: keep that one row (see
   // `collapsedContent`). Same `<ul>` as the body, so the surviving row sits where it
   // always sat instead of being re-homed into a second kind of list.
@@ -172,8 +179,8 @@ export function SidebarSection({
           action={action}
           actionAlwaysVisible={actionAlwaysVisible}
           collapsible={collapsible}
-          expanded={expanded}
-          onToggle={() => toggleExpanded()}
+          expanded={effectiveExpanded}
+          onToggle={forceExpanded ? () => {} : () => toggleExpanded()}
         />
       }
     >
@@ -462,7 +469,7 @@ export const SidebarRow = forwardRef<HTMLButtonElement, RowProps>(function Sideb
             <span
               className={cn(
                 "truncate text-xs",
-                selected ? "text-text-nav-selected" : "text-text-muted",
+                selected ? "text-text-selected" : "text-text-muted",
               )}
             >
               {subtitle ?? " "}
@@ -471,7 +478,7 @@ export const SidebarRow = forwardRef<HTMLButtonElement, RowProps>(function Sideb
             <span
               className={cn(
                 "truncate text-xs",
-                selected ? "text-text-nav-selected" : "text-text-muted",
+                selected ? "text-text-selected" : "text-text-muted",
               )}
             >
               {subtitle}
@@ -518,11 +525,14 @@ interface ConversationRowLayoutProps extends Omit<
   /** What rides ON the row, inside the name button: identity glyph, title,
    *  markers, trailing badge. */
   children: ReactNode;
+  /** Optional sibling control rendered after the main row button (e.g., hover
+   *  close button on a DM row) so interactive controls never nest buttons. */
+  trailingAction?: ReactNode;
 }
 
 export const ConversationRowLayout = forwardRef<HTMLDivElement, ConversationRowLayoutProps>(
   function ConversationRowLayout(
-    { selected, column, draggable, title, onSelect, children, ...rest },
+    { selected, column, draggable, title, onSelect, children, trailingAction, ...rest },
     ref,
   ): JSX.Element {
     return (
@@ -533,7 +543,7 @@ export const ConversationRowLayout = forwardRef<HTMLDivElement, ConversationRowL
         {...rest}
         data-row-selected={selected || undefined}
         className={cn(
-          "sidebar-row-border flex h-8 w-full items-stretch border pr-2",
+          "group/convrow sidebar-row-border flex h-8 w-full items-stretch border pr-2",
           column === "nested" ? NESTED_GLYPH_INSET : OUTER_GLYPH_INSET,
           sidebarRowStateClass(selected),
           draggable && "cursor-grab select-none active:cursor-grabbing",
@@ -547,6 +557,9 @@ export const ConversationRowLayout = forwardRef<HTMLDivElement, ConversationRowL
         >
           {children}
         </button>
+        {trailingAction ? (
+          <span className="flex shrink-0 items-center">{trailingAction}</span>
+        ) : null}
       </div>
     );
   },
