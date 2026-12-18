@@ -29,3 +29,36 @@
 ## 5. 未合并/未验证项
 - TalkBack：本机启用会附带厂商 `VisionAid`，未验。
 - 同进程强制清任务重启时旧 banner 子层延迟释放（系统侧，2.764–3.005s 查询外边界），已作为已知限制记录。
+
+## 6. 0.5.7 合并后的 Android / iOS 差异（功能，2026-12-18 记录）
+
+> 基准：`feat/desktop-sync-057`（`desktop-v0.5.7` 合并线）+ Android 真机预览验证。
+> 上游 0.5.5→0.5.7 改 `packages/app-ui` 261 文件（+11846/−5126），Android 与 iOS 共用 app-ui，下列为**功能级**差异；iOS 原生层（Swift `MessageStream`、原生导航/宽屏 shell 等）不进 Android。
+
+### 两端都有（app-ui 共享 → Android 也有）
+- 引用回复（quote reply，跨 backend/CLI/桌面/Web/iOS）
+- DM 隐藏/关闭（Slack 式，自动恢复 + `+` 选择器）
+- 音视频附件（100 MiB 媒体上限、20 MiB 首发上限、Range 流播放、视频封面/音频图标）
+- 更新日志 Changelog（设置分区 + 新版本提示条；需服务端 changelog 数据）
+- Onboarding Getting Started 引导（新账号/空状态可见）
+- 任务折叠（一任务一块 + 可展开时间线）、任务行文案精简
+- 文案精简 #3230（含输入框占位「打算做点什么？」）
+- 主题三层 token 重构与调色微调
+- Markdown 640px/行高 1.7、代码块去标题栏 + hover 复制、文件路径可点击复制、EmptyState 统一
+
+### Android 与 iOS 有差异的（同一功能，实现/表现不同）
+| 功能 | iOS（原生） | Android（WebView/app-ui） |
+|---|---|---|
+| 更新日志提示条 | 原生 Liquid Glass 底部 pill（`releaseNotice` capability） | 无原生 pill → app-ui 网页版 fallback |
+| 消息流渲染 | 原生 Swift `MessageStream`（markdown/mermaid、原生 quote bar、原生选择条） | WebView 内 app-ui 渲染（无 mermaid 原生引擎） |
+| DM 隐藏手势 | #3301 原生 swipe actions | 列表行长按/菜单（`useSetDirectPairHidden`） |
+| 音视频附件 | 原生播放器 + `nativeRef` 流式上传 | WebView `<video>/<audio>` 播放 + 网页上传 |
+| 导航/搜索 | 原生导航栈 | 网页路由/页面栈 |
+| 宽屏/分屏（iPad/Duo） | 原生 wide shell | 无（手机布局） |
+| 「搜索 / 已收藏」入口 | 原生顶栏胶囊 | **无 UI 入口（0.5.7 合并回退；#143 待补）** |
+
+### 仅桌面（Android/iOS 都没有）
+去窗口标题栏/拖拽条移到侧栏顶、⌘K 搜索浮层、应用自动更新下载、菜单栏未读、本地文件链接打开等。
+
+### 仅 Android（iOS/桌面没有）
+原生 toast/banner 独立窗口（`toastPresentation` 开关）、系统返回键（`systemBack`）、安全区 `--app-safe-top`（#128）、`core-extraction.patch` 适配的 Swift core 提取（去掉 iOS 专属 `MessageStream`/markdown/mermaid 依赖与 Keychain）。
