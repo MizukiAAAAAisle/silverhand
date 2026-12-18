@@ -9,9 +9,13 @@ import {
 } from "@/features/computers/hooks/hooks";
 import { NewComputerDialog } from "@/pages/computer/components/new-computer-dialog";
 import { DirectoryShell, type DirectoryLifecycle } from "@/components/layout/directory-shell";
-import { Sidebar } from "@/components/layout/sidebar";
+import { Sidebar, SidebarHeaderButton } from "@/components/layout/sidebar";
+import { computerCopy } from "@/features/computers/model/computer-copy";
+import { PlusIcon } from "@/icons";
+import { t } from "@/lib/i18n";
 import { ComputerSidebarShell } from "./computer-sidebar-shell";
 import { ComputerDetailPage } from "./computer-detail-page";
+import { OnboardingSidebarDock } from "@/features/onboarding/onboarding-sidebar-dock";
 import { resolveComputerSelection } from "./selection";
 import { byIdSelection } from "@/lib/by-id-selection";
 
@@ -80,18 +84,30 @@ export function ComputerShell({ mounted, visible }: DirectoryLifecycle): JSX.Ele
     <>
       <DirectoryShell
         name="computers"
+        title={t("ui.section.computers")}
+        actions={
+          <SidebarHeaderButton
+            label={computerCopy().addComputer}
+            onClick={() => setNewComputerOpen(true)}
+          >
+            <PlusIcon className="size-4" />
+          </SidebarHeaderButton>
+        }
         selected={selectedHostId !== null}
         mounted={mounted}
         visible={visible}
         sidebar={
-          <ComputerSidebarShell
-            hosts={hosts}
-            localHostId={localHostId}
-            isLoading={hostsQuery.isLoading}
-            selectedHostId={selectedHostId}
-            onSelectHost={(id) => setSelectedHostId(id)}
-            onAddComputer={() => setNewComputerOpen(true)}
-          />
+          <>
+            <ComputerSidebarShell
+              hosts={hosts}
+              localHostId={localHostId}
+              isLoading={hostsQuery.isLoading}
+              selectedHostId={selectedHostId}
+              onSelectHost={(id) => setSelectedHostId(id)}
+              onAddComputer={() => setNewComputerOpen(true)}
+            />
+            <OnboardingSidebarDock visible={!compact} defaultExpanded />
+          </>
         }
       >
         <ComputerDetailPage
@@ -128,6 +144,15 @@ export function ComputersPeekSidebar(): JSX.Element {
     <>
       <Sidebar
         name="computers"
+        title={t("ui.section.computers")}
+        actions={
+          <SidebarHeaderButton
+            label={computerCopy().addComputer}
+            onClick={() => setNewComputerOpen(true)}
+          >
+            <PlusIcon className="size-4" />
+          </SidebarHeaderButton>
+        }
         width="var(--sidebar-width)"
         sidebar={
           <ComputerSidebarShell

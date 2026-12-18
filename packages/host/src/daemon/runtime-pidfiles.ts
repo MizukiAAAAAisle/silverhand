@@ -44,6 +44,14 @@ export interface RuntimePidfileReconcileResult {
   preservedSelf: number;
   preservedEperm: number;
   errors: number;
+  /** Daemon instance ids that still own live/unverified children and therefore
+   *  must not have their `runtime-spawns/<instance>` subtree swept. Always
+   *  includes `selfDaemonInstanceId`. */
+  preservedDaemonInstanceIds: string[];
+  /** True when the pidfile root itself could not be listed; callers must skip
+   *  sweeping foreign spawn directories fail-closed because live foreign
+   *  instances could not be enumerated. */
+  rootReadFailed: boolean;
 }
 
 type ProbeResult = 'alive' | 'dead' | 'eperm' | 'error';
@@ -52,6 +60,9 @@ export function defaultRuntimePidRootDir(): string {
   // Standalone default; env-AWARE since the v2 cutover (#task:1603, §8).
   return resolveStandaloneDaemonPaths(defaultAppRoot()).runtimePids;
 }
+
+/** Matches instance directory names produced by {@link buildDaemonInstanceId}. */
+export const DAEMON_INSTANCE_ID_PATTERN = /^\d{10,}-\d+$/;
 
 export function buildDaemonInstanceId(startedAtMs: number, pid = process.pid): string {
   return `${startedAtMs}-${pid}`;
@@ -116,6 +127,7 @@ export function reconcileRuntimePidfiles(params: {
   selfDaemonInstanceId: string;
   logger: DaemonLogger;
 }): RuntimePidfileReconcileResult {
+  const preservedInstances = new Set<string>([params.selfDaemonInstanceId]);
   const result: RuntimePidfileReconcileResult = {
     skipped: false,
     scanned: 0,
@@ -125,6 +137,8 @@ export function reconcileRuntimePidfiles(params: {
     preservedSelf: 0,
     preservedEperm: 0,
     errors: 0,
+    preservedDaemonInstanceIds: [params.selfDaemonInstanceId],
+    rootReadFailed: false,
   };
 
   if (!existsSync(params.rootDir)) {
@@ -141,6 +155,7 @@ export function reconcileRuntimePidfiles(params: {
     instances = readdirSync(params.rootDir, { withFileTypes: true });
   } catch (err) {
     result.errors++;
+    result.rootReadFailed = true;
     params.logger.warn(
       {
         runtime_pid_root: params.rootDir,
@@ -160,6 +175,7 @@ export function reconcileRuntimePidfiles(params: {
       entries = readdirSync(instanceDir, { withFileTypes: true });
     } catch (err) {
       result.errors++;
+      preservedInstances.add(daemonInstanceId);
       params.logger.warn(
         {
           runtime_pid_dir: instanceDir,
@@ -192,6 +208,7 @@ export function reconcileRuntimePidfiles(params: {
         }
       } catch (err) {
         result.errors++;
+        preservedInstances.add(daemonInstanceId);
         params.logger.warn(
           {
             runtime_pid_dir: namespaceDir,
@@ -229,6 +246,7 @@ export function reconcileRuntimePidfiles(params: {
         }
         if (probe === 'eperm') {
           result.preservedEperm++;
+          preservedInstances.add(daemonInstanceId);
           params.logger.warn(
             {
               runtime_pidfile: filePath,
@@ -241,6 +259,7 @@ export function reconcileRuntimePidfiles(params: {
         }
         if (probe === 'error') {
           result.errors++;
+          preservedInstances.add(daemonInstanceId);
           params.logger.warn(
             {
               runtime_pidfile: filePath,
@@ -279,6 +298,7 @@ export function reconcileRuntimePidfiles(params: {
         } else {
           result.errors++;
         }
+        preservedInstances.add(daemonInstanceId);
         params.logger.warn(
           {
             runtime_pidfile: filePath,
@@ -289,6 +309,7 @@ export function reconcileRuntimePidfiles(params: {
         );
       } catch (err) {
         result.errors++;
+        preservedInstances.add(daemonInstanceId);
         params.logger.warn(
           {
             runtime_pidfile: filePath,
@@ -300,6 +321,7 @@ export function reconcileRuntimePidfiles(params: {
     }
   }
 
+  result.preservedDaemonInstanceIds = [...preservedInstances];
   return result;
 }
 

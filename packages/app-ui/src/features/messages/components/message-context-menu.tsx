@@ -8,6 +8,7 @@ import {
   BookmarkIcon,
   BookmarkRemoveIcon,
   CopyMarkdownIcon,
+  QuoteIcon,
   SelectTextIcon,
   ShareLinkIcon,
   ThreadIcon,
@@ -60,6 +61,7 @@ export function MessageContextMenu({
   onShare,
   onUnfollowThread,
   onReact,
+  onQuoteReply,
   onReplyInThread,
 }: {
   trigger: ReactElement;
@@ -72,6 +74,7 @@ export function MessageContextMenu({
   onUnfollowThread?: () => void;
   /** Touch only: on a pointer device the row's own hover controls react. */
   onReact?: (emoji: string) => void;
+  onQuoteReply?: () => void;
   onReplyInThread?: () => void;
 }): JSX.Element {
   const touch = useCoarsePointer();
@@ -113,6 +116,7 @@ export function MessageContextMenu({
   const canSelectText = touch && !!text?.trim();
   const react = touch ? onReact : undefined;
   const sections = menuSections({
+    quoteReply: onQuoteReply,
     replyInThread: onReplyInThread,
     selectText: canSelectText
       ? () => {
@@ -201,12 +205,13 @@ export function MessageContextMenu({
   );
 }
 
-type MenuAction = { id: string; label: string; Icon: IconComponent; run: () => void };
+export type MenuAction = { id: string; label: string; Icon: IconComponent; run: () => void };
 
 /** The message's actions in two groups: what the viewer does with the message
  * itself (reply, save, follow), then taking its content out (select, copy,
  * share). One list for the web menu and the native one. */
-function menuSections({
+export function menuSections({
+  quoteReply,
   replyInThread,
   selectText,
   saved,
@@ -215,6 +220,7 @@ function menuSections({
   onShare,
   onUnfollowThread,
 }: {
+  quoteReply?: () => void;
   replyInThread?: () => void;
   selectText?: () => void;
   saved: boolean;
@@ -232,6 +238,7 @@ function menuSections({
 
   return [
     [
+      ...action("quote-reply", t("messages.quoteReply"), QuoteIcon, quoteReply),
       ...action("reply", t("messages.replyInThread"), ThreadIcon, replyInThread),
       ...action(
         "save",

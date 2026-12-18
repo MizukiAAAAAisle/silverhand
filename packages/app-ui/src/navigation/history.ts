@@ -2,6 +2,25 @@ import { peelPaneParam } from "./panes";
 
 export type MainTab = "chat" | "activity" | "tasks" | "me";
 export const MAIN_TABS: readonly MainTab[] = ["chat", "activity", "tasks", "me"];
+export type RouteSection =
+  | "chat"
+  | "activity"
+  | "tasks"
+  | "members"
+  | "computers"
+  | "settings"
+  | "me";
+
+/** Resolve the top-level app section from a route pathname. */
+export function sectionForPathname(pathname: string): RouteSection {
+  if (pathname.startsWith("/members")) return "members";
+  if (pathname.startsWith("/computers")) return "computers";
+  if (pathname.startsWith("/tasks")) return "tasks";
+  if (pathname.startsWith("/settings")) return "settings";
+  if (pathname.startsWith("/activity")) return "activity";
+  if (pathname === "/me") return "me";
+  return "chat";
+}
 
 /** Members, Computers and Settings are entered from Me, so a deep link to one of
  * them lands in the Me history. */
@@ -26,7 +45,8 @@ export function parentUrl(url: string): string | null {
     query.delete(key);
     return rest();
   }
-  if (path !== "/chat" && path.startsWith("/chat/")) return "/chat";
+  if (path !== "/chat" && !/^\/chat\/w\/[^/]+$/.test(path) && path.startsWith("/chat/"))
+    return "/chat";
   if (path !== "/activity" && path.startsWith("/activity/")) return "/activity";
   if (path !== "/members" && path.startsWith("/members/")) return "/members";
   if (["/members", "/computers", "/settings"].includes(path)) return "/me";

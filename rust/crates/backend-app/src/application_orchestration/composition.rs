@@ -82,6 +82,7 @@ pub(super) async fn compose_after_audit(
             EmbeddedBootstrapResources {
                 store: embedded_bootstrap_store,
             },
+        changelog_store,
         blob_store,
     } = resources;
 
@@ -270,15 +271,15 @@ pub(super) async fn compose_after_audit(
     // The one post-commit fan-out, built by the hub over itself: the publication authority
     // and the hub the unread axis routes through are both `hub`, and this statement has no
     // hub argument that could name a second transport.
+    // One wake queue for both, so a recipient's wakes never run concurrently.
+    let detached_wakes = daemon_runtime.effects().detached();
     let aftermath = hub.messaging_aftermath(
-        daemon_runtime.effects(),
+        detached_wakes.clone(),
         messaging_store.clone(),
         unread_read_model,
     );
-    let lane_delivery = ConversationMessageDeliveryAdapter::new(
-        lane_committed_message_ensure,
-        daemon_runtime.effects(),
-    );
+    let lane_delivery =
+        ConversationMessageDeliveryAdapter::new(lane_committed_message_ensure, detached_wakes);
     let lane_effects = LaneEffects::new(
         hub.clone(),
         lane_unread,
@@ -383,11 +384,12 @@ pub(super) async fn compose_after_audit(
             agent_detail_cold_read.clone(),
             SystemProcessClock,
         );
-    let first_send_uploads = FirstSendAttachmentStore::new(
+    let first_send_uploads = FirstSendAttachmentStore::new_with_limit(
         messaging_store.attachment_reads(),
         messaging_store.attachment_writes(),
         blob_store.clone(),
         HostAttachmentEnvironment,
+        config.max_attachment_bytes,
     );
     let (human_writes, agent_writes) =
         aftermath.write_doors(messaging_store, target_address, first_send_uploads);
@@ -417,50 +419,12 @@ pub(super) async fn compose_after_audit(
         SystemClock,
     ));
     // rotate-token's arm is the deployment profile, exactly like the local-runtime-catalog
-    // router below.
-    // EMBEDDED mints in-process and reveals the secret in the HTTP body. REMOTE-ONLY
-    // delivers the replacement over the daemon's OWN websocket — the transport the
-    // `daemon_router` accepts in either profile — and returns no secret, matching the TS
-    // `standaloneMode` branch that drives `hostWsController.sendCommand(id,'rotate_token')`
-    // rather than refusing. So the coordinator is `Some`, bound to the live delivery
-    // registry via `host_token_rotation()`; a `transport_no_connection`/`503` is the
-    // coordinator's own answer when that daemon is offline, NOT a composition-time `None`
-    // stub (which would be a parity break — TS never categorically refuses here).
-    let host_rotate_token = match config.deployment_profile {
-        DeploymentProfile::Embedded => host_runtime::rotate_token::embedded_router(
-            host_store.clone(),
-            RotateHostToken::new(host_store.clone(), OsEntropy, SystemClock),
-        ),
-        DeploymentProfile::RemoteOnly => host_runtime::rotate_token::standalone_router(
-            host_store.clone(),
-            Some(RotateHostTokenThroughDaemon::new(
-                RotateHostToken::new(host_store.clone(), OsEntropy, SystemClock),
-                daemon_controller.host_token_rotation(),
-            )),
-        ),
-    };
-    // The four host residual routes whose effect authorities the convergence
-    // now supplies — detail, revoke, connect-token rotate, and delete — mounted behind the
-    // same human perimeter as their host siblings. Each reads the ONE
-    // `SqliteHostRuntimeStore` as its `ComputerReadModel`; their live-control and cascade
-    // effects all come from the ONE `daemon_controller` (self-reported connected name,
-    // generation-bound disconnect, exact-seat stop + host-local purge) and the ONE `hub`
-    // (per-viewer availability announce, agent-deletion `agent_changed`) — never a second
-    // registry, store, hub, or blob root.
+    // Host residual routes mounted behind the same human perimeter as their
+    // host siblings. Each reads the ONE `SqliteHostRuntimeStore` as its
+    // `ComputerReadModel`; their live-control and cascade effects come from the
+    // ONE `daemon_controller` and the ONE `hub`.
     let host_detail =
         host_runtime::detail::router(host_store.clone(), daemon_controller.connected_host_names());
-    let host_revoke = host_runtime::revoke::router(
-        host_store.clone(),
-        RevokeComputer::new(
-            host_store.clone(),
-            hub.agent_availability_announcer(
-                computer_agents_read.clone(),
-                agent_availability_cold_read.clone(),
-            ),
-            daemon_controller.connection_control(),
-            SystemClock,
-        ),
-    );
     // The host-management family's post-commit label-change effect. It reuses
     // the one computer-agents read authority and the one scope-event hub already in this
     // composition (both `.clone()`d — `hub` is moved into `foundation::scope_event_transport::router` below),
@@ -770,23 +734,26 @@ pub(super) async fn compose_after_audit(
         reaction_store,
         hub.reaction_publisher(),
     );
-    let human_attachments = attachment::router(
+    let human_attachments = attachment::router_with_limit(
         attachment_reads,
         attachment_writes,
         blob_store.clone(),
         HostAttachmentEnvironment,
         hub.attachment_publisher(),
+        config.max_attachment_bytes,
     );
-    let agent_attachment_products = agent_attachment_upload_router(
+    let agent_attachment_products = agent_attachment_upload_router_with_limit(
         agent_attachment_target,
         agent_attachments.clone(),
         blob_store.clone(),
         HostAttachmentEnvironment,
+        config.max_attachment_bytes,
     )
-    .merge(agent_attachment_update_router(
+    .merge(agent_attachment_update_router_with_limit(
         agent_attachments.clone(),
         blob_store.clone(),
         hub.attachment_publisher(),
+        config.max_attachment_bytes,
     ))
     .merge(agent_attachment_locate_router(
         agent_attachments.clone(),
@@ -965,7 +932,16 @@ pub(super) async fn compose_after_audit(
             // inside `human_writes`, bound to the aftermath by the seam above. Its
             // method/path is distinct from the direct-pair read door merged next, so
             // neither shadows the other.
-            .merge(direct_pairs::router(direct_pair_read_model))
+            .merge(direct_pairs::router(direct_pair_read_model.clone()))
+            .merge(direct_pairs::visibility_router(
+                direct_pair_read_model,
+                hub.direct_pairs_changed_sink(),
+            ))
+            .merge(
+                silverhand_backend_server::foundation::changelogs_http::router(
+                    changelog_store.clone(),
+                ),
+            )
             .merge(workspaces::router(workspace_cold_read))
             // #2223 CP3: the three authenticated workspace-metadata routes, behind this
             // same human perimeter. `workspace_detail` GET and `workspace_metadata_write`
@@ -1315,15 +1291,7 @@ pub(super) async fn compose_after_audit(
             // remaining two carry their own distinct paths.
             .merge(host_list)
             .merge(host_claim)
-            .merge(host_rotate_token)
-            // #2223 CP5: the four host residual routes, behind this same human perimeter.
-            // `host_detail` GET and `host_delete` DELETE share the `/api/hosts/{id}` node —
-            // axum accumulates their disjoint methods into one method router, so neither
-            // shadows the other. `host_revoke` and `host_rotate_connect_token` carry their
-            // own distinct sub-paths. All four sit in the `{id}` param subtree, disjoint
-            // from the anonymous static `/api/hosts/connect-token/resolve` mounted below.
             .merge(host_detail)
-            .merge(host_revoke)
             .merge(host_rotate_connect_token)
             .merge(host_delete)
             // #2234 CP1: the remaining host-management family (6 method faces), behind this
@@ -1494,6 +1462,10 @@ pub(super) async fn compose_after_audit(
                 config.deployment_profile,
             ),
         bind_address_scope: classify_bind_address_scope(&bound_listener_addr.ip().to_string()),
+        max_attachment_bytes: config.max_attachment_bytes as u64,
+        max_first_send_attachment_bytes: attachment::first_send_payload_cap_bytes(
+            config.max_attachment_bytes,
+        ) as u64,
     });
     let health_router = process_health::router(server_mode, SystemProcessClock);
     let readyz_router = process_readiness::router(
@@ -1521,7 +1493,7 @@ pub(super) async fn compose_after_audit(
     // Console is opt-in on the product listener, with its own bearer perimeter.
     // The HTTPS edge forwards these routes to the same upstream as the product API;
     // the private metrics listener never serves Console routes.
-    let console_router = crate::foundation::operator_console::router(config)
+    let console_router = crate::foundation::operator_console::router(config, changelog_store)
         .await?
         .unwrap_or_default();
 
@@ -1559,8 +1531,14 @@ pub(super) async fn compose_after_audit(
         SystemProcessClock,
     )
     .await?;
+    let idle_runtime_reaper = IdleRuntimeReaper::start(
+        daemon_runtime,
+        SystemProcessClock,
+        IdleRuntimeReaperConfig::production(),
+    );
     Ok(FinalAssembly {
         activity_retention,
+        idle_runtime_reaper,
         router: Router::new()
             .merge(human_products)
             // #2223 CP3: the five human identity/session routes mount at the top level,
@@ -1608,12 +1586,10 @@ pub(super) async fn compose_after_audit(
                 "/metrics",
                 axum::routing::any(|| async { axum::http::StatusCode::FORBIDDEN }),
             )
-            // The one app/proxy request-body ceiling (128 MiB resource cap), applied
-            // as the OUTERMOST layer over the fully-composed router — ahead of every
-            // auth perimeter and domain check, and covering both deployment arms since
-            // they are already merged into this single router. Product routes keep their
-            // tighter in-stream caps; this only bounds the outer envelope.
-            .layer(axum::middleware::from_fn(
+            // The single outer request-body ceiling derived from `config.max_attachment_bytes`
+            // (floored at 16 MiB), applied as the OUTERMOST layer over the fully-composed router.
+            .layer(axum::middleware::from_fn_with_state(
+                attachment::request_body_ceiling_bytes(config.max_attachment_bytes),
                 crate::foundation::request_perimeter::enforce_request_body_ceiling,
             ))
             .layer(axum::middleware::from_fn(

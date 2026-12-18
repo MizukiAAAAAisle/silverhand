@@ -3,23 +3,16 @@ import { CheckIcon, ChevronDownIcon, ErrorIcon, EmptyIcon } from "@/icons";
 import { PanelEmpty, PanelError } from "./permissions-panel-state";
 import { toast } from "@/lib/toast";
 import type { WorkspaceHumanMemberDto, WorkspaceRole } from "@silverhand/shared";
-import { ApiError } from "@/lib/api";
 import { UserAvatar } from "@/components/user-avatar";
 import { AVATAR_PX } from "@/components/avatar-scale";
 import { useUserAvatarObjectUrls } from "@/features/users/avatar-hooks";
 import { cn } from "@/lib/cn";
 import { useState } from "react";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { useUpdateWorkspaceHumanMemberRole, useWorkspaceMemberLists } from "./hooks";
 import { useTransferWorkspaceOwnership } from "./member-mutations";
+import { canEditWorkspaceHumanRole, canManageWorkspaceHumanRoles } from "./workspace-permissions";
+import { describeRoleSaveError, roleLabel, viewerRoleLabel } from "./workspace-settings-model";
 import { t } from "@/lib/i18n";
 
 /** Stable empty reference so the avatar batch hook doesn't re-fetch on
@@ -30,30 +23,6 @@ const EMPTY_HUMANS: WorkspaceHumanMemberDto[] = [];
  *  transfer endpoint (PATCH role rejects owner-involving changes). */
 const ASSIGNABLE_ROLES: readonly Exclude<WorkspaceRole, "owner">[] = ["admin", "member"];
 const TRANSFER_OWNER = "transfer-owner";
-
-const roleLabel = (): Record<WorkspaceRole, string> => ({
-  owner: t("workspaces.owner"),
-  admin: t("workspaces.admin"),
-  member: t("workspaces.member"),
-});
-
-function viewerRoleLabel(role: WorkspaceRole | null | undefined): string {
-  return role ? roleLabel()[role] : t("workspaces.nonMember");
-}
-
-/** Turn a PATCH failure into an operator-facing message. The backend gates
- *  on owner (403) and rejects owner-involving changes (400); both must be
- *  visible even though the front-end also gates. */
-function describeRoleSaveError(err: unknown): string {
-  if (err instanceof ApiError) {
-    if (err.kind === "backend_unreachable") return t("workspaces.updateFailedCannotReach");
-    if (err.status === 403) return t("workspaces.youDontHavePermission");
-    if (err.status === 404) return t("workspaces.updateFailedMemberNo");
-    if (err.status === 400) return t("workspaces.updateFailedThatRole");
-    return t("workspaces.updateFailedStatus", { status: err.status });
-  }
-  return t("workspaces.updateFailed");
-}
 
 export interface HumanRolesPanelProps {
   workspaceId: string | null;
@@ -73,8 +42,8 @@ export interface HumanRolesPanelProps {
 export function HumanRolesPanel({ workspaceId }: HumanRolesPanelProps): JSX.Element {
   const membersQuery = useWorkspaceMemberLists(workspaceId);
   const humans = membersQuery.data?.humans ?? EMPTY_HUMANS;
-  const viewerRole = membersQuery.data?.viewerRole;
-  const canEdit = viewerRole === "owner";
+  const viewerRole = membersQuery.data?.viewerRole ?? null;
+  const canEdit = canManageWorkspaceHumanRoles(viewerRole);
   const avatarUrls = useUserAvatarObjectUrls(humans);
   const update = useUpdateWorkspaceHumanMemberRole(workspaceId);
   const transfer = useTransferWorkspaceOwnership(workspaceId);
@@ -122,10 +91,9 @@ export function HumanRolesPanel({ workspaceId }: HumanRolesPanelProps): JSX.Elem
 
       <ul className="flex flex-col gap-1.5">
         {humans.map((member) => {
-          const isOwner = member.role === "owner";
           // The owner row is never editable (backend rejects any
           // owner-involving change); only owner viewers may edit the rest.
-          const editable = canEdit && !isOwner;
+          const editable = canEditWorkspaceHumanRole(viewerRole, member.role);
           return (
             <li
               key={member.user_id}
@@ -162,15 +130,15 @@ export function HumanRolesPanel({ workspaceId }: HumanRolesPanelProps): JSX.Elem
         target={transferTarget}
         pending={transfer.isPending}
         onCancel={() => setTransferTarget(null)}
-        onConfirm={(member) =>
-          transfer.mutate(member.user_id, {
-            onSuccess: () => {
-              setTransferTarget(null);
-              toast.success(t("workspaces.nowOwner", { name: member.display_name || member.name }));
-            },
-            onError: (err) => toast.error(describeRoleSaveError(err)),
-          })
-        }
+        onConfirm={async (member) => {
+          try {
+            await transfer.mutateAsync(member.user_id);
+            setTransferTarget(null);
+            toast.success(t("workspaces.nowOwner", { name: member.display_name || member.name }));
+          } catch (err) {
+            toast.error(describeRoleSaveError(err));
+          }
+        }}
       />
     </div>
   );
@@ -185,33 +153,34 @@ function TransferOwnershipDialog({
   target: WorkspaceHumanMemberDto | null;
   pending: boolean;
   onCancel: () => void;
-  onConfirm: (member: WorkspaceHumanMemberDto) => void;
-}): JSX.Element {
+  onConfirm: (member: WorkspaceHumanMemberDto) => Promise<void>;
+}): JSX.Element | null {
   const name = target ? target.display_name || target.name : "";
+
   return (
-    <Dialog
+    <ConfirmDialog
       open={target !== null}
-      onOpenChange={(next) => (!next && !pending ? onCancel() : undefined)}
-    >
-      <DialogContent className="max-w-md">
-        <DialogHeader>
-          <DialogTitle>{t("workspaces.transferTitle", { name })}</DialogTitle>
-        </DialogHeader>
-        <DialogDescription className="text-sm leading-relaxed text-text-muted">
-          {t("workspaces.transferDetail", { name })}
-        </DialogDescription>
-        <DialogFooter>
-          <Button variant="cancel" onClick={onCancel} disabled={pending}>
-            {t("common.cancel")}
-          </Button>
-          <Button variant="primary" onClick={() => target && onConfirm(target)} disabled={pending}>
-            {pending ? t("workspaces.transferring") : t("workspaces.transferOwnership")}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      onOpenChange={(next) => {
+        if (!next) {
+          onCancel();
+        }
+      }}
+      title={t("workspaces.transferTitle", { name })}
+      description={t("workspaces.transferDetail", { name })}
+      confirmLabel={t("workspaces.transferOwnership")}
+      pendingLabel={t("workspaces.transferring")}
+      variant="primary"
+      pending={pending}
+      onConfirm={() => (target ? onConfirm(target) : Promise.resolve())}
+    />
   );
 }
+
+const ROLE_BADGE_TONE: Record<WorkspaceRole, string> = {
+  owner: "border-border text-text-secondary",
+  admin: "border-border-subtle text-text-muted",
+  member: "border-border-subtle text-text-muted",
+};
 
 /** Read-only role pill. Owner uses a neutral-but-distinct emphasis; admin /
  *  member stay plain so the strip doesn't read like a status signal. */
@@ -220,9 +189,7 @@ function RoleBadge({ role }: { role: WorkspaceRole }): JSX.Element {
     <span
       className={cn(
         "shrink-0 rounded-(--chip-radius) border-(length:--control-border-width) px-2 py-0.5 text-(length:--text-meta) font-medium",
-        role === "owner"
-          ? "border-border text-text-secondary"
-          : "border-border-subtle text-text-muted",
+        ROLE_BADGE_TONE[role],
       )}
     >
       {roleLabel()[role]}

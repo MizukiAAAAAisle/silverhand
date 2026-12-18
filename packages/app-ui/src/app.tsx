@@ -27,9 +27,16 @@ import { ComputersPeekSidebar } from "@/pages/computer/computer-shell";
 import { SettingsPeekSidebar } from "@/pages/settings/settings-shell";
 import { useResizableWidth } from "@/hooks/use-resizable-width";
 import { useSidebarStyle } from "@/features/conversation-shell/use-sidebar-style";
-import { Titlebar } from "@/components/layout/titlebar";
+import { WindowStrip } from "@/components/layout/window-strip";
+import { AppUpdateEntry } from "@/features/app-update/app-update-entry";
+import { ChangelogReleaseNotice } from "@/features/changelog/changelog-release-notice";
+import { OnboardingAgentDialog } from "@/features/onboarding/onboarding-agent-dialog";
+import { WindowSearchField } from "@/features/search/window-search-field";
 import { TitlebarSearch, type TitlebarSearchNav } from "@/features/search/titlebar-search";
+import { requestOpenSearch } from "@/features/search/search-scope";
 import { NativeTitlebar } from "@/features/app-shell/native-titlebar";
+import { NativeNavRail } from "@/features/app-shell/native-nav-rail";
+import { useNativeOverlayCutouts } from "@/lib/stream-cover-scope";
 import { useAppearance } from "@/features/appearance/use-appearance";
 import {
   isBackendUnreachable,
@@ -56,11 +63,6 @@ import { MeShell } from "@/pages/me/me-shell";
 import { LAST_CHANNEL_KEY, clearPlaceMemory } from "@/features/app-shell/place-memory";
 import { toasterTypedIcons } from "@/lib/toast-icons";
 import { AppUpdateDialog } from "@/features/app-update/app-update-dialog";
-import {
-  hasActionableUpdate,
-  openAppUpdateDialog,
-  useAppUpdateState,
-} from "@/features/app-update/app-update-store";
 import { t } from "@/lib/i18n";
 
 export { LAST_CHANNEL_KEY, clearPlaceMemory };
@@ -205,23 +207,17 @@ export function App({
  * Toast viewport insets (#task:1824 — notifications moved from the bottom-right
  * to the top-right).
  *
- * Top clears `--titlebar-height` instead of sitting on it: the titlebar is a
- * window-DRAG region, and a float parked over it both reads as "on top of the
- * chrome" and hands its own clicks to the window drag unless it opts out
- * (`AppStatusBanner` has to). Starting below the bar avoids that whole class,
- * and top-right of the CONTENT area is what "in-app" means anyway. Right inset
- * matches the titlebar's trailing spacer so the toast's edge lines up with the
- * chrome above it.
+ * Top clears the window strip so a toast never lands on a drag region.
  *
- * `mobileOffset` is spelled out because the main window has no `minWidth`:
- * under 600px sonner swaps to its mobile insets (default 16px all round) and
- * would land back on the titlebar. All four keys are set in both objects —
- * sonner only writes the keys it is given, and its mobile rules compute
+ * `mobileOffset` is spelled out in case a web viewport drops under 600px:
+ * sonner swaps to its mobile insets (default 16px all round) and would land
+ * back on the window strip. All four keys are set in both objects — sonner only
+ * writes the keys it is given, and its mobile rules compute
  * `width: calc(100% - var(--mobile-offset-left) * 2)`, which breaks on an
  * unset var.
  */
 const TOAST_TOP =
-  "calc(var(--titlebar-height) + var(--app-safe-top, env(safe-area-inset-top, 0px)) + 8px)";
+  "calc(var(--window-strip-height) + var(--app-safe-top, env(safe-area-inset-top, 0px)) + 8px)";
 const TOAST_OFFSET = {
   top: TOAST_TOP,
   right: "12px",
@@ -247,7 +243,6 @@ function RegisteredAppShell({
   const hoverCapable = useHoverCapable();
   const signals = useApplicationSignals();
   const { navRailDots } = signals;
-  const appUpdateState = useAppUpdateState();
   const conversation = useConversationShell(signals);
   const viewerAvatarObjectUrl = useViewerAvatarObjectUrl();
   const {
@@ -263,9 +258,11 @@ function RegisteredAppShell({
     resolveNavWorkspaceId,
   } = conversation.app;
   const content = conversation.content;
-  const nativeTitlebar = getPlatform().titlebar;
-  const chromeMode = appSection === "activity" ? "activity" : "chat";
-  const sidebarToggle = hasCollapsibleSidebar(appSection);
+  const platform = getPlatform();
+  const nativeTitlebar = platform.titlebar;
+  useNativeOverlayCutouts(platform.navigation?.setOverlayCutouts);
+  const savedActive = appSection === "chat" && conversation.chat.view === "saved";
+  const sidebarToggle = hasCollapsibleSidebar(appSection) && !savedActive;
 
   // Recent rows carry a preview line, so that style keeps its own, wider width.
   const sidebarStyle = useSidebarStyle();
@@ -295,13 +292,17 @@ function RegisteredAppShell({
 
   return (
     <SidebarLayoutProvider
-      value={{ pane: conversation.chat.workspaceSidebarPane, width: sidebarWidth }}
+      value={{
+        pane: conversation.chat.workspaceSidebarPane,
+        width: sidebarWidth,
+      }}
     >
       <MobileHeaderProvider section={appSection}>
         <div
-          className="app-shell flex h-screen w-screen flex-col overflow-hidden"
+          className="app-shell relative flex h-screen w-screen flex-col overflow-hidden"
+          data-window-strip={compact || nativeTitlebar ? undefined : ""}
           style={{
-            backgroundImage: "var(--app-paper, none)",
+            backgroundImage: "var(--app-paper)",
             backgroundSize: "100vw 100vh",
             backgroundRepeat: "no-repeat",
           }}
@@ -320,101 +321,169 @@ function RegisteredAppShell({
               darkFrame={darkFrame}
             />
           ) : (
-            <Titlebar
-              workspaceArchivedAt={selectedWorkspace?.archived_at ?? null}
-              workspaceSidebarVisible={workspaceSidebarVisible}
-              onToggleWorkspaceSidebar={toggleWorkspaceSidebar}
-              chromeMode={chromeMode}
-              sidebarToggle={sidebarToggle}
-              search={<TitlebarSearch nav={searchNav} />}
-            />
+            <>
+              <WindowStrip
+                sidebarToggle={sidebarToggle}
+                sidebarVisible={workspaceSidebarVisible}
+                onToggleSidebar={toggleWorkspaceSidebar}
+                canGoBack={nav.canGoBack}
+                canGoForward={nav.canGoForward}
+                onGoBack={nav.goBack}
+                onGoForward={nav.goForward}
+                workspaceArchived={selectedWorkspace?.archived_at != null}
+                update={<AppUpdateEntry />}
+                search={<WindowSearchField />}
+              />
+              <TitlebarSearch nav={searchNav} />
+            </>
           )}
           <div
             data-app-frame
             className="relative flex min-w-0 flex-1 overflow-hidden"
             style={{
-              padding: "0 var(--frame-padding, 0) var(--frame-padding, 0)",
-              gap: "var(--frame-padding, 0)",
+              padding: "0 var(--frame-padding) var(--frame-padding)",
+              gap: "var(--frame-padding)",
             }}
           >
-            {!compact && (
-              <NavRail
-                current={appSection}
-                dots={navRailDots}
-                update={
-                  hasActionableUpdate(appUpdateState)
-                    ? { label: t("ui.updateSilverhand"), onClick: openAppUpdateDialog }
-                    : null
-                }
-                onHoverSection={sidebarPeek.hover}
-                onHoverEnd={sidebarPeek.leave}
-                peeking={sidebarPeek.section !== null}
-                onChange={(section) => {
-                  if (section === "chat") {
-                    nav.toChat();
-                  } else if (section === "activity") {
-                    nav.toActivity();
-                  } else if (section === "tasks") {
-                    nav.toTasks();
-                  } else if (
-                    section === "members" ||
-                    section === "settings" ||
-                    section === "computers"
-                  ) {
-                    nav.toUtilitySection(section);
+            {!compact &&
+              (platform.navRail ? (
+                <NativeNavRail
+                  current={appSection}
+                  dots={navRailDots}
+                  saved={{ active: savedActive, onSelect: nav.toChatSaved }}
+                  onOpenSearch={nativeTitlebar ? () => requestOpenSearch() : undefined}
+                  sidebarToggle={
+                    nativeTitlebar && sidebarToggle
+                      ? { shown: workspaceSidebarVisible, onToggle: toggleWorkspaceSidebar }
+                      : null
                   }
-                }}
-              />
-            )}
+                  onChange={(section) => {
+                    if (section === "chat") {
+                      nav.toChat();
+                    } else if (section === "activity") {
+                      nav.toActivity();
+                    } else if (section === "tasks") {
+                      nav.toTasks();
+                    } else if (
+                      section === "members" ||
+                      section === "settings" ||
+                      section === "computers"
+                    ) {
+                      nav.toUtilitySection(section);
+                    }
+                  }}
+                />
+              ) : (
+                <NavRail
+                  current={appSection}
+                  dots={navRailDots}
+                  saved={{ active: savedActive, onSelect: nav.toChatSaved }}
+                  onHoverSection={sidebarPeek.hover}
+                  onHoverEnd={sidebarPeek.leave}
+                  peeking={sidebarPeek.section !== null}
+                  onChange={(section) => {
+                    if (section === "chat") {
+                      nav.toChat();
+                    } else if (section === "activity") {
+                      nav.toActivity();
+                    } else if (section === "tasks") {
+                      nav.toTasks();
+                    } else if (
+                      section === "members" ||
+                      section === "settings" ||
+                      section === "computers"
+                    ) {
+                      nav.toUtilitySection(section);
+                    }
+                  }}
+                />
+              ))}
             <div
               data-section-sheet=""
               className="flex min-w-0 flex-1"
               style={{ gap: "var(--pane-gap)" }}
             >
               <PageStack>
-                <>
-                  {deferredSection === "me" && (
-                    <SectionLayer visible={appSection !== "chat"}>
-                      <MobileHeaderScope section="me">
-                        <MeShell />
-                      </MobileHeaderScope>
-                    </SectionLayer>
-                  )}
-                  {deferredSection === "settings" && (
-                    <SectionLayer visible={appSection !== "chat"}>
-                      <MobileHeaderScope section="settings">
-                        <SettingsShell />
-                      </MobileHeaderScope>
-                    </SectionLayer>
-                  )}
-                  <MobileHeaderScope section="tasks">
-                    <TaskShell
-                      mounted={deferredSection === "tasks"}
-                      visible={appSection !== "chat"}
-                      onJump={handleJumpToMessage}
-                    />
-                  </MobileHeaderScope>
-                  <MobileHeaderScope section="members">
-                    <AgentShell
-                      mounted={deferredSection === "members"}
-                      visible={appSection !== "chat"}
-                      onMessageAgent={handleMessageAgent}
-                      onOpenConversation={openAgentConversation}
-                    />
-                  </MobileHeaderScope>
-                  <MobileHeaderScope section="computers">
-                    <ComputerShell
-                      mounted={deferredSection === "computers"}
-                      visible={appSection !== "chat"}
-                    />
-                  </MobileHeaderScope>
-                  <MobileHeaderScope section="activity">
-                    <ActivityShell model={conversation.activity} content={content} />
-                  </MobileHeaderScope>
-                  <MobileHeaderScope section="chat">
-                    <ChatShell model={conversation.chat} content={content} />
-                  </MobileHeaderScope>
-                </>
+                {compact ? (
+                  appSection === "me" ? (
+                    <MobileHeaderScope section="me">
+                      <MeShell />
+                    </MobileHeaderScope>
+                  ) : appSection === "settings" ? (
+                    <MobileHeaderScope section="settings">
+                      <SettingsShell />
+                    </MobileHeaderScope>
+                  ) : appSection === "tasks" ? (
+                    <MobileHeaderScope section="tasks">
+                      <TaskShell mounted visible onJump={handleJumpToMessage} />
+                    </MobileHeaderScope>
+                  ) : appSection === "members" ? (
+                    <MobileHeaderScope section="members">
+                      <AgentShell
+                        mounted
+                        visible
+                        onMessageAgent={handleMessageAgent}
+                        onOpenConversation={openAgentConversation}
+                      />
+                    </MobileHeaderScope>
+                  ) : appSection === "computers" ? (
+                    <MobileHeaderScope section="computers">
+                      <ComputerShell mounted visible />
+                    </MobileHeaderScope>
+                  ) : appSection === "activity" ? (
+                    <MobileHeaderScope section="activity">
+                      <ActivityShell model={conversation.activity} content={content} />
+                    </MobileHeaderScope>
+                  ) : (
+                    <MobileHeaderScope section="chat">
+                      <ChatShell model={conversation.chat} content={content} />
+                    </MobileHeaderScope>
+                  )
+                ) : (
+                  <>
+                    {deferredSection === "me" && (
+                      <SectionLayer visible={appSection !== "chat"}>
+                        <MobileHeaderScope section="me">
+                          <MeShell />
+                        </MobileHeaderScope>
+                      </SectionLayer>
+                    )}
+                    {deferredSection === "settings" && (
+                      <SectionLayer visible={appSection !== "chat"}>
+                        <MobileHeaderScope section="settings">
+                          <SettingsShell />
+                        </MobileHeaderScope>
+                      </SectionLayer>
+                    )}
+                    <MobileHeaderScope section="tasks">
+                      <TaskShell
+                        mounted={deferredSection === "tasks"}
+                        visible={appSection !== "chat"}
+                        onJump={handleJumpToMessage}
+                      />
+                    </MobileHeaderScope>
+                    <MobileHeaderScope section="members">
+                      <AgentShell
+                        mounted={deferredSection === "members"}
+                        visible={appSection !== "chat"}
+                        onMessageAgent={handleMessageAgent}
+                        onOpenConversation={openAgentConversation}
+                      />
+                    </MobileHeaderScope>
+                    <MobileHeaderScope section="computers">
+                      <ComputerShell
+                        mounted={deferredSection === "computers"}
+                        visible={appSection !== "chat"}
+                      />
+                    </MobileHeaderScope>
+                    <MobileHeaderScope section="activity">
+                      <ActivityShell model={conversation.activity} content={content} />
+                    </MobileHeaderScope>
+                    <MobileHeaderScope section="chat">
+                      <ChatShell model={conversation.chat} content={content} />
+                    </MobileHeaderScope>
+                  </>
+                )}
               </PageStack>
             </div>
             <SidebarPeekLayer peek={sidebarPeek}>
@@ -445,15 +514,21 @@ function RegisteredAppShell({
            * lib/toast-icons authority; only sonner's typed levels have map slots
            * here — neutral `toast()` calls pass their own icon from the same
            * table. */}
-          <Toaster
-            position="top-right"
-            theme={toasterTheme}
-            icons={toasterTypedIcons}
-            offset={TOAST_OFFSET}
-            mobileOffset={TOAST_MOBILE_OFFSET}
-          />
+          {!platform.toast ? (
+            <Toaster
+              position="top-right"
+              theme={toasterTheme}
+              icons={toasterTypedIcons}
+              offset={TOAST_OFFSET}
+              mobileOffset={TOAST_MOBILE_OFFSET}
+            />
+          ) : null}
 
           <AppStatusBanner />
+
+          <ChangelogReleaseNotice />
+
+          <OnboardingAgentDialog />
 
           <ShutdownOverlay />
 

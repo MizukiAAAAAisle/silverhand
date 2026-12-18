@@ -24,8 +24,7 @@ use silverhand_backend_core::{
         claim::ClaimLocalComputer,
         environment::{OsEntropy, SystemClock},
         invite::CreateHostInvite,
-        revoke::RevokeComputer,
-        rotation::{RotateConnectToken, RotateHostToken, RotateHostTokenThroughDaemon},
+        rotation::RotateConnectToken,
     },
     identity_access::access::{EnrollmentClock, unix_millis},
     identity_access::auth::{
@@ -62,7 +61,8 @@ use silverhand_backend_server::{
             attachment::{
                 self, FirstSendAttachmentStore, HostAttachmentEnvironment,
                 agent_attachment_download_router, agent_attachment_locate_router,
-                agent_attachment_update_router, agent_attachment_upload_router,
+                agent_attachment_update_router_with_limit,
+                agent_attachment_upload_router_with_limit,
             },
             attention_preference, attention_projection, channel_directory, channel_lifecycle,
             conversation_agent_activity, conversation_agent_directory, conversation_agent_runtime,
@@ -104,7 +104,9 @@ use silverhand_backend_server::{
         self, agent_clear_session, agent_presence, agent_runtime_state, agent_runtime_switch,
         agent_stop, availability,
         host_agent_background::{
-            agent_deletion_resumer::AgentDeletionResumer, presence_grace_timer::PresenceGraceTimers,
+            agent_deletion_resumer::AgentDeletionResumer,
+            idle_runtime_reaper::{IdleRuntimeReaper, IdleRuntimeReaperConfig},
+            presence_grace_timer::PresenceGraceTimers,
         },
         host_control::management::{self},
         host_control::runtime_availability::DataPlaneRuntimeAvailabilityProbe,
@@ -255,6 +257,10 @@ const BOOTSTRAP_TOKEN_PATH_ENV: &str = "SILVERHAND_BOOTSTRAP_TOKEN_PATH";
 /// anything but its echo. Unset (or blank) means no startup frame is emitted (a bare
 /// `cargo run` / standalone launch has no launcher awaiting a frame).
 const STARTUP_GENERATION_ENV: &str = "SILVERHAND_STARTUP_GENERATION";
+/// Optional. Maximum allowed byte size per uploaded attachment. Defaults to 20 MiB.
+/// Advertised by `/api/server/info` so Desktop and iOS clients pre-check against the
+/// server's active policy.
+const MAX_ATTACHMENT_BYTES_ENV: &str = "SILVERHAND_MAX_ATTACHMENT_BYTES";
 #[cfg(test)]
 const MIGRATION_STEPS: &str = env!("SILVERHAND_MIGRATION_STEPS");
 
@@ -290,6 +296,8 @@ pub struct AppConfig {
     startup_generation: Option<String>,
     /// SMTP delivery for password recovery; `None` disables recovery.
     mail: Option<foundation::mail::MailConfig>,
+    /// Maximum allowed byte size per uploaded attachment, advertised by `/api/server/info`.
+    max_attachment_bytes: usize,
 }
 
 impl AppConfig {
@@ -358,6 +366,7 @@ impl AppConfig {
             bootstrap_token_path,
             startup_generation,
             mail: None,
+            max_attachment_bytes: attachment::DEFAULT_MAX_ATTACHMENT_BYTES,
         })
     }
 
@@ -414,6 +423,8 @@ impl AppConfig {
             env::var("SILVERHAND_CONSOLE_TOKEN").ok().as_deref(),
             deployment_profile == DeploymentProfile::RemoteOnly,
         )?;
+        let max_attachment_bytes =
+            parse_max_attachment_bytes(env::var(MAX_ATTACHMENT_BYTES_ENV).ok().as_deref())?;
         Self::new(
             database_path,
             blobs_root,
@@ -430,6 +441,7 @@ impl AppConfig {
             config.metrics_listen = metrics_listen;
             config.console_token_hash = console_token_hash;
             config.mail = mail;
+            config.max_attachment_bytes = max_attachment_bytes;
             config.with_schema_upgrade(allow_schema_upgrade)
         })
     }
@@ -445,6 +457,16 @@ impl AppConfig {
     pub fn with_schema_upgrade(mut self, allow: bool) -> Self {
         self.allow_schema_upgrade = allow;
         self
+    }
+
+    pub fn with_max_attachment_bytes(mut self, bytes: usize) -> Result<Self, ConfigError> {
+        validate_max_attachment_bytes(bytes)?;
+        self.max_attachment_bytes = bytes;
+        Ok(self)
+    }
+
+    pub fn max_attachment_bytes(&self) -> usize {
+        self.max_attachment_bytes
     }
 
     pub fn listen_addr(&self) -> SocketAddr {
@@ -521,6 +543,25 @@ fn parse_signup_enabled(
     }
 }
 
+fn validate_max_attachment_bytes(bytes: usize) -> Result<usize, ConfigError> {
+    if !(attachment::MIN_MAX_ATTACHMENT_BYTES..=attachment::MAX_CONFIGURABLE_ATTACHMENT_BYTES)
+        .contains(&bytes)
+    {
+        return Err(ConfigError::InvalidMaxAttachmentBytes(bytes.to_string()));
+    }
+    Ok(bytes)
+}
+
+fn parse_max_attachment_bytes(raw: Option<&str>) -> Result<usize, ConfigError> {
+    let Some(value) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(attachment::DEFAULT_MAX_ATTACHMENT_BYTES);
+    };
+    let parsed = value
+        .parse::<usize>()
+        .map_err(|_| ConfigError::InvalidMaxAttachmentBytes(value.to_owned()))?;
+    validate_max_attachment_bytes(parsed)
+}
+
 #[derive(Debug, Error)]
 pub enum ConfigError {
     #[error("SILVERHAND_METRICS_LISTEN must be a loopback IP socket address")]
@@ -554,6 +595,8 @@ pub enum ConfigError {
     InvalidDisableSignup(String),
     #[error("SILVERHAND_MIGRATE {0:?} must be 0 or 1")]
     InvalidMigrationPermission(String),
+    #[error("SILVERHAND_MAX_ATTACHMENT_BYTES {0:?} must be an integer between 1024 and 536870912")]
+    InvalidMaxAttachmentBytes(String),
     #[error(transparent)]
     Mail(foundation::mail::MailConfigError),
 }
@@ -626,6 +669,7 @@ type ProductionAgentDeletionResumer = AgentDeletionResumer<
 
 pub struct PreparedApp {
     activity_retention: application_orchestration::activity_retention::ActivityRetention,
+    idle_runtime_reaper: IdleRuntimeReaper,
     pub router: Router,
     /// The live boot facts the `/readyz` router reads. Carried out of bound-listener
     /// finalization so [`serve`] can mark `listen_ready` as a witnessed consequence of
@@ -686,6 +730,7 @@ pub struct PreparedApp {
 impl PreparedApp {
     pub async fn close_connections(&self) {
         self.activity_retention.close().await;
+        self.idle_runtime_reaper.close().await;
         // The resumer stops scheduling FIRST, synchronously, while the daemon controller
         // and the SQLite owner it holds are both still alive — a stopped worker cannot
         // start a new attempt during the transport teardown below.
@@ -896,6 +941,7 @@ where
 {
     let PreparedApp {
         activity_retention,
+        idle_runtime_reaper,
         router,
         boot,
         event_controller,
@@ -940,6 +986,7 @@ where
         // cleanup tail). Transports/aftermath were composed but not driven; closing them
         // is the correct teardown.
         activity_retention.close().await;
+        idle_runtime_reaper.close().await;
         deletion_resumer.close();
         create_aftermath.close().await;
         shut_down_transports(&event_controller, &daemon_controller, &presence_timers).await;
@@ -976,6 +1023,7 @@ where
             // daemon controller and its SQLite owner are both still alive — so no attempt
             // can be started during the transport teardown that follows.
             activity_retention.close().await;
+            idle_runtime_reaper.close().await;
         deletion_resumer.close();
             // #2234 CP6: the create-aftermath boundary closes alongside it — same window,
             // ahead of transport teardown — cancelling any in-flight leg and awaiting its
@@ -1000,6 +1048,7 @@ where
     // arm tore down. Idempotent, so it is a safe no-op if any other entry point already
     // closed the shared instance.
     activity_retention.close().await;
+    idle_runtime_reaper.close().await;
     cli_audit_sink.close().await;
     // #2254/#2257: the agent-chat audit sink drains on the SAME last-step footing —
     // idempotent.
@@ -1070,3 +1119,77 @@ pub fn describe(error: &(dyn Error + 'static)) -> String {
 #[cfg(test)]
 #[path = "../../backend-sqlite/tests/support/current_schema_snapshot.rs"]
 mod current_schema;
+
+#[cfg(test)]
+mod max_attachment_config_tests {
+    use super::*;
+
+    #[test]
+    fn parse_max_attachment_bytes_defaults_and_accepts_bounds() {
+        assert_eq!(
+            parse_max_attachment_bytes(None).unwrap(),
+            attachment::DEFAULT_MAX_ATTACHMENT_BYTES
+        );
+        assert_eq!(
+            parse_max_attachment_bytes(Some("")).unwrap(),
+            attachment::DEFAULT_MAX_ATTACHMENT_BYTES
+        );
+        assert_eq!(
+            parse_max_attachment_bytes(Some("   ")).unwrap(),
+            attachment::DEFAULT_MAX_ATTACHMENT_BYTES
+        );
+        assert_eq!(
+            parse_max_attachment_bytes(Some("1024")).unwrap(),
+            attachment::MIN_MAX_ATTACHMENT_BYTES
+        );
+        assert_eq!(
+            parse_max_attachment_bytes(Some(" 536870912 ")).unwrap(),
+            attachment::MAX_CONFIGURABLE_ATTACHMENT_BYTES
+        );
+    }
+
+    #[test]
+    fn parse_and_validate_max_attachment_bytes_reject_out_of_range_and_non_integers() {
+        for invalid in ["0", "1023", "536870913", "-1", "20mb", "abc"] {
+            assert!(
+                matches!(
+                    parse_max_attachment_bytes(Some(invalid)),
+                    Err(ConfigError::InvalidMaxAttachmentBytes(_))
+                ),
+                "expected rejection for {invalid:?}"
+            );
+        }
+        assert!(matches!(
+            validate_max_attachment_bytes(attachment::MIN_MAX_ATTACHMENT_BYTES - 1),
+            Err(ConfigError::InvalidMaxAttachmentBytes(_))
+        ));
+        assert!(matches!(
+            validate_max_attachment_bytes(attachment::MAX_CONFIGURABLE_ATTACHMENT_BYTES + 1),
+            Err(ConfigError::InvalidMaxAttachmentBytes(_))
+        ));
+        // Outer request ceiling never drops below 16 MiB even for a tiny configured limit.
+        assert_eq!(
+            attachment::request_body_ceiling_bytes(attachment::MIN_MAX_ATTACHMENT_BYTES),
+            attachment::MIN_REQUEST_BODY_CEILING_BYTES
+        );
+        // Default 20 MiB caps in-memory first-send multipart at 128 MiB + overhead (fits 6 × 20 MiB).
+        assert_eq!(
+            attachment::first_send_body_bytes(attachment::DEFAULT_MAX_ATTACHMENT_BYTES),
+            attachment::FIRST_SEND_TOTAL_PAYLOAD_CAP_BYTES + 1024 * 1024
+        );
+        assert_eq!(
+            attachment::request_body_ceiling_bytes(attachment::DEFAULT_MAX_ATTACHMENT_BYTES),
+            attachment::FIRST_SEND_TOTAL_PAYLOAD_CAP_BYTES + 1024 * 1024
+        );
+        // Max configurable 512 MiB still fits a single full-size file on first-send
+        // without scaling up to 20 × 512 MiB (10 GiB).
+        assert_eq!(
+            attachment::first_send_body_bytes(attachment::MAX_CONFIGURABLE_ATTACHMENT_BYTES),
+            attachment::multipart_envelope_bytes(attachment::MAX_CONFIGURABLE_ATTACHMENT_BYTES)
+        );
+        assert_eq!(
+            attachment::request_body_ceiling_bytes(attachment::MAX_CONFIGURABLE_ATTACHMENT_BYTES),
+            attachment::multipart_envelope_bytes(attachment::MAX_CONFIGURABLE_ATTACHMENT_BYTES)
+        );
+    }
+}

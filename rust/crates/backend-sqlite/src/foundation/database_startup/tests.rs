@@ -38,7 +38,7 @@ async fn snapshot(
     db: &mut SqliteConnection,
     omit_retired_preferences: bool,
 ) -> Vec<(String, Vec<String>)> {
-    let tables: Vec<String> = sqlx::query_scalar("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('_migrations','avatar_designs','password_recovery_state','agent_runtime_credentials','message_options','agent_env_vars') ORDER BY name").fetch_all(&mut *db).await.unwrap();
+    let tables: Vec<String> = sqlx::query_scalar("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT GLOB 'message_search_*' AND name NOT IN ('_migrations','avatar_designs','password_recovery_state','agent_runtime_credentials','message_options','agent_env_vars','direct_pair_hidden') ORDER BY name").fetch_all(&mut *db).await.unwrap();
     let mut result = vec![];
     for table in tables {
         let columns: Vec<String> =
@@ -58,7 +58,10 @@ async fn snapshot(
             // maps fast_mode onto service_tier, checked likewise.
             .filter(|c| {
                 (table != "messages"
-                    || !matches!(c.as_str(), "client_message_id" | "client_request_json"))
+                    || !matches!(
+                        c.as_str(),
+                        "client_message_id" | "client_request_json" | "quote_message_id"
+                    ))
                     && (table != "users" || c.as_str() != "embedded_profile_pending")
                     && (table != "conversations"
                         || !matches!(c.as_str(), "status" | "closed_at" | "close_summary"))
@@ -1001,5 +1004,58 @@ async fn agent_env_vars_upgrade_adds_table_with_cascade_and_uniqueness() {
         .await
         .unwrap();
     assert_eq!(left, 0);
+    db.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn purge_revoked_hosts_migration_removes_revoked_hosts_and_their_agents() {
+    let root = isolated();
+    let path = root.path().join("data/database.sqlite");
+    fs::create_dir(path.parent().unwrap()).unwrap();
+    let mut previous = plan();
+    previous.steps.retain(|s| s.version <= 109);
+    let mut db = connect(&path).await;
+    prepare_connected(&mut db, &path, true, &previous)
+        .await
+        .unwrap();
+    db.execute(sqlx::raw_sql(
+        "INSERT INTO users(id,name,display_name,created_at,updated_at) VALUES('u1','u1','U1',1,1);
+         INSERT INTO hosts(id,name,kind,created_at,user_id,provisioning_source,revoked_at)
+         VALUES ('h-active','active','local',1,'u1','app_install',NULL),
+                ('h-revoked-empty','revoked-empty','local',2,'u1','app_install',100),
+                ('h-revoked-with-agent','revoked-agent','local',3,'u1','app_install',200);
+         INSERT INTO host_credentials(id,host_id,token_hash,kind,revoked_at)
+         VALUES ('cred-active','h-active','hash-a','long_lived',NULL),
+                ('cred-revoked','h-revoked-with-agent','hash-r','long_lived',200);
+         INSERT INTO agents(id,name,display_name,runtime,host_id,created_by_user_id,materialization_status,created_at,updated_at)
+         VALUES ('a-active','a-active','Active','claude','h-active','u1','active',1,1),
+                ('a-revoked','a-revoked','Revoked','claude','h-revoked-with-agent','u1','active',2,2);",
+    ))
+    .await
+    .unwrap();
+    db.close().await.unwrap();
+
+    let prep = prepare_database(&path, true).await.unwrap();
+    assert!(prep.applied_steps.contains(&110));
+
+    let mut db = connect(&path).await;
+    let remaining_hosts: Vec<String> = sqlx::query_scalar("SELECT id FROM hosts ORDER BY id")
+        .fetch_all(&mut db)
+        .await
+        .unwrap();
+    assert_eq!(remaining_hosts, vec!["h-active"]);
+
+    let remaining_agents: Vec<String> = sqlx::query_scalar("SELECT id FROM agents ORDER BY id")
+        .fetch_all(&mut db)
+        .await
+        .unwrap();
+    assert_eq!(remaining_agents, vec!["a-active"]);
+
+    let remaining_creds: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM host_credentials ORDER BY id")
+            .fetch_all(&mut db)
+            .await
+            .unwrap();
+    assert_eq!(remaining_creds, vec!["cred-active"]);
     db.close().await.unwrap();
 }

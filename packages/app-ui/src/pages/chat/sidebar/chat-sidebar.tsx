@@ -3,10 +3,9 @@ import { Brandmark } from "@/components/brand/brandmark";
 import { iconMarkup, nativeActionGroups, useNativeBar } from "@/components/layout/native-page-bar";
 import { SidebarRowsSkeleton } from "@/components/layout/sidebar-skeleton";
 import type { DirectMessageTarget } from "@/features/direct-pairs/target";
-import { memo, useMemo, type ReactNode } from "react";
-import { BookmarkIcon, PlusIcon, SearchIcon } from "@/icons";
+import { Fragment, memo, useMemo } from "react";
+import { BookmarkIcon, FilterIcon, PlusIcon, SearchIcon } from "@/icons";
 import type { AgentDto } from "@silverhand/shared";
-import { cn } from "@/lib/cn";
 import { Button } from "@/components/ui/button";
 import {
   useAgentAvatarObjectUrls,
@@ -20,20 +19,31 @@ import { WorkspaceBranch, type WorkspaceItem } from "./workspaces-panel";
 import { FavoritesGroup } from "./favorites-panel";
 import { DirectMessagesGroup } from "./direct-messages-panel";
 import { useStarMembership } from "@/features/workspaces/favorites";
-import { OUTER_GLYPH_INSET, sidebarRowStateClass } from "../../../components/layout/sidebar-shared";
 import {
   partitionRailWorkspaces,
   type SelectedConversation,
 } from "@/features/workspaces/home-grouping";
-import { Sidebar } from "../../../components/layout/sidebar";
+import { Sidebar, SidebarHeaderButton } from "../../../components/layout/sidebar";
 import { useSidebarStyle } from "@/features/conversation-shell/use-sidebar-style";
+import {
+  setSidebarUnreadOnly,
+  toggleSidebarUnreadOnly,
+  useSidebarUnreadOnly,
+} from "../model/use-sidebar-unread-filter";
 import { RecentList } from "./recent-list";
+import { UnreadEmptyState } from "./unread-empty-state";
+import { OnboardingSidebarDock } from "@/features/onboarding/onboarding-sidebar-dock";
+import { NativeChatList, useNativeChatList } from "./native-chat-list";
 import { t } from "@/lib/i18n";
 
 interface ChatSidebarProps {
   fill?: boolean;
+  /** Docked sidebar inside ChatShell (hover peek leaves this false). */
+  native?: boolean;
   workspaces: WorkspaceItem[];
   workspacesLoading: boolean;
+  /** True when at least one unmuted workspace or direct pair has loud unread. */
+  hasLoudUnread: boolean;
   /** Owner agents supply agent-space avatars. */
   agentsById?: ReadonlyMap<string, AgentDto>;
   /** The workspace the primary pane is in. Since #task:1889 it never highlights
@@ -66,16 +76,10 @@ interface ChatSidebarProps {
    *  (remembered pane restore included), STARRED never a second nav model. */
   onSelectConversation: (workspaceId: string, conversationId: string) => void;
   onCreateWorkspace: () => void;
-  /** When true, the Saved view is the active main view — channel rows
-   *  appear unselected and the Saved entry highlights instead. */
-  savedActive: boolean;
+  /** Compact mobile Chats native bar Saved entry. */
   onSelectSaved: () => void;
   /** Compact mobile Chats native bar Search entry. */
   onSelectSearch: () => void;
-  /** Live count from the saved-messages query cache. Pass undefined
-   *  on first paint (before the query resolves) so the badge stays
-   *  hidden instead of flashing 0. */
-  savedCount: number | undefined;
   /** Open a reply inside its thread — the Recent list's rows can lead there. */
   onOpenThread: (target: {
     workspaceId: string | null;
@@ -140,6 +144,11 @@ export const ChatSidebar = memo(function ChatSidebar(props: ChatSidebarProps): J
 
   const readingPosition = useListReadingPosition("chat-list");
   const style = useSidebarStyle();
+  const unreadOnlyStore = useSidebarUnreadOnly();
+  // Compact `fill` layouts omit the desktop sidebar title header, so only apply
+  // the filter where its toggle button is visible.
+  const unreadOnly = !props.fill && unreadOnlyStore;
+  const clearUnreadFilter = () => setSidebarUnreadOnly(false);
   // The compact list is the Chats root, titled like the other Tab roots. Its
   // bar takes the list's entries too, each in reach rather than behind a menu:
   // Search and Saved in one capsule, New project in its own.
@@ -180,10 +189,75 @@ export const ChatSidebar = memo(function ChatSidebar(props: ChatSidebarProps): J
     ],
   );
   const native = useNativeBar(props.fill ? chatsBar : null, chatsBarHandlers);
+  const nativeList = useNativeChatList(
+    props.fill ? (props.native ?? true) && native.active : props.native,
+  );
+
+  if (nativeList) {
+    if (!props.fill) {
+      return (
+        <NativeChatList
+          docked
+          selectedConversationId={props.selectedChannelId}
+          onCreateWorkspace={props.onCreateWorkspace}
+          style={style}
+          workspaces={props.workspaces}
+          workspacesLoading={props.workspacesLoading}
+          agentsById={props.agentsById}
+          onSelectChannel={props.onSelectChannel}
+          onSelectConversation={props.onSelectConversation}
+          onSelectDirectPair={props.onSelectDirectPair}
+          onOpenThread={props.onOpenThread}
+          onCreateChannel={props.onCreateChannel}
+          onOpenWorkspaceSettings={props.onOpenWorkspaceSettings}
+        />
+      );
+    }
+
+    return (
+      <Sidebar
+        name="workspaces"
+        fill
+        width="var(--sidebar-width)"
+        sidebar={
+          <>
+            {native.clearance}
+            <NativeChatList
+              style={style}
+              workspaces={props.workspaces}
+              workspacesLoading={props.workspacesLoading}
+              agentsById={props.agentsById}
+              onSelectChannel={props.onSelectChannel}
+              onSelectConversation={props.onSelectConversation}
+              onSelectDirectPair={props.onSelectDirectPair}
+              onOpenThread={props.onOpenThread}
+              onCreateChannel={props.onCreateChannel}
+              onOpenWorkspaceSettings={props.onOpenWorkspaceSettings}
+            />
+          </>
+        }
+      />
+    );
+  }
 
   return (
     <Sidebar
       name="workspaces"
+      title={t("ui.section.chat")}
+      actions={
+        <>
+          <SidebarHeaderButton
+            label={t("chat.unreadOnly")}
+            active={unreadOnly}
+            onClick={toggleSidebarUnreadOnly}
+          >
+            <FilterIcon className="size-3.5" />
+          </SidebarHeaderButton>
+          <SidebarHeaderButton label={t("chat.newProject")} onClick={props.onCreateWorkspace}>
+            <PlusIcon className="size-4" />
+          </SidebarHeaderButton>
+        </>
+      }
       fill={props.fill}
       width="var(--sidebar-width)"
       sidebar={
@@ -194,6 +268,28 @@ export const ChatSidebar = memo(function ChatSidebar(props: ChatSidebarProps): J
             <header className="chat-sidebar-brand hidden h-14 shrink-0 items-center gap-2 px-2 text-text-primary">
               <Brandmark className="size-7 shrink-0" />
               <h1 className="text-xl font-bold">silverhand</h1>
+              {/* Compact web (Android) mirror of the iOS native bar: Search and
+                  Saved share one capsule, New project keeps its own. */}
+              {props.fill ? (
+                <div className="ms-auto flex shrink-0 items-center gap-1.5">
+                  <div className="flex items-center rounded-full border border-border-subtle bg-bg-floating/60 p-0.5">
+                    <SidebarHeaderButton label={t("common.search")} onClick={props.onSelectSearch}>
+                      <SearchIcon className="size-4" />
+                    </SidebarHeaderButton>
+                    <SidebarHeaderButton label={t("chat.saved")} onClick={props.onSelectSaved}>
+                      <BookmarkIcon className="size-4" />
+                    </SidebarHeaderButton>
+                  </div>
+                  <div className="flex items-center rounded-full border border-border-subtle bg-bg-floating/60 p-0.5">
+                    <SidebarHeaderButton
+                      label={t("chat.newProject")}
+                      onClick={props.onCreateWorkspace}
+                    >
+                      <PlusIcon className="size-4" />
+                    </SidebarHeaderButton>
+                  </div>
+                </div>
+              ) : null}
             </header>
           )}
           <nav
@@ -202,64 +298,59 @@ export const ChatSidebar = memo(function ChatSidebar(props: ChatSidebarProps): J
             className="scrollbar-hide flex min-h-0 flex-1 flex-col overflow-y-auto pb-1"
           >
             {style === "recent" ? (
+              <RecentList
+                workspaces={props.workspaces}
+                selectedConversationId={props.selectedChannelId}
+                unreadOnly={unreadOnly}
+                onShowAll={clearUnreadFilter}
+                onSelectChannel={props.onSelectChannel}
+                onSelectDirectPair={props.onSelectDirectPair}
+                onOpenThread={props.onOpenThread}
+                onCreateChannel={props.onCreateChannel}
+                onOpenWorkspaceSettings={props.onOpenWorkspaceSettings}
+                agentsById={props.agentsById}
+                ownerAgentAvatarUrls={ownerAgentAvatarUrls}
+              />
+            ) : unreadOnly ? (
               <>
-                <RecentList
-                  workspaces={props.workspaces}
-                  selectedConversationId={props.selectedChannelId}
-                  onSelectChannel={props.onSelectChannel}
-                  onSelectDirectPair={props.onSelectDirectPair}
-                  onOpenThread={props.onOpenThread}
-                  onCreateChannel={props.onCreateChannel}
-                  onOpenWorkspaceSettings={props.onOpenWorkspaceSettings}
-                  agentsById={props.agentsById}
-                  ownerAgentAvatarUrls={ownerAgentAvatarUrls}
-                  actions={
-                    native.active ? null : (
-                      <RecentActions
-                        onSelectSearch={props.fill ? props.onSelectSearch : undefined}
-                        savedActive={props.savedActive}
-                        onSelectSaved={props.onSelectSaved}
-                        savedCount={props.savedCount}
+                {branches.map((branch) => (
+                  <Fragment key={branch.id}>
+                    {branch.kind === "starred" ? (
+                      <FavoritesGroup
+                        selectedChannelId={props.selectedChannelId}
+                        watchWorkspaceIds={watchWorkspaceIds}
+                        unreadOnly
+                        onSelectConversation={props.onSelectConversation}
+                        onSelectDirectPair={props.onSelectDirectPair}
                       />
-                    )
-                  }
-                />
+                    ) : branch.kind === "direct-messages" ? (
+                      <DirectMessagesGroup
+                        selectedChannelId={props.selectedChannelId}
+                        unreadOnly
+                        onSelectDirectPair={props.onSelectDirectPair}
+                        draftTarget={props.directDraftTarget}
+                        onSelectDirectDraft={props.onSelectDirectDraft}
+                      />
+                    ) : branch.kind === "workspace" ? (
+                      <WorkspaceBranch
+                        workspace={branch.workspace}
+                        ctx={workspaceContext}
+                        unreadOnly
+                      />
+                    ) : null}
+                  </Fragment>
+                ))}
+                {!props.workspacesLoading && !props.hasLoudUnread ? (
+                  <UnreadEmptyState
+                    hasSelectedRow={
+                      props.selectedChannelId !== null || props.directDraftTarget !== null
+                    }
+                    onShowAll={clearUnreadFilter}
+                  />
+                ) : null}
               </>
             ) : (
               <>
-                {native.active ? null : <TouchEntryRow {...props} />}
-                {native.active ? null : (
-                  <div data-sidebar-entry-list className="mb-3 space-y-1">
-                    {props.fill ? (
-                      <SidebarNavigationButton onClick={props.onSelectSearch} active={false}>
-                        <SearchIcon className="size-4" />
-                        <span>{t("common.search")}</span>
-                      </SidebarNavigationButton>
-                    ) : null}
-
-                    <SidebarNavigationButton
-                      onClick={props.onSelectSaved}
-                      active={props.savedActive}
-                    >
-                      <BookmarkIcon
-                        className={cn("size-4", props.savedActive ? "fill-current" : "")}
-                      />
-                      <span>{t("chat.saved")}</span>
-                      {props.savedCount !== undefined && props.savedCount > 0 ? (
-                        <span
-                          data-sidebar-count
-                          className={cn(
-                            "text-[10px] tabular-nums",
-                            props.savedActive ? "text-text-nav-selected/70" : "text-text-muted",
-                          )}
-                        >
-                          {props.savedCount}
-                        </span>
-                      ) : null}
-                    </SidebarNavigationButton>
-                  </div>
-                )}
-
                 <SortableGroup ids={branches.map((branch) => branch.id)} onReorder={reorder}>
                   {branches.map((branch) => (
                     <SortableSidebarBranch
@@ -292,10 +383,10 @@ export const ChatSidebar = memo(function ChatSidebar(props: ChatSidebarProps): J
                 ) : null}
               </>
             )}
-            {native.active ? null : (
+            {native.active || !props.fill ? null : (
               <div
                 data-sidebar-cta-slot
-                className="sticky bottom-0 mt-auto shrink-0 bg-(--pane-bg,var(--bg-base)) px-1 pt-2"
+                className="sticky bottom-0 mt-auto shrink-0 bg-(--pane-bg) px-1 pt-2"
               >
                 <Button
                   type="button"
@@ -310,100 +401,12 @@ export const ChatSidebar = memo(function ChatSidebar(props: ChatSidebarProps): J
               </div>
             )}
           </nav>
+          <OnboardingSidebarDock
+            visible={!props.fill && !native.active}
+            defaultExpanded={props.selectedChannelId !== null || props.directDraftTarget !== null}
+          />
         </>
       }
     />
   );
 });
-
-/** Saved sits directly at the trailing end of the Recent filter row; compact
- *  layouts without a native bar (Android / compact web) also keep a direct
- *  Search icon beside it because TitlebarSearch is wide-only. */
-function RecentActions(props: {
-  onSelectSearch?: () => void;
-  savedActive: boolean;
-  onSelectSaved: () => void;
-  savedCount: number | undefined;
-}): JSX.Element {
-  const savedLabel =
-    props.savedCount !== undefined && props.savedCount > 0
-      ? `${t("chat.saved")} (${props.savedCount})`
-      : t("chat.saved");
-
-  return (
-    <div className="flex shrink-0 items-center">
-      {props.onSelectSearch ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label={t("common.search")}
-          title={t("common.search")}
-          onClick={props.onSelectSearch}
-        >
-          <SearchIcon className="size-4" />
-        </Button>
-      ) : null}
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        aria-label={savedLabel}
-        title={savedLabel}
-        onClick={props.onSelectSaved}
-        className={cn(props.savedActive && "bg-bg-hover text-text-primary")}
-      >
-        <BookmarkIcon className={cn("size-4", props.savedActive && "fill-current")} />
-      </Button>
-    </div>
-  );
-}
-
-interface SidebarNavigationButtonProps {
-  active: boolean | undefined;
-  onClick: () => void;
-  children: ReactNode;
-}
-
-/**
- * The open iPhone Duo (which carries Search on its vertical native bar) shows
- * Saved and Archived in one glass capsule at the top of the sidebar. Only
- * vertical-bar.css shows it, in place of the list of entries.
- */
-function TouchEntryRow(props: ChatSidebarProps): JSX.Element {
-  return (
-    <div data-sidebar-entries className="mb-3 hidden items-center gap-2 pl-2">
-      <div className="glass-surface flex h-11 shrink-0 items-center rounded-full px-0.5">
-        <button
-          type="button"
-          onClick={props.onSelectSaved}
-          aria-pressed={props.savedActive}
-          aria-label={t("chat.saved")}
-          className="grid size-9.5 place-items-center rounded-full text-text-secondary aria-pressed:bg-bg-nav-selected aria-pressed:text-text-nav-selected"
-        >
-          <BookmarkIcon className={cn("size-4.5", props.savedActive ? "fill-current" : "")} />
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function SidebarNavigationButton({
-  active,
-  onClick,
-  children,
-}: SidebarNavigationButtonProps): JSX.Element {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={cn(
-        "sidebar-row-border flex w-full items-center gap-2 border h-8 text-left text-sm font-medium leading-4",
-        OUTER_GLYPH_INSET,
-        sidebarRowStateClass(active),
-      )}
-    >
-      {children}
-    </button>
-  );
-}

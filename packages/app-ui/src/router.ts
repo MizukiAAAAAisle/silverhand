@@ -1,4 +1,4 @@
-import type { MainTab } from "@/navigation/history";
+import { sectionForPathname, type MainTab } from "@/navigation/history";
 import {
   movePane,
   closePane,
@@ -206,6 +206,8 @@ export interface RouteState {
  * hook below is just `parseRouteState(useLocation())`. Keeping this
  * separate avoids spinning up a router in tests.
  */
+export { sectionForPathname };
+
 export function parseRouteState(pathname: string, search: string): RouteState {
   // Both chat and activity carry the same `/w/:workspaceId/c/:channelId`
   // shape (activity just under a different prefix), so try both channel
@@ -287,13 +289,7 @@ export function parseRouteState(pathname: string, search: string): RouteState {
         }
       : null;
 
-  let section: AppSection = "chat";
-  if (pathname.startsWith("/members")) section = "members";
-  else if (pathname.startsWith("/computers")) section = "computers";
-  else if (pathname.startsWith("/tasks")) section = "tasks";
-  else if (pathname.startsWith("/settings")) section = "settings";
-  else if (pathname.startsWith("/activity")) section = "activity";
-  else if (pathname === "/me") section = "me";
+  const section = sectionForPathname(pathname);
 
   const chatView: ChatView = pathname.startsWith("/chat/saved")
     ? "saved"
@@ -567,7 +563,7 @@ export function useNavActions() {
 export function useNav() {
   const driver = useNavigationDriver();
   const { pathname, search } = useLocation();
-  const { back, go: drive } = driver;
+  const { back, goBack, goForward, canGoBack, canGoForward, go: drive } = driver;
   const navigate = useCallback(
     (target: NavigationTarget, opts?: { replace?: boolean }) =>
       navigateWith(driver, pathname, search, target, opts),
@@ -610,11 +606,14 @@ export function useNav() {
     () => ({
       navigate,
       navigateBack: () => back(),
+      goBack,
+      goForward,
+      canGoBack,
+      canGoForward,
       go,
       toChat: () => navigate({ kind: "section", tab: "chat" }),
       toChatSearch: (seed?: Parameters<typeof routes.chatSearch>[0]) => go(routes.chatSearch(seed)),
-      toChatSaved: () => go(routes.chatSaved()),
-      toActivity: () => navigate({ kind: "section", tab: "activity" }),
+      toChatSaved: () => navigate({ kind: "section", tab: "chat", root: routes.chatSaved() }),      toActivity: () => navigate({ kind: "section", tab: "activity" }),
       toWorkspace: (id: string) => go(routes.chatWorkspace(id)),
       toChannel: (workspaceId: string, conversationId: string) =>
         navigate({ kind: "conversation", workspaceId, conversationId }),
@@ -669,6 +668,19 @@ export function useNav() {
       closeHumanPanel: () => close(ofKind("human")),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [navigate, go, edit, close, back, drive, pathname, search],
+    [
+      navigate,
+      go,
+      edit,
+      close,
+      back,
+      goBack,
+      goForward,
+      canGoBack,
+      canGoForward,
+      drive,
+      pathname,
+      search,
+    ],
   );
 }

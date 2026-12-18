@@ -1,6 +1,9 @@
-//! Token-gated operator metrics and bounded user activity.
+//! Token-gated operator metrics and bounded read analytics API.
 
+mod changelogs;
+mod fleet;
 mod users;
+mod workspaces;
 
 use crate::{
     application_orchestration::daemon_delivery::OUTBOUND_PROTOCOL_VERSION,
@@ -8,15 +11,16 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    extract::{Request, State},
+    extract::{DefaultBodyLimit, Request, State},
     http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
-    response::{Html, IntoResponse, Response},
-    routing::get,
+    response::{IntoResponse, Response},
+    routing::{delete, get},
 };
 use sha2::{Digest, Sha256};
-use silverhand_backend_core::application_orchestration::console_analytics::{
-    ConsoleAnalyticsRead, ConsoleAnalyticsSnapshot, TIME_ZONE,
+use silverhand_backend_core::application_orchestration::{
+    changelogs::ChangelogStore,
+    console_analytics::{ConsoleAnalyticsRead, ConsoleAnalyticsSnapshot, TIME_ZONE},
 };
 use std::{
     sync::Arc,
@@ -26,12 +30,13 @@ use tokio::sync::{Mutex, Semaphore};
 
 const CACHE_TTL: Duration = Duration::from_secs(30);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
+const CHANGELOG_MAX_BODY_BYTES: usize = 128 * 1024;
 
 #[derive(Clone)]
-struct ConsoleState<R> {
+struct ConsoleState<R, C> {
     token_hash: [u8; 32],
     read: R,
-    html: &'static str,
+    changelogs: C,
     cache: Arc<Mutex<Option<CachedSnapshot>>>,
     user_queries: Arc<Semaphore>,
 }
@@ -41,39 +46,60 @@ struct CachedSnapshot {
     value: serde_json::Value,
 }
 
-pub fn router<R>(read: R, token_hash: [u8; 32], html: &'static str) -> Router
+pub fn router<R, C>(read: R, changelogs: C, token_hash: [u8; 32]) -> Router
 where
     R: ConsoleAnalyticsRead,
+    C: ChangelogStore,
 {
     let state = ConsoleState {
         token_hash,
         read,
-        html,
+        changelogs,
         cache: Arc::new(Mutex::new(None)),
         user_queries: Arc::new(Semaphore::new(1)),
     };
-    let api = Router::new()
-        .route("/console/api/overview", get(overview::<R>))
-        .route("/console/api/users", get(users::list::<R>))
-        .route("/console/api/users/{user_id}", get(users::detail::<R>))
-        .route_layer(middleware::from_fn_with_state(
-            state.clone(),
-            authorize::<R>,
-        ));
 
     Router::new()
-        .route("/console", get(index::<R>))
-        .merge(api)
+        .route("/console/api/overview", get(overview::<R, C>))
+        .route("/console/api/users", get(users::list::<R, C>))
+        .route("/console/api/users/{user_id}", get(users::detail::<R, C>))
+        .route("/console/api/workspaces", get(workspaces::list::<R, C>))
+        .route("/console/api/fleet", get(fleet::summary::<R, C>))
+        .route(
+            "/console/api/changelogs",
+            get(changelogs::list::<R, C>)
+                .put(changelogs::upsert::<R, C>)
+                .layer(DefaultBodyLimit::max(CHANGELOG_MAX_BODY_BYTES)),
+        )
+        .route(
+            "/console/api/changelogs/{id}",
+            delete(changelogs::remove::<R, C>),
+        )
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            authorize::<R, C>,
+        ))
         .with_state(state)
 }
 
-async fn authorize<R>(
-    State(state): State<ConsoleState<R>>,
+pub(super) fn now_ms() -> Option<i64> {
+    i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()?
+            .as_millis(),
+    )
+    .ok()
+}
+
+async fn authorize<R, C>(
+    State(state): State<ConsoleState<R, C>>,
     request: Request,
     next: Next,
 ) -> Response
 where
     R: ConsoleAnalyticsRead,
+    C: ChangelogStore,
 {
     let offered = request
         .headers()
@@ -119,9 +145,10 @@ fn constant_time_equal(left: &[u8], right: &[u8]) -> bool {
         == 0
 }
 
-async fn overview<R>(State(state): State<ConsoleState<R>>) -> Response
+async fn overview<R, C>(State(state): State<ConsoleState<R, C>>) -> Response
 where
     R: ConsoleAnalyticsRead,
+    C: ChangelogStore,
 {
     let mut cache = state.cache.lock().await;
     if let Some(cached) = cache.as_ref()
@@ -130,11 +157,7 @@ where
         return json_response(cached.value.clone());
     }
 
-    let now_ms = match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(duration) => i64::try_from(duration.as_millis()).ok(),
-        Err(_) => None,
-    };
-    let Some(now_ms) = now_ms else {
+    let Some(now_ms) = now_ms() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let snapshot = match tokio::time::timeout(QUERY_TIMEOUT, state.read.read_snapshot(now_ms)).await
@@ -210,31 +233,6 @@ fn snapshot_json(snapshot: ConsoleAnalyticsSnapshot) -> serde_json::Value {
     })
 }
 
-async fn index<R>(State(state): State<ConsoleState<R>>) -> Response
-where
-    R: ConsoleAnalyticsRead,
-{
-    let mut response = Html(state.html).into_response();
-    let headers = response.headers_mut();
-    headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("no-store, private"),
-    );
-    headers.insert(
-        "x-content-type-options",
-        HeaderValue::from_static("nosniff"),
-    );
-    headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
-    headers.insert(
-        "content-security-policy",
-        HeaderValue::from_static(
-            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
-        ),
-    );
-
-    response
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,6 +248,63 @@ mod tests {
 
     #[derive(Clone)]
     struct FakeRead(Arc<AtomicUsize>);
+
+    #[derive(Clone, Default)]
+    struct FakeChangelogs;
+
+    impl ChangelogStore for FakeChangelogs {
+        async fn list_published(
+            &self,
+            _platform: Option<
+                silverhand_backend_core::application_orchestration::changelogs::ChangelogPlatform,
+            >,
+            _limit: i64,
+        ) -> Result<
+            Vec<silverhand_backend_core::application_orchestration::changelogs::ChangelogEntry>,
+            PersistenceFailure,
+        > {
+            Ok(vec![])
+        }
+
+        async fn list_all(
+            &self,
+        ) -> Result<
+            Vec<silverhand_backend_core::application_orchestration::changelogs::ChangelogEntry>,
+            PersistenceFailure,
+        > {
+            Ok(vec![])
+        }
+
+        async fn upsert(
+            &self,
+            input: silverhand_backend_core::application_orchestration::changelogs::UpsertChangelogInput,
+            now_ms: i64,
+        ) -> Result<
+            silverhand_backend_core::application_orchestration::changelogs::UpsertChangelogOutcome,
+            PersistenceFailure,
+        > {
+            Ok(
+                silverhand_backend_core::application_orchestration::changelogs::UpsertChangelogOutcome {
+                    entry: silverhand_backend_core::application_orchestration::changelogs::ChangelogEntry {
+                        id: "cl-1".to_owned(),
+                        version: input.version,
+                        platform: input.platform,
+                        title: input.title,
+                        body_markdown: input.body_markdown,
+                        status: input.status,
+                        published_at: Some(now_ms),
+                        created_at: now_ms,
+                        updated_at: now_ms,
+                    },
+                    created: true,
+                },
+            )
+        }
+
+        async fn delete(&self, id: &str) -> Result<bool, PersistenceFailure> {
+            Ok(id == "cl-1")
+        }
+    }
 
     impl ConsoleAnalyticsRead for FakeRead {
         async fn read_users(&self, _query: silverhand_backend_core::application_orchestration::console_analytics::ConsoleUsersQuery, now_ms: i64) -> Result<silverhand_backend_core::application_orchestration::console_analytics::ConsoleUsersSnapshot, PersistenceFailure>{
@@ -299,6 +354,42 @@ mod tests {
                 }],
             })
         }
+
+        async fn read_workspaces(
+            &self,
+            _query: silverhand_backend_core::application_orchestration::console_analytics::ConsoleWorkspacesQuery,
+            now_ms: i64,
+        ) -> Result<
+            silverhand_backend_core::application_orchestration::console_analytics::ConsoleWorkspacesSnapshot,
+            PersistenceFailure,
+        >{
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(silverhand_backend_core::application_orchestration::console_analytics::ConsoleWorkspacesSnapshot {
+                generated_at_ms: now_ms,
+                total_matching: 0,
+                workspaces: vec![],
+            })
+        }
+
+        async fn read_fleet(
+            &self,
+            days: i64,
+            now_ms: i64,
+        ) -> Result<
+            silverhand_backend_core::application_orchestration::console_analytics::ConsoleFleetSnapshot,
+            PersistenceFailure,
+        >{
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(silverhand_backend_core::application_orchestration::console_analytics::ConsoleFleetSnapshot {
+                generated_at_ms: now_ms,
+                days,
+                total_computers: 0,
+                active_computers: 0,
+                total_agents: 0,
+                computers: vec![],
+                agents: vec![],
+            })
+        }
     }
 
     #[tokio::test]
@@ -306,7 +397,7 @@ mod tests {
         let token = "01234567890123456789012345678901";
         let hash = Sha256::digest(token.as_bytes()).into();
         let calls = Arc::new(AtomicUsize::new(0));
-        let app = router(FakeRead(calls.clone()), hash, "<html>console</html>");
+        let app = router(FakeRead(calls.clone()), FakeChangelogs, hash);
 
         for offered in [
             None,
@@ -364,9 +455,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn index_exposes_no_data_and_sets_browser_isolation_headers() {
+    async fn backend_serves_only_console_api_and_not_static_html() {
         let calls = Arc::new(AtomicUsize::new(0));
-        let app = router(FakeRead(calls.clone()), [7; 32], "<html>console</html>");
+        let app = router(FakeRead(calls.clone()), FakeChangelogs, [7; 32]);
         let response = app
             .oneshot(
                 Request::builder()
@@ -377,43 +468,79 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.headers()["x-frame-options"], "DENY");
-        assert_eq!(response.headers()["x-content-type-options"], "nosniff");
-        assert_eq!(
-            response.headers()[header::CACHE_CONTROL],
-            "no-store, private"
-        );
-        let policy = response.headers()["content-security-policy"]
-            .to_str()
-            .unwrap();
-        for directive in [
-            "default-src 'none'",
-            "connect-src 'self'",
-            "frame-ancestors 'none'",
-            "base-uri 'none'",
-        ] {
-            assert!(
-                policy
-                    .split(';')
-                    .map(str::trim)
-                    .any(|value| value == directive)
-            );
-        }
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            0,
-            "the public shell must not query private analytics"
-        );
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
+
+    #[tokio::test]
+    async fn workspaces_and_fleet_routes_enforce_auth_and_validation() {
+        let token = "01234567890123456789012345678901";
+        let calls = Arc::new(AtomicUsize::new(0));
+        let app = router(
+            FakeRead(calls.clone()),
+            FakeChangelogs,
+            Sha256::digest(token.as_bytes()).into(),
+        );
+
+        for path in ["/console/api/workspaces", "/console/api/fleet"] {
+            let unauth = app
+                .clone()
+                .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED, "{path}");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        for invalid in [
+            "/console/api/workspaces?days=90",
+            "/console/api/workspaces?page=0",
+            "/console/api/fleet?days=90",
+        ] {
+            let bad = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(invalid)
+                        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(bad.status(), StatusCode::BAD_REQUEST, "{invalid}");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        for valid in [
+            "/console/api/workspaces?days=30&page=1",
+            "/console/api/fleet?days=7",
+        ] {
+            let ok = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(valid)
+                        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(ok.status(), StatusCode::OK, "{valid}");
+            assert_eq!(ok.headers()[header::CACHE_CONTROL], "no-store, private");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
     #[tokio::test]
     async fn user_routes_are_authorized_validated_and_never_cache_identity_responses() {
         let token = "01234567890123456789012345678901";
         let calls = Arc::new(AtomicUsize::new(0));
         let app = router(
             FakeRead(calls.clone()),
+            FakeChangelogs,
             Sha256::digest(token.as_bytes()).into(),
-            "console",
         );
         for path in ["/console/api/users", "/console/api/users/u1?days=7"] {
             let response = app

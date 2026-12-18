@@ -1,0 +1,803 @@
+/* poster hooks: stickers, hard ink shadows and the dark wall's light-ink
+   regions. Regions repaint only primitives (ink, rail ink); their hovers,
+   borders and selection follow from tokens.css. */
+
+/* Hooks: Application frame */
+
+/* Only the outer frame corners adapt to the OS window. Clip the content sheet
+   at its physical right edge so opening/closing a side pane transfers the corner
+   naturally; interior panels keep the shared theme radius. */
+[data-theme="poster"] .nav-rail {
+  border-bottom-left-radius: var(--frame-corner-radius, 12px) !important;
+}
+/* The rail sits on the dark frame on desktop and in the touch wide layout;
+   compact touch layouts paint the frame with the page paper (mobile.css). */
+@media not (pointer: coarse) {
+  [data-theme="poster"] .nav-rail {
+    /* The rail sits on the dark frame: light ink, so selection is a lifted
+       grey, the same material as the sidebar's selected row. */
+    --text-primary: #ffffff;
+    --text-nav-rail: #a8a49c;
+    --bg-base: var(--poster-wall);
+    --control-edge: 24%;
+  }
+  [data-theme="poster"] [data-window-bar] {
+    --text-muted: rgba(255, 255, 255, 0.78);
+    --text-primary: #ffffff;
+    --text-secondary: rgba(255, 255, 255, 0.92);
+    --bg-base: var(--poster-wall);
+    --bg-elevated: rgba(255, 255, 255, 0.1);
+    --control-edge: 24%;
+  }
+}
+@media (pointer: coarse) {
+  [data-theme="poster"][data-layout="regular"] .nav-rail {
+    --text-primary: #ffffff;
+    --text-nav-rail: #a8a49c;
+    --bg-base: var(--poster-wall);
+    --control-edge: 24%;
+  }
+}
+[data-theme="poster"] [data-section-sheet] {
+  border-bottom-right-radius: var(--frame-corner-radius, 12px);
+  overflow: clip;
+}
+
+/* Titlebar-search dividers, controls, and command-palette rows. */
+[data-theme="poster"] [data-search-divider] {
+  border-color: var(--border-control);
+}
+[data-theme="poster"] [data-search-divider="b"] {
+  border-bottom-width: var(--control-border-width);
+}
+[data-theme="poster"] [data-search-divider="t"] {
+  border-top-width: var(--control-border-width);
+}
+
+/* Poster search filters match task filters: flat grey 2px frame at rest, solid ink when active. */
+[data-theme="poster"] [data-search-filter] {
+  border: var(--control-border-width) solid var(--border);
+  background-color: var(--bg-floating);
+  color: var(--text-primary);
+  box-shadow: none;
+}
+[data-theme="poster"] [data-search-filter][data-filtered] {
+  border-color: var(--chip-selected-bg);
+  background-color: var(--chip-selected-bg);
+  color: var(--chip-selected-fg);
+}
+
+[data-theme="poster"] [data-search-tab] {
+  border: var(--control-border-width) solid var(--border);
+  background-color: var(--bg-floating);
+  color: var(--text-secondary);
+}
+[data-theme="poster"] [data-search-tab]:not([data-selected]):hover {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+}
+[data-theme="poster"] [data-search-tab][data-selected] {
+  border-color: var(--chip-selected-bg);
+  background-color: var(--chip-selected-bg);
+  color: var(--chip-selected-fg);
+}
+
+[data-theme="poster"] [data-search-row-list] {
+  gap: 4px;
+}
+[data-theme="poster"] [data-search-row] {
+  border: var(--control-border-width) solid transparent;
+  transition:
+    border-color 120ms ease,
+    box-shadow 120ms ease,
+    background-color 120ms ease;
+}
+[data-theme="poster"] [data-search-row]:hover,
+[data-theme="poster"] [data-search-row][data-active] {
+  border-color: var(--poster-ink);
+  background-color: var(--bg-floating);
+  box-shadow: var(--poster-shadow);
+}
+
+/* Hooks: Sticker primitive */
+
+[data-theme="poster"] [data-sticker] {
+  --sticker-border-w: var(--control-border-width);
+  --sticker-shadow: var(--poster-shadow);
+  --sticker-hover-shadow: var(--poster-shadow-hover-md);
+  border: var(--sticker-border-w) solid var(--sticker-frame, var(--poster-ink));
+  border-radius: var(--chip-radius);
+  box-shadow: var(--sticker-shadow);
+}
+
+[data-theme="poster"] [data-sticker][data-sticker-size="sm"] {
+  --sticker-border-w: 1px;
+  --sticker-shadow: var(--poster-shadow-sm);
+  --sticker-hover-shadow: var(--poster-shadow-lg);
+}
+
+[data-theme="poster"] [data-sticker][data-sticker-size="lg"] {
+  --sticker-shadow: var(--poster-shadow-lg);
+  --sticker-hover-shadow: var(--poster-shadow-hover-lg);
+}
+
+[data-theme="poster"] [data-sticker][data-sticker-flat] {
+  box-shadow: none;
+}
+
+[data-theme="poster"] [data-sticker][data-sticker-no-frame] {
+  border: none;
+}
+
+[data-theme="poster"] button[data-sticker] {
+  transition:
+    transform 120ms ease,
+    box-shadow 120ms ease;
+}
+
+[data-theme="poster"] button[data-sticker]:hover:not(:disabled) {
+  transform: translateY(-1px);
+  --sticker-shadow: var(--sticker-hover-shadow);
+}
+
+[data-theme="poster"] button[data-sticker]:not(.focus-outline):focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+[data-theme="poster"] [data-sticker-tone] {
+  background-color: var(--sticker-bg, revert-layer);
+  color: var(--sticker-fg, revert-layer);
+}
+
+[data-theme="poster"] [data-sticker-tone="neutral"] {
+  --sticker-bg: var(--bg-floating);
+  --sticker-fg: var(--poster-ink);
+}
+
+[data-theme="poster"] [data-sticker-tone="channel"] {
+  --sticker-bg: var(--poster-yellow);
+  --sticker-fg: var(--poster-ink);
+}
+
+[data-theme="poster"] [data-sticker-tone="host"] {
+  --sticker-bg: var(--poster-blue);
+  --sticker-fg: var(--poster-paper);
+}
+
+[data-theme="poster"] [data-sticker-tone="workspace"] {
+  --sticker-bg: var(--poster-ink);
+  --sticker-fg: var(--poster-paper);
+}
+
+/* Hooks: Identity */
+
+[data-theme="poster"] [data-member-chip="add"] {
+  background-color: var(--bg-floating);
+  border: 1.5px solid var(--poster-ink);
+  color: var(--poster-ink);
+  transition: transform 120ms ease;
+}
+[data-theme="poster"] [data-member-chip="add"]:hover:not(:disabled) {
+  color: var(--poster-ink);
+  transform: translateY(-1px);
+}
+
+[data-theme="poster"] [data-conversation-title] {
+  font-family: var(--font-display);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+[data-theme="poster"] [data-conversation-hash-icon] {
+  display: inline-block;
+  vertical-align: middle;
+  box-sizing: content-box;
+  width: 18px;
+  height: 18px;
+  padding: 4px;
+  margin-right: 0.4em;
+  stroke-width: 2.5;
+}
+
+[data-theme="poster"] [data-channel-icon] {
+  stroke-width: 2;
+  box-sizing: content-box;
+  padding: 1px;
+}
+
+[data-theme="poster"] [data-sidebar="workspaces"] [data-channel-icon],
+[data-theme="poster"] [data-agent-activity] [data-channel-icon] {
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  padding: 0;
+  color: var(--poster-ink);
+}
+
+[data-theme="poster"] [data-workspace-icon] {
+  font-size: 11px;
+}
+
+/* Hooks: Navigation and unread */
+
+[data-theme="poster"] [data-auth-brand] {
+  --auth-brand-bg: var(--poster-paper-2);
+}
+
+[data-theme="poster"] aside[data-sidebar] {
+  --text-muted: #6b645a;
+  --bg-elevated: rgba(0, 0, 0, 0.1);
+}
+
+/* On paper a hovered row takes an ink frame (the dark wall clears it below). */
+[data-theme="poster"] .sidebar-row-border.navigation-row:not(.text-text-selected):hover {
+  border-color: var(--border-row-hover);
+}
+
+/* Touch has no resting hover, so the press borrows the poster shadow as its
+   feedback. Pointer hover stays an ink frame on white paper. */
+@media (hover: none) {
+  [data-theme="poster"]
+    .sidebar-row-border.navigation-row:not(.text-text-selected):is(:hover, :active) {
+    box-shadow: var(--poster-shadow);
+  }
+}
+
+/* A dragged row lifts off the paper as a sticker. */
+[data-theme="poster"] [data-sidebar-sort-dragging="true"] .sidebar-row-border.navigation-row,
+[data-theme="poster"] .sidebar-row-gutter[data-sidebar-sort-dragging="true"] {
+  border-color: var(--border-row-hover);
+  box-shadow: var(--poster-shadow-xl);
+}
+
+[data-theme="poster"] aside[data-sidebar] [data-sidebar-count] {
+  color: var(--text-muted);
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
+  font-family: var(--appearance-code-font, var(--font-mono));
+  padding: 0;
+  opacity: 1;
+}
+
+[data-theme="poster"] [data-sidebar-unread],
+[data-theme="poster"] [data-thread-unread="sticker"] {
+  border: 1px solid var(--poster-ink);
+  box-shadow: var(--poster-shadow-sm);
+}
+
+[data-theme="poster"] [data-sidebar-unread][data-unread-tier="quiet"] {
+  box-shadow: none;
+}
+
+[data-theme="poster"] [data-sidebar-section-icon] {
+  color: var(--poster-ink);
+  opacity: 0.7;
+}
+
+/* Option rows print the channel glyph without its sticker body, so the
+   selected row stays calm. The transparent frame keeps the sticker's
+   footprint. */
+[data-theme="poster"] [data-option-row] [data-sticker-tone="channel"] {
+  --sticker-bg: transparent;
+  --sticker-fg: currentColor;
+  --sticker-frame: transparent;
+}
+
+/* Hooks: Messages and composer */
+
+[data-theme="poster"] [data-composer-action="send"] {
+  width: auto;
+  padding: 0 12px;
+  border-radius: var(--control-radius);
+  font-family: var(--font-display);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+[data-theme="poster"] [data-composer-input] {
+  padding-right: 5.5rem;
+}
+
+[data-theme="poster"] [data-channel-join]:active:not(:disabled) {
+  transform: translate(1px, 1px);
+  box-shadow: var(--poster-shadow-sm);
+}
+
+[data-theme="poster"] [data-channel-actions] {
+  border: 0;
+  border-radius: var(--control-radius);
+  padding: 0;
+  background: transparent;
+}
+
+[data-theme="poster"] [data-task-event-status] {
+  font-family: var(--appearance-prose-font, var(--font-sans));
+}
+
+[data-theme="poster"] [data-composer-picker] [role="option"][aria-selected="true"] {
+  background-color: var(--brand-primary);
+  color: var(--poster-ink);
+}
+
+[data-theme="poster"]
+  [data-composer-picker]
+  [role="option"][aria-selected="true"]
+  .text-text-muted {
+  color: var(--poster-ink);
+}
+
+/* Interactive options card uses Poster's ink frame and subtle hard shadow so
+   the 2px zero-radius box does not read as a faded grey wireframe; selected
+   rows follow Poster's ink-on-paper selection grammar and invert their marks. */
+[data-theme="poster"] [data-message-options] {
+  border-color: var(--poster-ink);
+  box-shadow: var(--poster-shadow-sm);
+}
+
+[data-theme="poster"] [data-message-options] textarea {
+  border-color: var(--poster-ink);
+}
+
+[data-theme="poster"] [data-message-options] [data-message-option-row][aria-checked="true"] {
+  background-color: var(--poster-ink);
+  color: var(--poster-paper);
+}
+
+[data-theme="poster"]
+  [data-message-options]
+  [data-message-option-row][aria-checked="true"]
+  [data-message-option-mark] {
+  border-color: var(--poster-paper);
+}
+
+[data-theme="poster"]
+  [data-message-options]
+  [data-message-option-row][aria-checked="true"]
+  [data-message-option-mark="multi"] {
+  background-color: var(--poster-paper);
+  color: var(--poster-ink);
+}
+
+[data-theme="poster"]
+  [data-message-options]
+  [data-message-option-row][aria-checked="true"]
+  [data-message-option-dot] {
+  background-color: var(--poster-paper);
+}
+
+[data-theme="poster"]
+  [data-message-options]
+  [data-message-option-row][aria-checked="true"]
+  [data-message-option-answerer] {
+  color: color-mix(in srgb, var(--poster-paper) 72%, transparent);
+}
+
+/* Hooks: Tasks */
+
+[data-theme="poster"] [data-tasks-num] {
+  color: var(--brand-primary);
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  margin-left: -1px;
+}
+
+[data-theme="poster"] [data-task-meta-panel] {
+  border-left: var(--panel-border-width) solid var(--poster-ink);
+}
+
+/* Hooks: Panels and collections */
+
+[data-theme="poster"] [data-collection-card] {
+  transition:
+    transform 150ms var(--ease),
+    border-color 150ms ease,
+    box-shadow 150ms ease;
+}
+
+[data-theme="poster"] [data-collection-card]:hover,
+[data-theme="poster"] [data-collection-card][data-active] {
+  border-color: var(--poster-ink);
+  background-color: var(--bg-floating) !important;
+  box-shadow: var(--poster-shadow);
+  transform: translateY(-1px);
+}
+
+[data-theme="poster"] [data-panel-pill] {
+  font-family: var(--font-chrome-label);
+  letter-spacing: var(--chrome-label-tracking);
+  font-weight: 700;
+}
+
+[data-theme="poster"] [data-panel-card="schedule"] {
+  border: var(--panel-border-width) solid var(--border-subtle);
+  transition:
+    border-color 150ms ease,
+    color 150ms ease,
+    transform 150ms ease,
+    box-shadow 150ms ease;
+}
+
+[data-theme="poster"] [data-panel-card="schedule"]:hover {
+  border-color: var(--poster-ink);
+  color: var(--poster-ink);
+  transform: translateY(-1px);
+  box-shadow: var(--poster-shadow);
+}
+
+[data-theme="poster"] [data-panel-card="placeholder"] {
+  border: var(--panel-border-width) dashed var(--poster-ink);
+}
+
+[data-theme="poster"] [data-panel-card="profile-section"] {
+  border-width: var(--panel-border-width);
+  border-color: var(--border-subtle);
+  transition: border-color 150ms ease;
+}
+
+[data-theme="poster"] [data-panel-card="profile-section"]:hover {
+  border-color: var(--poster-ink);
+}
+
+[data-theme="poster"] [data-host-agent-card],
+[data-theme="poster"] [data-member-row="true"] {
+  transition:
+    border-color 150ms ease,
+    color 150ms ease,
+    transform 150ms ease,
+    box-shadow 150ms ease;
+}
+
+[data-theme="poster"] [data-host-agent-card]:hover,
+[data-theme="poster"] [data-member-row="true"]:hover {
+  border-color: var(--poster-ink);
+  color: var(--poster-ink);
+  transform: translateY(-1px);
+  box-shadow: var(--poster-shadow);
+}
+
+/* The thread badge closes a list of body-face reply lines; the condensed
+   display face reads as a different voice from the lines it counts. */
+[data-theme="poster"] [data-panel-pill="thread"] {
+  font-family: inherit;
+  letter-spacing: normal;
+  font-weight: normal;
+}
+
+[data-theme="poster"] [data-panel-pill="schedule-spec"] {
+  font-family: var(--font-mono);
+  letter-spacing: 0;
+  font-weight: 400;
+}
+
+[data-theme="poster"] [data-panel-pill="schedule-target"] {
+  background-color: var(--poster-blue);
+  border-color: var(--poster-blue);
+  color: var(--poster-paper);
+  font-family: var(--font-mono);
+  letter-spacing: 0;
+  font-weight: 400;
+}
+
+[data-theme="poster"] [data-panel-tabs] {
+  border: var(--control-border-width) solid var(--poster-ink);
+  padding: 0;
+}
+
+[data-theme="poster"] [data-panel-tabs="hero"] {
+  box-shadow: var(--poster-shadow-lg);
+}
+
+[data-theme="poster"] [data-panel-tabs="hero"] button {
+  box-shadow: none;
+}
+
+[data-theme="poster"] [data-panel-tabs="hero"] button + button {
+  border-left: var(--control-border-width) solid var(--poster-ink);
+}
+
+/* Hooks: Agents and computers */
+
+[data-theme="poster"] [data-agent-runtime],
+[data-theme="poster"] [data-participant-kind] {
+  font-family: var(--appearance-code-font, var(--font-mono));
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: 9px;
+  font-weight: 600;
+}
+
+[data-theme="poster"] [data-panel-pill="host-status"] {
+  border-color: var(--poster-ink);
+  color: var(--poster-ink);
+}
+
+[data-theme="poster"] [data-host-system-list] [data-host-system-value] {
+  font-family: var(--appearance-code-font, var(--font-mono));
+  letter-spacing: 0.01em;
+}
+
+[data-theme="poster"] [data-host-proxy-url] {
+  letter-spacing: 0.02em;
+}
+
+[data-theme="poster"] [data-host-proxy-url]::placeholder {
+  font-family: var(--appearance-code-font, var(--font-mono));
+  letter-spacing: 0.02em;
+}
+
+[data-theme="poster"] [data-runtime-tile][data-checked] {
+  border-color: var(--poster-ink);
+}
+
+/* The checked tile is solid ink, so its check mark inverts to paper. */
+[data-theme="poster"] [data-runtime-tile-check][data-checked] {
+  border-color: var(--poster-paper);
+  background-color: var(--poster-paper);
+  color: var(--poster-ink);
+}
+
+/* Hooks: Settings */
+
+[data-theme="poster"] [data-settings-section-label] {
+  padding-inline: 0;
+  font-size: 12px;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--poster-ink);
+}
+
+[data-theme="poster"] [data-settings-pill][data-selected] {
+  background-color: var(--chip-selected-bg);
+  border-color: var(--chip-selected-bg);
+  color: var(--chip-selected-fg);
+}
+
+[data-theme="poster"] [data-settings-theme-preview] {
+  border-radius: 0;
+  border: var(--control-border-width) solid var(--poster-ink);
+}
+
+[data-theme="poster"]
+  [data-settings-theme-tile][aria-checked="true"]
+  [data-settings-theme-preview] {
+  border-color: var(--poster-ink);
+  box-shadow: var(--poster-shadow-xl);
+}
+
+[data-theme="poster"] [data-settings-mini-choice][aria-checked="true"] {
+  border-color: var(--chip-selected-bg);
+  background-color: var(--chip-selected-bg);
+  color: var(--chip-selected-fg);
+}
+
+/* Hooks: Floating surfaces and actions */
+
+[data-theme="poster"] [data-radix-popper-content-wrapper] > [role="listbox"],
+[data-theme="poster"] [data-field-dropdown] {
+  border-width: var(--control-border-width);
+  border-color: var(--poster-ink);
+  box-shadow: var(--poster-shadow);
+}
+
+[data-theme="poster"] [data-modal-divider] {
+  border-color: var(--poster-ink);
+}
+
+[data-theme="poster"] [data-zoom-stepper],
+[data-theme="poster"] [data-zoom-stepper]:hover:not(:disabled) {
+  border-color: var(--poster-ink);
+}
+
+[data-theme="poster"] [data-button-action="primary"] {
+  border: var(--control-border-width) solid var(--poster-ink);
+  border-radius: var(--control-radius);
+  box-shadow: var(--poster-shadow);
+}
+
+[data-theme="poster"] [data-button-action="primary"]:hover:not(:disabled) {
+  box-shadow: var(--poster-shadow-xl);
+}
+
+[data-theme="poster"]
+  :is([data-sticker-close], [data-task-view-jump], [data-dialog-corner-action]):disabled {
+  opacity: 0.4;
+}
+
+[data-theme="poster"] [data-modal-shell] {
+  border: var(--control-border-width) solid var(--poster-ink);
+  box-shadow: var(--poster-shadow-lg);
+}
+
+[data-theme="poster"] [data-button-action="destructive"] {
+  background-color: var(--bg-floating);
+  color: var(--error);
+  border: var(--control-border-width) solid var(--error);
+  box-shadow: var(--poster-shadow-error);
+}
+
+[data-theme="poster"] [data-button-action="destructive"]:hover:not(:disabled) {
+  background-color: var(--bg-floating);
+  box-shadow: var(--poster-shadow-error-xl);
+}
+
+[data-theme="poster"] [data-button-action="destructive"]:focus-visible {
+  outline: 2px solid var(--error);
+  outline-offset: 2px;
+}
+
+[data-theme="poster"] [data-button-action="neutral"] {
+  box-shadow: var(--poster-shadow);
+}
+
+[data-theme="poster"] [data-button-action="neutral"]:hover:not(:disabled) {
+  box-shadow: var(--poster-shadow-xl);
+}
+
+[data-theme="poster"] [data-settings-group] {
+  background-color: var(--bg-floating);
+  border: var(--control-border-width) solid var(--poster-ink);
+  border-radius: 0;
+  box-shadow: var(--poster-shadow-sm);
+}
+
+[data-theme="poster"] [data-sidebar-cta]:hover:not(:disabled) {
+  border-color: var(--poster-ink);
+  background: var(--bg-control-primary);
+  color: var(--text-on-control-primary);
+}
+
+/* The docked desktop sidebar sits on the dark wall, so it takes light ink and
+   restrained 1px dark-wall control edges rather than light-paper 2px ink frames. */
+html[data-layout="regular"]:not([data-vertical-bar]):not(
+    :has([data-native-nav-rail])
+  )[data-theme="poster"]
+  .sidebar-slot
+  aside[data-sidebar] {
+  --text-primary: #f5f2ea;
+  --text-secondary: #d8d3c7;
+  --text-muted: #9c968a;
+  --bg-base: var(--poster-wall);
+  --bg-elevated: rgba(255, 255, 255, 0.1);
+  --line: 1px;
+  --control-edge: 24%;
+  --border-avatar: rgba(245, 242, 234, 0.1);
+  --border-row-hover: transparent;
+  --empty-state-back-bg: #181715;
+  --empty-state-back-border: rgba(245, 242, 234, 0.04);
+  --empty-state-front-bg: #22201d;
+  --empty-state-front-border: rgba(245, 242, 234, 0.055);
+  --empty-state-overlap-cut: rgba(0, 0, 0, 0.35);
+}
+html[data-layout="regular"]:not([data-vertical-bar]):not(
+    :has([data-native-nav-rail])
+  )[data-theme="poster"]
+  .sidebar-slot
+  aside[data-sidebar]
+  [data-avatar-ground] {
+  outline: 1px solid rgba(245, 242, 234, 0.1);
+  outline-offset: -1px;
+}
+html[data-layout="regular"]:not([data-vertical-bar]):not(
+    :has([data-native-nav-rail])
+  )[data-theme="poster"]
+  .sidebar-slot
+  aside[data-sidebar]
+  [data-channel-icon] {
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+}
+html[data-layout="regular"]:not([data-vertical-bar]):not(
+    :has([data-native-nav-rail])
+  )[data-theme="poster"]
+  .sidebar-slot
+  aside[data-sidebar]
+  [data-sidebar-group-heading] {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+html[data-layout="regular"]:not([data-vertical-bar]):not(
+    :has([data-native-nav-rail])
+  )[data-theme="poster"]
+  .sidebar-slot
+  aside[data-sidebar]
+  [data-sidebar-section-icon] {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
+/* Hooks: moved surfaces */
+
+[data-theme="poster"] [data-composer-stack] > [data-composer-activity] {
+  box-shadow:
+    0 0 0 2px var(--poster-ink),
+    2px 2px 0 2px var(--poster-ink);
+}
+
+/* Fields carry a subtle resting shadow; the composer stays calm at rest (2px
+   ink frame only) and lifts into the 3px hard shadow when focused. */
+[data-theme="poster"] :is([data-input], button[role="combobox"]) {
+  --field-border-color: var(--poster-ink);
+  --field-shadow: var(--poster-shadow);
+  --field-shadow-focus: var(--poster-shadow-xl);
+  --field-transition: box-shadow 150ms ease, border-color 150ms ease;
+  --field-disabled-border-color: var(--border);
+  --field-disabled-shadow: none;
+}
+[data-theme="poster"] [data-composer-shell] {
+  --composer-border-color: var(--poster-ink);
+  --composer-shadow: none;
+  --composer-shadow-focus: 3px 3px 0 var(--poster-ink);
+  --composer-transition: box-shadow 150ms ease, border-color 150ms ease;
+}
+
+[data-theme="poster"] .range-input {
+  --range-height: 18px;
+  --range-track-height: 4px;
+  --range-track-bg: var(--poster-ink);
+  --range-radius: 0;
+  --range-thumb-border: var(--poster-ink);
+  --range-thumb-bg: var(--poster-yellow);
+  --range-thumb-active-bg: var(--poster-pink);
+  --range-thumb-shadow: var(--poster-shadow-sm);
+  --range-cursor: pointer;
+  --range-thumb-cursor: grab;
+  --range-thumb-active-cursor: grabbing;
+  --range-focus-color: var(--accent);
+  --range-focus-offset: 1px;
+}
+
+/* Task references speak in the prose face; the number in the display face. */
+[data-theme="poster"] [data-task-ref] {
+  font-family: var(--appearance-prose-font, var(--font-sans));
+  font-weight: 400;
+}
+[data-theme="poster"] [data-task-ref] [data-task-ref-num] {
+  font-family: var(--font-display);
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+/* Touch keeps the desktop's dark wall behind the paper panes in the wide
+   layout; the native titlebar is told so (`NativeTitlebar`). */
+@media (pointer: coarse) {
+  :root[data-theme="poster"][data-layout="regular"] {
+    --bg-app: var(--poster-wall);
+  }
+  :root[data-theme="poster"][data-layout="regular"] .app-shell {
+    background-color: var(--bg-app);
+  }
+}
+
+[data-theme="poster"] .message-activity-cell:hover {
+  box-shadow: var(--poster-shadow);
+}
+
+/* Native iPad shell keeps the wall too. `:root` outranks chrome.css's
+   every-theme canvas rule. */
+:root[data-layout="regular"]:not([data-vertical-bar]):has(
+    [data-native-nav-rail]
+  )[data-theme="poster"] {
+  --bg-app: var(--poster-wall);
+}
+
+[data-theme="poster"] [data-offline-host-chip] {
+  border: 1.5px solid var(--poster-ink);
+  background-color: var(--poster-paper-2);
+  color: var(--poster-ink);
+}
+
+[data-theme="poster"] [data-offline-reassurance] {
+  border: 1.5px solid var(--border);
+  border-radius: 0;
+  background-color: var(--poster-paper-2);
+}

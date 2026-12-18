@@ -6,6 +6,7 @@ export type SettingsSection =
   | "notifications"
   | "hooks"
   | "archived"
+  | "changelog"
   | "about";
 
 export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
@@ -16,6 +17,7 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
   "notifications",
   "hooks",
   "archived",
+  "changelog",
   "about",
 ];
 

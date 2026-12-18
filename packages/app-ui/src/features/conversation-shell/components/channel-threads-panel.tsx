@@ -3,8 +3,10 @@ import { plainTextFromMarkdown } from "@/lib/plain-text-from-markdown";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { paneChrome } from "@/components/layout/pane-chrome";
 import { ClockIcon, SpinnerIcon, ThreadIcon } from "@/icons";
+import { iconMarkup } from "@/components/layout/native-page-bar";
 import { SidePanelHeader, SidePanelHeaderTitle } from "@/components/layout/side-panel-header";
 import { CollectionItemCard } from "@/components/layout/collection-item-card";
+import { EmptyState } from "@/components/ui/empty-state";
 import type { StreamUnreadDto } from "@silverhand/shared";
 import { AuthorAvatarView, AuthorName } from "@/features/messages/components/author-avatar-view";
 import {
@@ -67,6 +69,8 @@ export function ChannelThreadsPanel({
     >
       <SidePanelHeader
         onClose={onClose}
+        nativeIdentity={{ kind: "glyph", icon: iconMarkup(ThreadIcon) }}
+        nativeFloating={false}
         nativeBar={{
           title: t("conversationShell.threads"),
           subtitle: parentTitle ? `#${parentTitle}` : undefined,
@@ -234,7 +238,7 @@ export function ChannelThreadsContent({
               className={
                 "inline-flex items-center gap-1.5 border-(length:--control-border-width) rounded-(--chip-radius) px-2.5 py-1 text-xs font-medium transition-colors " +
                 (on
-                  ? "border-(--border-control-hover) bg-(--bg-row-selected) text-text-on-selected"
+                  ? "border-(--border-control-hover) bg-chip-selected text-text-chip-selected"
                   : "border-border bg-bg-floating text-text-muted hover:border-(--border-control-hover) hover:text-text-primary")
               }
             >
@@ -245,29 +249,24 @@ export function ChannelThreadsContent({
         })}
       </div>
 
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto py-2">
+      <div ref={scrollRef} className="flex min-h-0 flex-1 flex-col overflow-y-auto py-2">
         {isLoading ? (
           <ThreadsSkeleton />
         ) : isError ? (
-          <div className="flex h-full flex-col items-center justify-center gap-1 px-6 text-center">
+          <div className="flex min-h-36 flex-1 flex-col items-center justify-center gap-1 px-6 text-center">
             <p className="text-sm text-text-primary">{t("conversationShell.couldntLoadThreads")}</p>
             <p className="text-xs text-text-muted">{t("conversationShell.theThreadIndexIsnt")}</p>
           </div>
         ) : threads.length === 0 ? (
           tab === "followed-unread" ? (
-            <div className="flex h-full flex-col items-center justify-center gap-1 px-6 text-center">
-              <ThreadIcon className="size-6 text-text-muted/50" />
-              <p className="text-sm text-text-primary">{t("conversationShell.allCaughtUp")}</p>
-              <p className="text-xs text-text-muted">
-                {t("conversationShell.threadsYouFollowHave")}
-              </p>
-            </div>
+            <EmptyState
+              size="compact"
+              fill
+              title={t("conversationShell.allCaughtUp")}
+              action={{ label: t("chat.showAllChats"), onClick: () => setTab("all") }}
+            />
           ) : (
-            <div className="flex h-full flex-col items-center justify-center gap-1 px-6 text-center">
-              <ThreadIcon className="size-6 text-text-muted/50" />
-              <p className="text-sm text-text-primary">{t("conversationShell.noThreadsYet")}</p>
-              <p className="text-xs text-text-muted">{t("conversationShell.replyToAMessage")}</p>
-            </div>
+            <EmptyState size="compact" fill title={t("conversationShell.noThreadsYet")} />
           )
         ) : (
           <ul className="flex flex-col gap-1.5">

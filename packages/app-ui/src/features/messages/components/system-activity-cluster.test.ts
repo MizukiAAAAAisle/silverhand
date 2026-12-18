@@ -3,11 +3,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { StaticRouter } from "react-router-dom/server";
 import { describe, expect, it } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { MessageDto, TaskSummaryDto } from "@silverhand/shared";
+import type { MessageDto, TaskSummaryDto, TaskSystemMetadata } from "@silverhand/shared";
 import { decodeMessageSeq } from "@silverhand/shared";
-import { SystemActivityCluster } from "./system-activity-cluster";
+import { SystemActivityCluster, TaskFoldTimeline } from "./system-activity-cluster";
 import { TaskRefContextProvider } from "@/features/tasks/components/task-ref-context";
 import { taskBoardCacheScope, taskByNumberKey } from "@/features/tasks/hooks/use-task-by-number";
+import { type TaskHistoryEntry, taskHistoryKey } from "@/features/tasks/hooks/use-task-history";
 
 /** Minimal MessageDto factory — same shape as Markdown.test's helper,
  *  duplicated locally so the cluster tests don't reach into another
@@ -58,11 +59,7 @@ function seededTask(overrides: Partial<TaskSummaryDto> = {}): TaskSummaryDto {
   };
 }
 
-function renderCluster(
-  messages: MessageDto[],
-  seededTasks: TaskSummaryDto[] = [],
-  jump: { locateMessageId?: string; jumpMessageId?: string } = {},
-): string {
+function renderCluster(messages: MessageDto[], seededTasks: TaskSummaryDto[] = []): string {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   for (const t of seededTasks) {
     if (t.place.kind !== "workspace") throw new Error("workspace fixture expected");
@@ -86,7 +83,6 @@ function renderCluster(
           { value: { workspaceId: "ws-1", conversationId: "conv-1", onOpenTask: () => undefined } },
           React.createElement(SystemActivityCluster, {
             messages,
-            ...jump,
             channelsByName: new Map(),
             onOpenChannelRef: () => undefined,
           }),
@@ -118,67 +114,27 @@ describe("SystemActivityCluster (PR-10)", () => {
     expect(html).toMatch(/^<div[^>]*\bdata-system-activity-cluster="2"/);
   });
 
-  it("shows consecutive events on one task as its latest line, and keeps other tasks apart", () => {
-    const a = makeSystemMessage("task_claim", fullTaskMeta(), { id: "a" });
+  it("shows consecutive events on one task as its latest line without verbose change/return counters, and keeps other tasks apart", () => {
+    const a = makeSystemMessage("task_status", fullTaskMeta({ task_status: "in_progress" }), {
+      id: "a",
+    });
     const b = makeSystemMessage("task_status", fullTaskMeta({ task_status: "in_review" }), {
       id: "b",
     });
-    const c = makeSystemMessage("task_unclaim", fullTaskMeta({ task_status: "todo" }), { id: "c" });
-    const folded = renderCluster([a, b, c], [seededTask()]);
+    const c = makeSystemMessage("task_status", fullTaskMeta({ task_status: "in_progress" }), {
+      id: "c",
+    });
+    const d = makeSystemMessage("task_unclaim", fullTaskMeta({ task_status: "todo" }), { id: "d" });
+    const folded = renderCluster([a, b, c, d], [seededTask()]);
     expect(folded.match(/data-system-event-row="1"/g) ?? []).toHaveLength(1);
     expect(folded).toContain('data-task-event-dot="unclaim"');
+    expect(folded).not.toContain("data-task-fold-count");
+    expect(folded).not.toContain("data-task-fold-returns");
+    expect(folded).toContain("data-task-fold-toggle");
 
-    const other = makeSystemMessage("task_create", fullTaskMeta({ task_number: 7 }), { id: "d" });
+    const other = makeSystemMessage("task_create", fullTaskMeta({ task_number: 7 }), { id: "e" });
     const apart = renderCluster([a, other], [seededTask()]);
     expect(apart.match(/data-system-event-row="1"/g) ?? []).toHaveLength(2);
-  });
-
-  it("renders the exact older target for location while other task runs keep their latest line", () => {
-    const a = makeSystemMessage("task_claim", fullTaskMeta(), { id: "a" });
-    const b = makeSystemMessage("task_status", fullTaskMeta({ task_status: "in_review" }), {
-      id: "b",
-    });
-    const c = makeSystemMessage("task_unclaim", fullTaskMeta(), { id: "c" });
-    const otherA = makeSystemMessage("task_create", fullTaskMeta({ task_number: 7 }), { id: "d" });
-    const otherB = makeSystemMessage("task_claim", fullTaskMeta({ task_number: 7 }), { id: "e" });
-    const messages = [a, b, c, otherA, otherB];
-    const locating = renderCluster(messages, [seededTask()], { locateMessageId: "a" });
-    expect(locating).toContain('data-system-message-id="a"');
-    expect(locating).toContain('data-system-message-id="e"');
-    expect(locating).not.toMatch(/data-system-message-id="[bcd]"/);
-    expect(locating.match(/data-system-event-row="1"/g) ?? []).toHaveLength(2);
-    expect(locating).not.toContain("msg-jump-flash");
-
-    const flashed = renderCluster(messages, [seededTask()], {
-      locateMessageId: "a",
-      jumpMessageId: "a",
-    });
-    expect(flashed.match(/data-system-message-id="a"/g) ?? []).toHaveLength(1);
-    expect(flashed.match(/msg-jump-flash/g) ?? []).toHaveLength(1);
-    expect(flashed).toMatch(/msg-jump-flash[^>]*data-system-message-id="a"/);
-  });
-
-  it("flashes the latest target without expanding the run", () => {
-    const a = makeSystemMessage("task_claim", fullTaskMeta(), { id: "a" });
-    const b = makeSystemMessage("task_status", fullTaskMeta({ task_status: "in_review" }), {
-      id: "b",
-    });
-    const html = renderCluster([a, b], [seededTask()], { jumpMessageId: "b" });
-    expect(html.match(/data-system-event-row="1"/g) ?? []).toHaveLength(1);
-    expect(html).not.toContain('data-system-message-id="a"');
-    expect(html).toMatch(/msg-jump-flash[^>]*data-system-message-id="b"/);
-  });
-
-  it("restores the latest summary when the jump is released", () => {
-    const a = makeSystemMessage("task_claim", fullTaskMeta(), { id: "a" });
-    const b = makeSystemMessage("task_status", fullTaskMeta({ task_status: "in_review" }), {
-      id: "b",
-    });
-    const html = renderCluster([a, b], [seededTask()]);
-    expect(html.match(/data-system-event-row="1"/g) ?? []).toHaveLength(1);
-    expect(html).toContain('data-system-message-id="b"');
-    expect(html).not.toContain('data-system-message-id="a"');
-    expect(html).not.toContain("msg-jump-flash");
   });
 
   it("faithfully renders whatever subtypes it is handed, without re-gating (defensive passthrough)", () => {
@@ -231,24 +187,85 @@ describe("SystemActivityCluster (PR-10)", () => {
   });
 });
 
-describe("exact activity member identity", () => {
-  it("selects the persisted ID of an older event even when the same task has a newer event", () => {
-    const a = makeSystemMessage("task_create", fullTaskMeta(), { id: "create-E" });
-    const b = makeSystemMessage("task_status", fullTaskMeta(), { id: "status-E" });
-    const html = renderCluster([a, b], [seededTask()], {
-      locateMessageId: "create-E",
-      jumpMessageId: "create-E",
-    });
-    expect(html).not.toContain('data-system-message-id="status-E"');
-    expect(html).toMatch(/msg-jump-flash[^>]*data-system-message-id="create-E"/);
-    expect(html.match(/data-message-conversation-id="conv-1"/g)).toHaveLength(1);
-    expect(html.match(/msg-jump-flash/g)).toHaveLength(1);
+function makeHistoryEntry(
+  id: string,
+  createdAt: number,
+  meta: Partial<TaskSystemMetadata> & { subtype: TaskSystemMetadata["subtype"] },
+): TaskHistoryEntry {
+  return {
+    id,
+    createdAt,
+    meta: {
+      task_id: "task-42",
+      task_number: 42,
+      task_status: "in_progress",
+      task_title: "wire registry",
+      task_assignee: null,
+      actor: { kind: "agent", id: "a-alice", name: "Alice" },
+      ...meta,
+    } as TaskSystemMetadata,
+  };
+}
+
+function renderFoldTimeline(entries: TaskHistoryEntry[], initialShowAll = false): string {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  qc.setQueryData(taskHistoryKey("task-42"), entries);
+  return renderToStaticMarkup(
+    React.createElement(
+      StaticRouter,
+      { location: "/" },
+      React.createElement(
+        QueryClientProvider,
+        { client: qc },
+        React.createElement(TaskFoldTimeline, { taskId: "task-42", initialShowAll }),
+      ),
+    ),
+  );
+}
+
+describe("TaskFoldTimeline — preview truncation, scroll cap, and lifetime round numbering", () => {
+  // 8 entries newest-first spanning 3 in_progress rounds:
+  // oldest -> newest: create, in_progress (r1), in_review, in_progress (r2), edit, in_review, in_progress (r3), in_review
+  const longHistory: TaskHistoryEntry[] = [
+    makeHistoryEntry("e8", 8_000, { subtype: "task_status", task_status: "in_review" }),
+    makeHistoryEntry("e7", 7_000, { subtype: "task_status", task_status: "in_progress" }),
+    makeHistoryEntry("e6", 6_000, { subtype: "task_status", task_status: "in_review" }),
+    makeHistoryEntry("e5", 5_000, { subtype: "task_edit", task_status: "in_progress" }),
+    makeHistoryEntry("e4", 4_000, { subtype: "task_status", task_status: "in_progress" }),
+    makeHistoryEntry("e3", 3_000, { subtype: "task_status", task_status: "in_review" }),
+    makeHistoryEntry("e2", 2_000, { subtype: "task_status", task_status: "in_progress" }),
+    makeHistoryEntry("e1", 1_000, { subtype: "task_create", task_status: "todo" }),
+  ];
+
+  it("shows only the newest 5 items by default without a scroll container, preserving lifetime round numbers", () => {
+    const html = renderFoldTimeline(longHistory, false);
+    expect(html.match(/data-task-history-item/g) ?? []).toHaveLength(5);
+    expect(html).toContain('data-task-fold-expanded="preview"');
+    expect(html).not.toContain("data-task-fold-scroll");
+    expect(html).toContain("data-task-fold-more");
+    expect(html).toContain("8");
+    // e7 is lifetime round 3 and e4 is lifetime round 2 — NOT misnumbered as round 2 / round 1.
+    expect(html).toContain("round 3");
+    expect(html).toContain("round 2");
+    expect(html).not.toContain("round 1");
   });
 
-  it("does not flash a task-number/text alias or absent event", () => {
-    const a = makeSystemMessage("task_create", fullTaskMeta(), { id: "create-E" });
-    const html = renderCluster([a], [seededTask()], { jumpMessageId: "42" });
-    expect(html).not.toContain("msg-jump-flash");
-    expect(html).toContain('data-system-message-id="create-E"');
+  it("wraps all items inside the max-height scroll container when expanded to full history", () => {
+    const html = renderFoldTimeline(longHistory, true);
+    expect(html.match(/data-task-history-item/g) ?? []).toHaveLength(8);
+    expect(html).toContain('data-task-fold-expanded="all"');
+    expect(html).toContain("data-task-fold-scroll");
+    expect(html).toContain("data-task-fold-more");
+    expect(html).toContain("round 3");
+    expect(html).toContain("round 2");
+    expect(html).toContain("round 1");
+  });
+
+  it("omits both the scroll wrapper and show-more button when history has <= 5 entries", () => {
+    const shortHistory = longHistory.slice(0, 5);
+    const html = renderFoldTimeline(shortHistory, false);
+    expect(html.match(/data-task-history-item/g) ?? []).toHaveLength(5);
+    expect(html).not.toContain("data-task-fold-scroll");
+    expect(html).not.toContain("data-task-fold-more");
   });
 });

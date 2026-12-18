@@ -1,8 +1,13 @@
 import { useEffect, useMemo } from "react";
+import { BookmarkFilledIcon, BookmarkIcon } from "@/icons";
+import { iconMarkup, type NativeBarAction } from "@/components/layout/native-page-bar";
+import { useTitlebarActionsClaim } from "@/components/layout/titlebar-actions";
+import { t, useLocale } from "@/lib/i18n";
 import { useCompactLayout } from "@/navigation/layout";
 import { useChatBrowse } from "./use-chat-browse";
 import { useWorkspaceActions } from "./use-workspace-actions";
 import { ChatBrowseSidebar } from "./chat-browse-sidebar";
+import { useNativeChatList } from "./sidebar/native-chat-list";
 import { WorkspaceActionDialogs } from "./workspace-action-dialogs";
 import { SectionLayer } from "@/components/layout/section-layer";
 import { SavedListView } from "@/pages/chat/saved-list-view";
@@ -12,6 +17,7 @@ import type { ChatShellModel } from "@/features/conversation-shell/conversation-
 import type { ConversationContent } from "@/features/conversation-shell/conversation-content";
 import { ConversationStage } from "@/features/conversation-shell/conversation-stage";
 import { requestOpenSearch } from "@/features/search/search-scope";
+import { subscribeCreateProjectRequest } from "@/features/onboarding/onboarding-storage";
 import type { TitlebarSearchNav } from "@/features/search/titlebar-search";
 import { routes } from "@/router";
 
@@ -33,6 +39,11 @@ export function ChatShell({
 }) {
   const compact = useCompactLayout();
   const showList = compact && isChatSidebarPage(model, content);
+  const showWideSidebar = !compact && model.view !== "saved";
+  const nativeChatList = useNativeChatList(
+    model.appSection === "chat" && (compact || showWideSidebar),
+  );
+  const nativeWideSidebar = showWideSidebar && nativeChatList;
   const {
     route,
     nav,
@@ -46,7 +57,35 @@ export function ChatShell({
   } = model;
 
   const workspaceActions = useWorkspaceActions(workspaces, selectedWorkspaceId);
+
+  useEffect(
+    () =>
+      subscribeCreateProjectRequest(() => {
+        workspaceActions.setCreateWorkspaceOpen(true);
+      }),
+    [workspaceActions],
+  );
   const { savedFilter, setSavedFilter } = useChatBrowse();
+  const locale = useLocale();
+
+  // Beside a vertical native bar (open iPhone Duo), Saved moves out of the
+  // left sidebar onto the right vertical bar. View switches swap to a filled
+  // glyph instead of `isSelected` (which fills a solid black disc).
+  const sectionTitlebarActions = useMemo<NativeBarAction[] | null>(() => {
+    void locale;
+    if (compact || appSection !== "chat") {
+      return null;
+    }
+    return [
+      {
+        id: "saved",
+        label: t("chat.saved"),
+        icon: iconMarkup(view === "saved" ? BookmarkFilledIcon : BookmarkIcon),
+        run: () => (view === "saved" ? nav.toChat() : nav.toChatSaved()),
+      },
+    ];
+  }, [compact, appSection, view, nav, locale]);
+  useTitlebarActionsClaim(sectionTitlebarActions, { layer: "section" });
 
   // Wide layout unifies all search into the floating popover; if a URL lands
   // on `/chat/search` while wide (e.g. resizing from compact), hand off to the
@@ -85,10 +124,19 @@ export function ChatShell({
       {(appSection === "chat" || deferredSection === "chat") && (
         <SectionLayer visible>
           <>
-            {(!compact || showList) && (
-              <SidebarSlot fill={compact}>
-                <ChatBrowseSidebar model={model} actions={workspaceActions} fill={compact} />
-              </SidebarSlot>
+            {nativeWideSidebar ? (
+              <ChatBrowseSidebar model={model} actions={workspaceActions} fill={false} native />
+            ) : (
+              (showWideSidebar || showList) && (
+                <SidebarSlot fill={compact}>
+                  <ChatBrowseSidebar
+                    model={model}
+                    actions={workspaceActions}
+                    fill={compact}
+                    native={appSection === "chat"}
+                  />
+                </SidebarSlot>
+              )
             )}
             {!showList &&
               (view === "saved" ? (

@@ -1,7 +1,7 @@
 import { type JSX, type ReactNode } from "react";
 import {
   ActivityIcon,
-  ArrowDownToLineIcon,
+  BookmarkIcon,
   ChatsIcon,
   ComputerIcon,
   MembersIcon,
@@ -41,8 +41,8 @@ interface NavRailProps {
    * badge already uses, not a second colour language (#task:1408).
    */
   dots?: Partial<Record<AppSection, boolean>>;
-  /** Shown above Settings while an app update awaits the user. */
-  update?: { label: string; onClick: () => void } | null;
+  /** Saved messages entry placed below Computers. */
+  saved?: { active: boolean; onSelect: () => void };
   /** Hover of a section button; drives the hidden sidebar's peek. */
   onHoverSection?: (section: AppSection) => void;
   onHoverEnd?: () => void;
@@ -113,12 +113,13 @@ export function NavRail({
   current,
   onChange,
   dots,
-  update,
+  saved,
   onHoverSection,
   onHoverEnd,
   peeking = false,
 }: NavRailProps): JSX.Element {
   const settingsSelected = current === "settings";
+  const savedSelected = saved?.active === true;
   return (
     <nav
       aria-label={t("ui.appSections")}
@@ -131,7 +132,7 @@ export function NavRail({
     >
       <TooltipProvider>
         {navItems().map((item) => {
-          const selected = item.id === current;
+          const selected = item.id === current && !(item.id === "chat" && savedSelected);
           const hasDot = dots?.[item.id] === true;
           return (
             <Tooltip key={item.id} open={peeking ? false : undefined}>
@@ -166,35 +167,47 @@ export function NavRail({
             </Tooltip>
           );
         })}
+
+        {saved ? (
+          <Tooltip open={peeking ? false : undefined}>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                aria-label={t("chat.saved")}
+                aria-current={savedSelected ? "page" : undefined}
+                onClick={saved.onSelect}
+                onPointerEnter={(event) => {
+                  if (event.pointerType !== "touch") {
+                    onHoverEnd?.();
+                  }
+                }}
+                className="nav-rail__item flex size-(--nav-rail-width) shrink-0 items-center justify-center transition-colors"
+              >
+                <BookmarkIcon className="size-[18px]" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="right">{t("chat.saved")}</TooltipContent>
+          </Tooltip>
+        ) : null}
+
+        <div className="mt-auto flex flex-col items-center gap-2">
+          <button
+            type="button"
+            title={t("ui.settings")}
+            aria-label={t("ui.settings")}
+            aria-current={settingsSelected ? "page" : undefined}
+            onClick={() => onChange("settings")}
+            onPointerEnter={(event) => {
+              if (event.pointerType !== "touch") {
+                onHoverSection?.("settings");
+              }
+            }}
+            className="nav-rail__item flex size-(--nav-rail-width) shrink-0 items-center justify-center transition-colors"
+          >
+            <SettingsIcon className="size-[18px]" />
+          </button>
+        </div>
       </TooltipProvider>
-
-      {update ? (
-        <button
-          type="button"
-          title={update.label}
-          aria-label={update.label}
-          onClick={update.onClick}
-          className="nav-rail__item mt-auto flex size-(--nav-rail-width) shrink-0 items-center justify-center text-(--accent) transition-colors"
-        >
-          <ArrowDownToLineIcon className="size-[18px]" />
-        </button>
-      ) : null}
-
-      <button
-        type="button"
-        title={t("ui.settings")}
-        aria-label={t("ui.settings")}
-        aria-current={settingsSelected ? "page" : undefined}
-        onClick={() => onChange("settings")}
-        onPointerEnter={(event) => {
-          if (event.pointerType !== "touch") {
-            onHoverSection?.("settings");
-          }
-        }}
-        className={`nav-rail__item ${update ? "" : "mt-auto "}flex size-(--nav-rail-width) shrink-0 items-center justify-center transition-colors`}
-      >
-        <SettingsIcon className="size-[18px]" />
-      </button>
     </nav>
   );
 }

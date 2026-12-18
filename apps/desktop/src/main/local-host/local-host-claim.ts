@@ -26,7 +26,6 @@ const InstallationIdSchema = z.string().uuid();
 export type LocalHostClaimStatus =
   | { status: "unclaimed"; hostId: null }
   | { status: "claimed"; hostId: string }
-  | { status: "revoked"; hostId: string | null }
   | { status: "error"; hostId: string | null }
   | { status: "failed"; hostId: string | null };
 
@@ -114,9 +113,8 @@ export function buildHostClaimInput(input: {
 /** Normalize a renderer-supplied path to its pathname, stripping
  *  query strings and fragments. The renderer hands us strings like
  *  `/api/hosts/<id>/rotate-token?x=1` or `.../revoke#frag`; the
- *  pathname is what `backendUrl()` ultimately routes against on the
- *  Hono side, so all sensitive matching MUST be done against the
- *  pathname rather than the raw string.
+ *  pathname is what the backend routes against, so all route matching
+ *  MUST be done against the pathname rather than the raw string.
  *
  *  This helper is intentionally lossy and does NOT validate the
  *  input — anything `new URL(input, base)` can resolve becomes a
@@ -124,7 +122,7 @@ export function buildHostClaimInput(input: {
  *  bare strings like `not-a-path`). Callers that need to reject
  *  non-relative input (e.g. {@link assertApiProxyPath}) must run a
  *  raw check on the original string FIRST. */
-function pathnameOf(rawPath: string): string {
+export function apiProxyPathname(rawPath: string): string {
   try {
     return new URL(rawPath, "http://silverhand.local").pathname;
   } catch {
@@ -132,33 +130,28 @@ function pathnameOf(rawPath: string): string {
   }
 }
 
+export function isHostDeleteApiPath(path: string): boolean {
+  return /^\/api\/hosts\/[^/]+$/.test(apiProxyPathname(path));
+}
+
 /** Routes that the desktop main process owns end-to-end and that
  *  must NEVER be reachable through the generic renderer proxy
- *  (`backend:request` / `backend:upload`). Two reasons:
+ *  (`backend:request` / `backend:upload`):
  *
- *  - `claim-or-create` and `rotate-token` responses carry cleartext
- *    `host_token` bytes that belong in `daemon-config.json`, not in
- *    any value the renderer can read.
- *  - `revoke` has a local side-effect (clearing daemon-config when
- *    the user revokes the current host) that only the dedicated
- *    main IPC performs. Letting the renderer hit the route through
- *    the proxy would leave the local daemon-config out of sync.
+ *  - `claim-or-create` responses carry cleartext `host_token` bytes
+ *    that belong in `computer-binding.json`, not in any value the
+ *    renderer can read.
  *
- *  GET `/api/hosts` is intentionally NOT in this set — it is owner-
- *  filtered server-side and returns no token. The renderer uses the
- *  generic proxy to populate the Hosts settings page.
+ *  `DELETE /api/hosts/:id` is intentionally allowed through the
+ *  generic proxy: its response carries `{ host_id, deleted: true }`
+ *  (no secret token bytes), and `proxyBackendRequest` reconciles local
+ *  binding cleanup via `reconcileDeletedLocalHost` on success.
  *
- *  IMPORTANT: matching is done against the normalized pathname (no
- *  query, no fragment). A naive `endsWith('/rotate-token')` against
- *  the raw input would let `/api/hosts/<id>/rotate-token?x=1` slip
- *  past, and the renderer could then receive cleartext `host_token`
- *  bytes via the generic proxy. */
+ *  GET `/api/hosts` is likewise allowed — it is owner-filtered
+ *  server-side and returns no token. */
 function isMainManagedHostPath(path: string): boolean {
-  const pathname = pathnameOf(path);
-  if (pathname === apiPaths.hostClaimOrCreate) return true;
-  if (pathname.startsWith("/api/hosts/") && pathname.endsWith("/rotate-token")) return true;
-  if (pathname.startsWith("/api/hosts/") && pathname.endsWith("/revoke")) return true;
-  return false;
+  const pathname = apiProxyPathname(path);
+  return pathname === apiPaths.hostClaimOrCreate;
 }
 
 /** Gate applied to every renderer-issued `backend:request` /
@@ -167,7 +160,7 @@ function isMainManagedHostPath(path: string): boolean {
  *  1. RAW startsWith `/api/`. This rejects absolute URLs
  *     (`http://evil.example/api/x`) and protocol-relative URLs
  *     (`//evil.example/api/x`) before any normalization happens.
- *     Without this layer, `pathnameOf()` would happily extract
+ *     Without this layer, `apiProxyPathname()` would happily extract
  *     `/api/x` from an attacker-controlled origin, the deny-list
  *     would miss because the path isn't in the main-managed set, and
  *     `backendUrl()` (which uses `new URL(path, backendBase)` —
@@ -177,8 +170,8 @@ function isMainManagedHostPath(path: string): boolean {
  *  2. Main-managed deny-list (`isMainManagedHostPath`). After the
  *     raw gate accepts only relative `/api/...` strings, this
  *     normalizes the pathname (stripping `?` and `#`) and rejects
- *     claim / rotate / revoke so renderer can't reach those routes
- *     through the generic proxy. */
+ *     claim / rotate so the renderer can never read cleartext
+ *     `host_token` bytes through the generic proxy. */
 export function assertApiProxyPath(path: string): void {
   if (!path.startsWith("/api/")) {
     throw new Error(`desktop backend proxy only accepts /api/* paths: ${path}`);
@@ -188,37 +181,10 @@ export function assertApiProxyPath(path: string): void {
   }
 }
 
-export function applyRotateSideEffects(input: {
-  daemonConfigPath: string;
-  serverUrl: string;
-  hostId: string;
-  hostToken: string;
-}): void {
-  const existing = readDaemonHostConfig(input.daemonConfigPath);
-  writeDaemonHostConfig(input.daemonConfigPath, {
-    server_url: input.serverUrl,
-    host_id: input.hostId,
-    host_token: input.hostToken,
-    // Preserve when present; omit (-> undefined in JSON / absent in
-    // the on-disk file) when the current config doesn't have it. The
-    // 5b fingerprint encoding keeps `<none>` and explicit values in
-    // distinct buckets.
-    ...(existing?.profile_version !== undefined
-      ? { profile_version: existing.profile_version }
-      : {}),
-    // Preserve the local/package insecure-remote opt-in across token
-    // rotation. Rotate refreshes only the host token; dropping this
-    // field would make a daemon attached to an explicitly allowed
-    // http:// remote start rejecting the same config on the next
-    // reload/restart.
-    ...(existing?.allow_insecure_remote === true ? { allow_insecure_remote: true } : {}),
-  });
-}
-
-/** Reconcile local daemon-config when a host is revoked. Returns
- *  `'cleared'` when the revoked host id matches the desktop's current
+/** Reconcile local daemon-config when a host is deleted. Returns
+ *  `'cleared'` when the deleted host id matches the desktop's current
  *  local-host binding (config dropped), `'unchanged'` otherwise. */
-export function applyRevokeSideEffects(input: {
+export function applyDeleteLocalHostSideEffects(input: {
   daemonConfigPath: string;
   hostId: string;
 }): "cleared" | "unchanged" {

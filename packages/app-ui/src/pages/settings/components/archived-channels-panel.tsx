@@ -33,6 +33,7 @@ import {
 } from "@/components/ui/date-filter-select";
 import { ArchivedListSkeleton } from "./archived-list-skeleton";
 import { FloatingPaneChrome, PaneHeader, PaneShell } from "@/components/layout/pane-shell";
+import { EmptyState } from "@/components/ui/empty-state";
 import { t } from "@/lib/i18n";
 
 /** Archived-view filter selection. Lifted to App so it survives pane
@@ -133,7 +134,7 @@ export function ArchivedChannelsPanel({
 
         <FilterPanel
           disclosure={filterDisclosure}
-          className="shrink-0 border-b border-border-subtle px-4 py-3"
+          className="shrink-0 border-b border-border-subtle px-(--pane-inset) py-3"
         >
           <div className="flex flex-wrap items-end gap-3">
             <FilterBlock label={t("chat.project")} className="w-full sm:w-72">
@@ -156,7 +157,7 @@ export function ArchivedChannelsPanel({
         </FilterPanel>
       </FloatingPaneChrome>
 
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3">
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-(--pane-inset) py-3">
         {/* Workspaces first: restoring a workspace is the precondition for
          * reaching anything archived inside it. */}
         {workspaceRows.length > 0 ? (
@@ -212,7 +213,16 @@ export function ArchivedChannelsPanel({
           </section>
         ) : workspaceRows.length === 0 ? (
           <EmptyState
-            text={hasFilters ? t("chat.noArchivedProjectsOr") : t("chat.nothingArchived")}
+            fill
+            title={hasFilters ? t("chat.noArchivedProjectsOr") : t("chat.nothingArchived")}
+            action={
+              hasFilters
+                ? {
+                    label: t("conversationShell.clearFilters"),
+                    onClick: () => onFilterChange(ARCHIVED_FILTER_DEFAULT),
+                  }
+                : undefined
+            }
           />
         ) : null}
       </div>
@@ -368,14 +378,6 @@ function ArchivedChannelRow({
         </button>
       </CollectionItemCard>
     </li>
-  );
-}
-
-function EmptyState({ text }: { text: string }): JSX.Element {
-  return (
-    <div className="rounded-md border border-dashed border-border px-4 py-8 text-center text-sm text-text-muted">
-      {text}
-    </div>
   );
 }
 

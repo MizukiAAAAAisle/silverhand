@@ -23,8 +23,8 @@
 .sidebar-peek {
   position: absolute;
   top: 0;
-  bottom: var(--frame-padding, 0px);
-  left: calc(var(--frame-padding, 0px) * 2 + var(--nav-rail-width));
+  bottom: var(--frame-padding);
+  left: calc(var(--frame-padding) * 2 + var(--nav-rail-width));
   z-index: 30;
   clip-path: inset(-32px -64px -32px 0);
   pointer-events: none;
@@ -39,8 +39,8 @@
 .sidebar-peek > .sidebar-surface {
   overflow: hidden;
   border: var(--floating-border);
-  border-radius: var(--sidebar-peek-radius, var(--pane-radius, var(--card-radius, 0)));
-  corner-shape: var(--pane-corner-shape, normal);
+  border-radius: var(--pane-radius);
+  corner-shape: var(--corner-shape);
   box-shadow: var(--shadow-popover);
 }
 /* The floating frame owns edge and corners; the docked pane's own radius and
@@ -111,7 +111,7 @@
   }
 }
 .offline-gate-fade {
-  animation: offline-gate-in 180ms var(--ease, ease-out) both;
+  animation: offline-gate-in 180ms var(--ease) both;
 }
 @media (prefers-reduced-motion: reduce) {
   .grid-loader-cell {
@@ -127,16 +127,47 @@
   mask-image: linear-gradient(to bottom, #000 calc(100% - 1.5lh), transparent);
 }
 
+/* When iOS hosts the wide Chats sidebar natively, the sheet reserves its
+   column width + gap directly without rendering a DOM `<aside>` underneath.
+   Keep `padding-inline-start` instant (single layout pass, zero per-frame
+   ResizeObserver bridge traffic) and glide WebView-backed primary bodies via
+   GPU transform in lockstep with UIKit `WideSplitMotion`. */
+[data-section-sheet] {
+  padding-inline-start: var(--native-sidebar-reserved, 0px);
+}
+@keyframes native-sidebar-slide {
+  from {
+    transform: translate3d(var(--native-sidebar-slide-from, 0px), 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+html[data-native-sidebar-animating]:not([data-native-sidebar-dragging])
+  [data-section-sheet]
+  [data-pane-primary],
+html[data-native-sidebar-animating]:not([data-native-sidebar-dragging])
+  [data-section-sheet]:not(:has([data-pane-row]))
+  > * {
+  animation: native-sidebar-slide 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-native-sidebar-animating] [data-section-sheet] [data-pane-primary],
+  html[data-native-sidebar-animating] [data-section-sheet]:not(:has([data-pane-row])) > * {
+    animation: none;
+  }
+}
+
 /* Shared surface geometry; theme corner overrides still adapt to the app frame. */
 .nav-rail,
 [data-panel],
 [data-pane-clip] {
-  border-radius: var(--pane-radius, var(--card-radius, 0));
-  corner-shape: var(--pane-corner-shape, normal);
+  border-radius: var(--pane-radius);
+  corner-shape: var(--corner-shape);
 }
 
 [data-panel] {
-  border: var(--pane-border, none);
+  border: var(--pane-border);
 }
 
 [data-panel-card="row"],
@@ -145,7 +176,7 @@
   border-radius: var(--row-radius);
 }
 [data-panel-card="profile-section"] {
-  border-radius: var(--profile-section-radius, var(--card-radius));
+  border-radius: var(--profile-section-radius);
 }
 [data-panel-pill] {
   border-radius: var(--chip-radius);
@@ -214,4 +245,40 @@
   margin-left: auto;
   margin-right: -4px;
   border-radius: 999px;
+}
+
+/* Desktop docked sidebar is part of the window, not a card: it sits on the app
+   ground. Pinned rows repaint that ground with a fixed attachment so they line
+   up with the window behind them while the list scrolls. */
+html[data-layout="regular"]:not([data-vertical-bar]):not(:has([data-native-nav-rail]))
+  .sidebar-slot
+  [data-panel="sidebar"] {
+  --pane-radius: 0px;
+  --pane-border: 0;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+html[data-layout="regular"]:not([data-vertical-bar]):not(:has([data-native-nav-rail]))
+  .sidebar-slot
+  [data-panel="sidebar"]
+  :is([data-recent-filter], [data-sidebar-cta-slot]) {
+  background-color: var(--bg-app);
+  background-image: var(--app-paper);
+  background-size: 100vw 100vh;
+  background-repeat: no-repeat;
+  background-attachment: fixed;
+}
+
+/* Section headers double as window drag handles. */
+.app-shell[data-window-strip] [data-pane-header] {
+  -webkit-app-region: drag;
+}
+.app-shell[data-window-strip] [data-pane-header] :is(button, a, input, select, [role="button"]) {
+  -webkit-app-region: no-drag;
+}
+
+/* Desktop composer floats over the stream: no top rule. Its shell's shape is
+   each theme family's (soft.hooks.css, poster.hooks.css). */
+html[data-layout="regular"] form[data-composer] {
+  border-top-color: transparent;
 }

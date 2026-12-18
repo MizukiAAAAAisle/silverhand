@@ -5,14 +5,13 @@ import { MobileHeaderAction } from "@/components/layout/mobile-header-slot";
 import { iconMarkup, nativeActionBar, useNativeBar } from "@/components/layout/native-page-bar";
 import { ComputerIcon, PlusIcon } from "@/icons";
 import type { HostDto } from "@silverhand/shared";
-import { Button } from "@/components/ui/button";
 import { computerCopy } from "@/features/computers/model/computer-copy";
 import { useHostStatusQuery } from "@/features/computers/hooks/hooks";
 import {
   describeHostStatus,
   type HostStatusTone,
 } from "@/pages/computer/model/host-status-presentation";
-import { SidebarRow, SidebarSection } from "@/components/layout/sidebar-shared";
+import { SidebarRow } from "@/components/layout/sidebar-shared";
 import { useCompactLayout } from "@/navigation/layout";
 import { t } from "@/lib/i18n";
 
@@ -34,7 +33,7 @@ export function ComputerSidebarShell({
   onAddComputer,
 }: ComputerSidebarShellProps): JSX.Element {
   const sorted = sortHostsForSidebar(
-    hosts.filter((host) => host.status === "active" || host.status === "revoked"),
+    hosts.filter((host) => host.status === "active"),
     localHostId,
   );
 
@@ -74,56 +73,23 @@ export function ComputerSidebarShell({
       ))
     );
 
-  // The compact page title already names the only group, so the group header
-  // goes and its add action moves to the navigation bar.
-  if (compact) {
-    return (
-      <DirectorySidebar>
-        {native.clearance}
-        {onAddComputer && !native.active ? (
-          <MobileHeaderAction>
-            <button
-              type="button"
-              className="mobile-header-action focus-outline"
-              onClick={onAddComputer}
-              aria-label={computerCopy().addComputer}
-            >
-              <PlusIcon size={20} strokeWidth={2.25} />
-            </button>
-          </MobileHeaderAction>
-        ) : null}
-        <ul className="space-y-0.5">{rows}</ul>
-      </DirectorySidebar>
-    );
-  }
-
+  // One flat list: the title (sidebar or compact page) already names the group.
   return (
     <DirectorySidebar>
-      <SidebarSection
-        label={t("computers.computers2")}
-        icon={<ComputerIcon className="size-3.5" />}
-        count={sorted.length}
-        collapsible
-        defaultExpanded
-        persistId="computer-directory"
-        actionAlwaysVisible
-        action={
-          onAddComputer ? (
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-6 w-6"
-              onClick={onAddComputer}
-              aria-label={computerCopy().addComputer}
-              title={computerCopy().addComputer}
-            >
-              <PlusIcon className="size-3.5" />
-            </Button>
-          ) : undefined
-        }
-      >
-        {rows}
-      </SidebarSection>
+      {native.clearance}
+      {compact && onAddComputer && !native.active ? (
+        <MobileHeaderAction>
+          <button
+            type="button"
+            className="mobile-header-action focus-outline"
+            onClick={onAddComputer}
+            aria-label={computerCopy().addComputer}
+          >
+            <PlusIcon size={20} strokeWidth={2.25} />
+          </button>
+        </MobileHeaderAction>
+      ) : null}
+      <ul className="space-y-0.5">{rows}</ul>
     </DirectorySidebar>
   );
 }
@@ -160,19 +126,15 @@ function ComputerRow({
   isSelected: boolean;
   onSelect: () => void;
 }): JSX.Element {
-  // Lifecycle bucketing reads the backend-owned `status` enum; never
-  // re-derive it from raw timestamps. Pending is filtered out upstream
-  // (modal-scoped draft), so a row is either `active` or `revoked` here.
-  const isRevoked = host.status === "revoked";
   const isAppManaged = host.provisioning_source === "app_install";
 
   // Live availability — one request on mount, then event-driven via
-  // host-connection-sync. Disabled for revoked (terminal, nothing live).
-  const statusQuery = useHostStatusQuery(host.id, { enabled: !isRevoked });
+  // host-connection-sync.
+  const statusQuery = useHostStatusQuery(host.id);
   const view = statusQuery.data ? describeHostStatus(statusQuery.data) : null;
 
-  const availabilityLabel = isRevoked ? computerCopy().lifecycleRevoked : (view?.label ?? null);
-  const pip = isRevoked ? null : view ? TONE_TO_PIP[view.tone] : null;
+  const availabilityLabel = view?.label ?? null;
+  const pip = view ? TONE_TO_PIP[view.tone] : null;
 
   return (
     <SidebarRow
@@ -196,7 +158,7 @@ function AppManagedBadge(): JSX.Element {
   return (
     <span
       data-computer-app-managed
-      className="rounded-(--control-radius) border border-border-subtle px-1 text-(length:--text-badge) font-semibold uppercase tracking-wide"
+      className="rounded-(--chip-radius) bg-(--chip-bg) px-1 py-px text-(length:--text-badge) font-medium uppercase tracking-wide text-text-muted"
     >
       {computerCopy().appManaged}
     </span>

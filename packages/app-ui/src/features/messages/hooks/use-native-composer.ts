@@ -1,11 +1,16 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
+import { attachmentMediaKind, type QuotedMessagePreviewDto } from "@silverhand/shared";
 import type {
+  ComposerAttachment,
   ComposerEvent,
   ComposerMenuItem,
   ComposerPicker,
   ComposerPickerIcon,
+  ComposerQuotePreview,
   ComposerState,
 } from "@silverhand/client";
+import { presentAuthor } from "../model/author-presentation";
+import { formatQuotedPreviewText } from "../quote-reply-to-composer";
 import {
   AttachFileIcon,
   BotIcon,
@@ -16,10 +21,19 @@ import {
   UserIcon,
 } from "@/icons";
 import { iconMarkup } from "@/components/layout/native-page-bar";
+import { usePaneOverlayMode } from "@/components/layout/pane-overlay-state";
+import { measurePaneRect, observePaneGeometry } from "@/hooks/observe-pane-geometry";
 import { useCompactLayout } from "@/navigation/layout";
-import { usePageLive } from "@/navigation/page-stack";
-import { getPlatform } from "@/platform";
+import { usePageLive, usePageOverlayKey } from "@/navigation/page-stack";
+import { getOptionalPlatform } from "@/platform";
 import { agentAvatarImage } from "@/components/agent-avatar";
+import { useMaxAttachmentBytes } from "@/features/session/server-environment";
+import {
+  releaseNativeDraftFiles,
+  type CachedPendingAttachment as PendingAttachment,
+  type NativeDraftFile,
+} from "../composer-draft-cache";
+import { formatBytes } from "../model/format-bytes";
 import type { PickerItem } from "../model/composer-picker";
 import { avatarUrlOf, type PickerView } from "../model/composer-picker-rows";
 import { useOpenAgentActivity } from "./use-open-agent-activity";
@@ -28,7 +42,30 @@ import { t } from "@/lib/i18n";
 
 /** Whether the composer is drawn natively (iOS). */
 export function useNativeComposerPlatform(): boolean {
-  return getPlatform().composer !== undefined;
+  return getOptionalPlatform()?.composer !== undefined;
+}
+
+const activeSlotOwners = new Map<string, symbol>();
+
+export function claimNativeComposerSlot(
+  capability: NonNullable<ReturnType<typeof getOptionalPlatform>>["composer"],
+  key: string,
+  pane: HTMLElement | null,
+): () => void {
+  const token = Symbol(key);
+  activeSlotOwners.set(key, token);
+  return () => {
+    queueMicrotask(() => {
+      if (activeSlotOwners.get(key) !== token) {
+        return;
+      }
+      activeSlotOwners.delete(key);
+      clearMetrics(pane);
+      if (capability) {
+        void capability.remove(key).catch(() => {});
+      }
+    });
+  };
 }
 
 type PaneFrame = { left: number; width: number; bottom: number };
@@ -50,7 +87,7 @@ function usePaneFrame(
       return;
     }
     const measure = () => {
-      const rect = pane.getBoundingClientRect();
+      const rect = measurePaneRect(pane);
       const left = Math.round(rect.left);
       const width = Math.round(rect.width);
       const bottom = Math.max(0, Math.round(window.innerHeight - rect.bottom));
@@ -60,15 +97,7 @@ function usePaneFrame(
           : { left, width, bottom },
       );
     };
-    measure();
-    // A pane moves without resizing only when the window does.
-    const observer = new ResizeObserver(measure);
-    observer.observe(pane);
-    window.addEventListener("resize", measure);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", measure);
-    };
+    return observePaneGeometry(pane, measure);
   }, [host, enabled, compact]);
 
   return compact ? null : frame;
@@ -77,25 +106,30 @@ function usePaneFrame(
 const METRICS = ["rest", "reserve", "overlay", "picker"] as const;
 
 /** Sets the composer's metrics on its pane, which the page clears
- * (`--native-composer-*`, mobile.css); null clears them. Native measures from
- * the window's bottom, and the pane's end may sit above it (iPad's frame). */
+ * (`--native-composer-*`, mobile.css). Native measures from the window's
+ * bottom, and the pane's end may sit above it (iPad's frame). */
 function writeMetrics(
   host: HTMLElement | null,
-  metrics: Extract<ComposerEvent, { kind: "metrics" }> | null,
+  pane: HTMLElement | null,
+  metrics: Extract<ComposerEvent, { kind: "metrics" }>,
 ): void {
-  const pane = host?.closest<HTMLElement>("[data-panel]");
   if (!host || !pane) {
     return;
   }
   const gap = Math.max(0, window.innerHeight - host.getBoundingClientRect().bottom);
   for (const name of METRICS) {
     const property = `--native-composer-${name}`;
-    if (!metrics) {
-      pane.style.removeProperty(property);
-    } else {
-      const value = name === "picker" ? metrics[name] : Math.max(0, metrics[name] - gap);
-      pane.style.setProperty(property, `${value}px`);
-    }
+    const value = name === "picker" ? metrics[name] : Math.max(0, metrics[name] - gap);
+    pane.style.setProperty(property, `${value}px`);
+  }
+}
+
+function clearMetrics(pane: HTMLElement | null): void {
+  if (!pane) {
+    return;
+  }
+  for (const name of METRICS) {
+    pane.style.removeProperty(`--native-composer-${name}`);
   }
 }
 
@@ -120,18 +154,46 @@ interface NativeComposerOptions {
   humanAvatarUrls: Map<string, string | null>;
   /** Limits the activity line to these agents; null shows all. */
   activityAgentIds: readonly string[] | null | undefined;
+  /** Draft attachments rendered natively above the composer. */
+  attachments?: readonly PendingAttachment[];
+  /** Active quote-reply preview rendered natively above the composer. */
+  quoteReply?: QuotedMessagePreviewDto | null;
+  /** Keeps attachment removal disabled while a send is in flight. */
+  removeAttachmentsDisabled?: boolean;
   draft: string;
   caret: number;
   onChange: (text: string, caret: number, composing: boolean) => void;
   onSend: (text: string, caret: number) => void;
   onPick: (item: PickerItem) => void;
   onTrigger: (kind: "@" | "#") => void;
-  onFiles: (files: File[]) => void;
-  /** Cards for files native has chosen but not read yet (`filesPending`).
-   *  Without them each file arrives through `onFiles` once read. */
+  onNativeFiles?: (files: NativeDraftFile[]) => void;
+  /** Cards for files native has chosen before staging finishes (`filesPending`).
+   *  Without them each file arrives through `onNativeFiles` once staged. */
   onReserveFiles?: (entries: { filename: string; contentType: string }[]) => string[];
-  onFillFile?: (key: string, file: File) => void;
-  onFailFile?: (key: string) => void;
+  onFillNativeFile?: (key: string, file: NativeDraftFile) => void;
+  onFailFile?: (key: string, reason?: "too_large") => void;
+  onRemoveAttachment?: (key: string) => void;
+  onPreviewAttachment?: (key: string) => void;
+  onInsertAttachmentLabel?: (key: string) => void;
+  onCancelQuoteReply?: () => void;
+}
+
+function nativeQuoteOf(quote: QuotedMessagePreviewDto): ComposerQuotePreview {
+  const presentation = quote.author ? presentAuthor(quote.author) : null;
+  const authorName = presentation?.label ?? "";
+  const authorAvatarPath =
+    quote.author && quote.author.status === "active"
+      ? (quote.author.avatar_url ?? undefined)
+      : undefined;
+  const authorInitial = Array.from(authorName.trim())[0]?.toUpperCase() ?? "?";
+  return {
+    messageId: quote.id,
+    authorName,
+    authorAvatarPath,
+    authorInitial,
+    excerpt: formatQuotedPreviewText(quote),
+    cancelLabel: t("messages.cancelQuoteReply"),
+  };
 }
 
 function addMenu(offersMentions: boolean, offersChannels: boolean): ComposerMenuItem[] {
@@ -169,6 +231,39 @@ function nativePickerOf(
   return { rows, footer: view.status?.label ?? view.more ?? undefined };
 }
 
+function nativeAttachmentsOf(
+  items: readonly PendingAttachment[],
+  removeDisabled: boolean,
+): ComposerAttachment[] {
+  return items.map((item) => {
+    const uploading = item.state === "uploading";
+    const mediaKind = attachmentMediaKind(item.contentType, item.filename) ?? "file";
+    const isImage = mediaKind === "image";
+    const hasVisualPreview = Boolean((isImage || mediaKind === "video") && item.previewUrl);
+    const canPreview = Boolean(isImage && item.previewUrl);
+    const canInsertLabel = Boolean(!removeDisabled && item.label && item.state !== "error");
+
+    return {
+      id: item.key,
+      filename: item.filename,
+      sizeLabel: uploading ? undefined : formatBytes(item.size),
+      label: item.label,
+      state: item.state,
+      error: item.error,
+      preview: hasVisualPreview ? item.previewUrl : undefined,
+      isImage,
+      mediaKind,
+      canPreview,
+      canInsertLabel,
+      canRemove: !removeDisabled,
+      removeLabel: t("messages.removeAttachment"),
+      previewLabel: canPreview ? t("messages.previewImage") : undefined,
+      insertLabel:
+        canInsertLabel && item.label ? t("messages.insertInto", { label: item.label }) : undefined,
+    };
+  });
+}
+
 /**
  * Hands text editing to the native composer while this page is on screen.
  * The draft stays here: native reports each edit, and an edit made here
@@ -178,18 +273,24 @@ export function useNativeComposer(options: NativeComposerOptions): {
   focusText: (text: string, caret: number) => void;
 } {
   const { draft, caret, picker } = options;
-  const capability = getPlatform().composer;
+  const platform = getOptionalPlatform();
+  const capability = platform?.composer;
+  const compact = useCompactLayout();
   const live = usePageLive();
+  const overlayMode = usePaneOverlayMode();
+  const ownsPageStack = Boolean(platform?.navigation?.ownsPageStack);
+  const stackMounted = live || (compact && ownsPageStack);
   const native = useNativeComposerPlatform();
-  const wanted = options.shown && live && native;
+  const wanted = overlayMode === "active" && options.shown && stackMounted && native;
   const activity = useNativeComposerActivity(
     options.conversationId,
     options.activityAgentIds,
     native,
   );
   const openAgentActivity = useOpenAgentActivity();
-  const key = options.draftKey;
+  const key = usePageOverlayKey(options.draftKey);
   const frame = usePaneFrame(options.host, wanted);
+  const maxAttachmentBytes = useMaxAttachmentBytes();
   const shown = wanted && frame !== undefined;
   const state: ComposerState = {
     key,
@@ -204,7 +305,13 @@ export function useNativeComposer(options: NativeComposerOptions): {
       ? nativePickerOf(picker, options.agentAvatarUrls, options.humanAvatarUrls)
       : undefined,
     activity,
+    attachments:
+      options.attachments && options.attachments.length > 0
+        ? nativeAttachmentsOf(options.attachments, Boolean(options.removeAttachmentsDisabled))
+        : undefined,
+    quote: options.quoteReply ? nativeQuoteOf(options.quoteReply) : undefined,
     frame: frame ?? undefined,
+    maxAttachmentBytes: maxAttachmentBytes ?? undefined,
   };
   const latest = useRef({ ...options, openAgentActivity });
   latest.current = { ...options, openAgentActivity };
@@ -217,6 +324,8 @@ export function useNativeComposer(options: NativeComposerOptions): {
       return;
     }
     const host = options.host.current;
+    const pane = host?.closest<HTMLElement>("[data-panel]") ?? null;
+    const releaseSlot = claimNativeComposerSlot(capability, key, pane);
     // Native ids of files announced in `filesPending`, to the cards held for them.
     const reservedKeys = new Map<string, string>();
     const listening = capability.subscribe((event) => {
@@ -224,7 +333,7 @@ export function useNativeComposer(options: NativeComposerOptions): {
         return;
       }
       if (event.kind === "metrics") {
-        writeMetrics(host, event);
+        writeMetrics(host, pane, event);
       } else if (event.kind === "change") {
         shownText.current = event.text;
         latest.current.onChange(event.text, event.caret, event.composing);
@@ -238,6 +347,14 @@ export function useNativeComposer(options: NativeComposerOptions): {
         }
       } else if (event.kind === "activity") {
         latest.current.openAgentActivity(event.id);
+      } else if (event.kind === "attachmentRemove") {
+        latest.current.onRemoveAttachment?.(event.id);
+      } else if (event.kind === "attachmentPreview") {
+        latest.current.onPreviewAttachment?.(event.id);
+      } else if (event.kind === "attachmentInsertLabel") {
+        latest.current.onInsertAttachmentLabel?.(event.id);
+      } else if (event.kind === "quoteCancel") {
+        latest.current.onCancelQuoteReply?.();
       } else if (event.kind === "add") {
         if (event.id === "mention" || event.id === "channel") {
           latest.current.onTrigger(event.id === "mention" ? "@" : "#");
@@ -258,32 +375,44 @@ export function useNativeComposer(options: NativeComposerOptions): {
           const reserved = reservedKeys.get(id);
           reservedKeys.delete(id);
           if (reserved) {
-            latest.current.onFailFile?.(reserved);
+            latest.current.onFailFile?.(reserved, event.reason);
           }
         }
-      } else {
-        const loose: File[] = [];
+      } else if (event.kind === "files") {
+        const loose: NativeDraftFile[] = [];
         for (const file of event.files) {
+          const nativeFile: NativeDraftFile = {
+            nativeRef: file.nativeRef,
+            filename: file.name,
+            contentType: file.type || "application/octet-stream",
+            size: file.size,
+            previewDataUrl: file.previewDataUrl,
+          };
           const reserved = file.id === undefined ? undefined : reservedKeys.get(file.id);
           if (file.id !== undefined) {
             reservedKeys.delete(file.id);
           }
-          if (reserved) {
-            latest.current.onFillFile?.(reserved, decodeFile(file));
+          if (reserved && latest.current.onFillNativeFile) {
+            latest.current.onFillNativeFile(reserved, nativeFile);
           } else {
-            loose.push(decodeFile(file));
+            loose.push(nativeFile);
           }
         }
         if (loose.length > 0) {
-          latest.current.onFiles(loose);
+          if (latest.current.onNativeFiles) {
+            latest.current.onNativeFiles(loose);
+          } else {
+            releaseNativeDraftFiles(loose.map((item) => item.nativeRef));
+          }
         }
       }
     });
     return () => {
-      void listening.then((remove) => remove());
-      writeMetrics(host, null);
+      void listening.then((remove) => {
+        remove();
+      });
       shownText.current = null;
-      void capability.remove(key).catch(() => {});
+      releaseSlot();
     };
   }, [capability, shown, key, options.host]);
 
@@ -305,7 +434,7 @@ export function useNativeComposer(options: NativeComposerOptions): {
 
   return {
     focusText: (text, nextCaret) => {
-      if (!shown || !capability) {
+      if (!shown || !live || !capability) {
         return;
       }
       shownText.current = text;
@@ -314,11 +443,90 @@ export function useNativeComposer(options: NativeComposerOptions): {
   };
 }
 
-function decodeFile(file: { name: string; type: string; base64: string }): File {
-  const binary = atob(file.base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return new File([bytes], file.name, { type: file.type });
+export interface NativeJoinBarOptions {
+  host: RefObject<HTMLElement | null>;
+  shown: boolean;
+  draftKey: string;
+  label: string;
+  joining: boolean;
+  disabled: boolean;
+  onJoin: () => void;
+}
+
+/**
+ * Hands the non-member public-channel Join capsule to the native composer
+ * overlay for pane `draftKey`. Shares slot ownership with `useNativeComposer`
+ * so joining morphs the native capsule into the message composer in-place
+ * without dropping bottom clearance.
+ */
+export function useNativeJoinBar(options: NativeJoinBarOptions): void {
+  const platform = getOptionalPlatform();
+  const capability = platform?.composer;
+  const compact = useCompactLayout();
+  const live = usePageLive();
+  const overlayMode = usePaneOverlayMode();
+  const ownsPageStack = Boolean(platform?.navigation?.ownsPageStack);
+  const stackMounted = live || (compact && ownsPageStack);
+  const native = useNativeComposerPlatform();
+  const wanted =
+    overlayMode === "active" &&
+    options.shown &&
+    stackMounted &&
+    native &&
+    options.draftKey.length > 0;
+  const key = usePageOverlayKey(options.draftKey);
+  const frame = usePaneFrame(options.host, wanted);
+  const shown = wanted && frame !== undefined;
+  const state: ComposerState = {
+    key,
+    placeholder: "",
+    enabled: !options.disabled && !options.joining,
+    canSend: false,
+    sendLabel: "",
+    addLabel: "",
+    add: [],
+    accessoryHeight: 0,
+    join: {
+      label: options.label,
+      busy: options.joining,
+    },
+    frame: frame ?? undefined,
+  };
+  const latest = useRef(options);
+  latest.current = options;
+  const serialized = JSON.stringify(state);
+
+  useEffect(() => {
+    if (!shown || !capability) {
+      return;
+    }
+    const host = options.host.current;
+    const pane = host?.closest<HTMLElement>("[data-panel]") ?? null;
+    const releaseSlot = claimNativeComposerSlot(capability, key, pane);
+    const listening = capability.subscribe((event) => {
+      if (event.key !== key) {
+        return;
+      }
+      if (event.kind === "metrics") {
+        writeMetrics(host, pane, event);
+      } else if (event.kind === "join") {
+        if (!latest.current.disabled && !latest.current.joining) {
+          latest.current.onJoin();
+        }
+      }
+    });
+    return () => {
+      void listening.then((remove) => {
+        remove();
+      });
+      releaseSlot();
+    };
+  }, [capability, shown, key, options.host]);
+
+  useEffect(() => {
+    if (!shown || !capability) {
+      return;
+    }
+    void capability.sync(JSON.parse(serialized) as ComposerState).catch(() => {});
+  }, [capability, shown, serialized]);
 }

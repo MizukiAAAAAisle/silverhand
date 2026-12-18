@@ -5,7 +5,6 @@ import { EmptyIcon, ChevronDownIcon, ErrorIcon } from "@/icons";
 import { PanelEmpty, PanelError } from "./permissions-panel-state";
 import { toast } from "@/lib/toast";
 import type { AgentCapability, AgentDto } from "@silverhand/shared";
-import { ApiError } from "@/lib/api";
 import { getCurrentUserId } from "@/features/session/current-user";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { AVATAR_PX } from "@/components/avatar-scale";
@@ -16,6 +15,7 @@ import { cn } from "@/lib/cn";
 import { buildCapabilityGroups, CAPABILITY_COUNT } from "./capability-meta";
 import { canEditAgentCapabilities } from "./agent-permissions";
 import { useAgentCapabilities, useUpdateAgentCapabilities, useWorkspaceMemberLists } from "./hooks";
+import { describeCapabilitySaveError } from "./workspace-settings-model";
 import { t } from "@/lib/i18n";
 
 const GROUPS = buildCapabilityGroups();
@@ -28,19 +28,6 @@ function setEq(a: Set<string>, b: Set<string>): boolean {
   if (a.size !== b.size) return false;
   for (const x of a) if (!b.has(x)) return false;
   return true;
-}
-
-/** Turn a PUT failure into an operator-facing message. The backend gates
- *  edits on the human role (403) and rejects unknown buckets via the enum
- *  (400) — both must be visible even though the front-end also gates. */
-function describeSaveError(err: unknown): string {
-  if (err instanceof ApiError) {
-    if (err.kind === "backend_unreachable") return t("workspaces.saveFailedCannotReach");
-    if (err.status === 403) return t("workspaces.youDontHaveEdit");
-    if (err.status === 400) return t("workspaces.saveFailedSubmittedAn");
-    return t("workspaces.saveFailedStatus", { status: err.status });
-  }
-  return t("workspaces.saveFailed");
 }
 
 export interface AgentPermissionsPanelProps {
@@ -248,7 +235,7 @@ function AgentCapabilityEditor({
       // Roll the optimistic draft back to server truth and refetch.
       setDraft(null);
       void capsQuery.refetch();
-      toast.error(describeSaveError(err));
+      toast.error(describeCapabilitySaveError(err));
     }
   };
 
@@ -315,7 +302,7 @@ function AgentCapabilityEditor({
                 <div
                   key={item.key}
                   className={cn(
-                    "flex items-start gap-2 rounded-(--control-radius) px-1.5 py-1",
+                    "flex items-center gap-2 rounded-(--control-radius) px-1.5 py-1",
                     highlight ? "[outline:2px_solid_var(--border-focus)] -outline-offset-2" : null,
                   )}
                 >
@@ -323,15 +310,9 @@ function AgentCapabilityEditor({
                     checked={checked}
                     disabled={!canEdit || update.isPending}
                     onCheckedChange={(c) => toggle(item.key, c)}
-                    className="mt-0.5"
                     aria-label={item.label}
                   />
-                  <span className="flex flex-col">
-                    <span className="text-xs font-medium text-text-primary">{item.label}</span>
-                    <span className="text-(length:--text-meta) leading-tight text-text-muted">
-                      {item.hint}
-                    </span>
-                  </span>
+                  <span className="text-xs font-medium text-text-primary">{item.label}</span>
                 </div>
               );
             })}

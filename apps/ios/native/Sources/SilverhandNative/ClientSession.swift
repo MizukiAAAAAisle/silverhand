@@ -4,10 +4,12 @@ import Foundation
 @MainActor
 public final class ClientSession {
   public typealias Fetch = (URLRequest) async throws -> HTTPResult
+  public typealias UploadFromFile = (URLRequest, URL) async throws -> HTTPResult
   private let defaultServerURL: String?
   private let store: SessionStore
   public let contract: WireContract
   private let fetch: Fetch
+  private let uploadFromFile: UploadFromFile
   private let transport: NativeTransport
   private var record: SessionRecord?
   private var generation: UInt64 = 0
@@ -17,13 +19,20 @@ public final class ClientSession {
     let task: URLSessionWebSocketTask
     let generation: UInt64
   }
+  private struct RawAuthState {
+    let serverURL: String
+    let info: HTTPResult
+    let me: HTTPResult?
+  }
   private var sockets: [String: Socket] = [:]
+  private var prewarmedAuth: (generation: UInt64, task: Task<RawAuthState, Error>)?
   public var onSocket: (([String: Any]) -> Void)?
   public var onInvalidated: (() -> Void)?
 
   public init(
     store: SessionStore = KeychainSessionStore(), contract: WireContract? = nil,
     transport: NativeTransport = NativeTransport(), fetch: Fetch? = nil,
+    uploadFromFile: UploadFromFile? = nil,
     defaultServerURL: String? = nil
   ) throws {
     self.defaultServerURL = try defaultServerURL.map(Self.origin)
@@ -31,6 +40,7 @@ public final class ClientSession {
     self.contract = try contract ?? WireContract.bundled()
     self.transport = transport
     self.fetch = fetch ?? { try await transport.fetch($0) }
+    self.uploadFromFile = uploadFromFile ?? { try await transport.upload($0, fromFile: $1) }
     self.record = try store.read()
     transport.socketOpened = { [weak self] task in
       Task { @MainActor in self?.opened(task) }
@@ -60,12 +70,16 @@ public final class ClientSession {
     return result
   }
 
-  public func profile() throws -> [String: Any] {
-    try checkStorage()
+  private func ensureDefaultRecordIfNeeded() {
     if record == nil, let defaultServerURL {
       // A bundled default carries no credentials and never overwrites a saved origin.
       record = SessionRecord(serverURL: defaultServerURL, updatedAt: 0)
     }
+  }
+
+  public func profile() throws -> [String: Any] {
+    try checkStorage()
+    ensureDefaultRecordIfNeeded()
     guard let record else { return ["server_url": NSNull()] }
     return ["server_url": record.serverURL, "updated_at": record.updatedAt]
   }
@@ -109,6 +123,8 @@ public final class ClientSession {
   private func commit(_ next: SessionRecord?) throws {
     try store.write(next)
     generation &+= 1
+    prewarmedAuth?.task.cancel()
+    prewarmedAuth = nil
     closeAll()
     record = next
     storageBlocked = false
@@ -179,6 +195,8 @@ public final class ClientSession {
     // is available. Never hydrate the stale disk token in this process.
     do { try commit(next) } catch {
       generation &+= 1
+      prewarmedAuth?.task.cancel()
+      prewarmedAuth = nil
       closeAll()
       record?.token = nil
       storageBlocked = true
@@ -187,16 +205,57 @@ public final class ClientSession {
     if notify { onInvalidated?() }
   }
 
+  private func fetchRawAuthState(record: SessionRecord) async throws -> RawAuthState {
+    let infoRequest = try request(origin: record.serverURL, path: contract.serverInfo)
+    let meRequest = try record.token.map {
+      try request(origin: record.serverURL, path: contract.me, token: $0)
+    }
+    async let infoFetch = fetch(infoRequest)
+    async let meFetch: HTTPResult? = {
+      guard let meRequest else { return nil }
+      return try await fetch(meRequest)
+    }()
+    let info = try await infoFetch
+    let me = try await meFetch
+    return RawAuthState(serverURL: record.serverURL, info: info, me: me)
+  }
+
+  /// Starts `/server-info` and `/api/auth/me` in parallel ahead of JS mount so
+  /// network RTT overlaps WKWebView startup. Side effects (such as clearing a
+  /// rejected token) are deferred until `authState()` consumes the result.
+  public func prewarmAuthState() {
+    guard !storageBlocked else { return }
+    ensureDefaultRecordIfNeeded()
+    guard let record else { return }
+    let captured = generation
+    guard prewarmedAuth?.generation != captured else { return }
+    prewarmedAuth?.task.cancel()
+    prewarmedAuth = (
+      generation: captured,
+      task: Task { @MainActor [weak self] in
+        guard let self else { throw ClientError.staleSession }
+        return try await self.fetchRawAuthState(record: record)
+      }
+    )
+  }
+
   public func authState() async throws -> [String: Any] {
     try checkStorage()
+    ensureDefaultRecordIfNeeded()
     guard let record else { throw ClientError.noServer }
     let captured = generation
-    let info = try await fetch(request(origin: record.serverURL, path: contract.serverInfo))
+    let raw: RawAuthState
+    if let prewarmed = prewarmedAuth, prewarmed.generation == captured {
+      prewarmedAuth = nil
+      raw = try await prewarmed.task.value
+    } else {
+      prewarmedAuth?.task.cancel()
+      prewarmedAuth = nil
+      raw = try await fetchRawAuthState(record: record)
+    }
     try check(captured)
-    var result: [String: Any] = ["serverUrl": record.serverURL, "info": info.bridge()]
-    if let token = record.token {
-      let me = try await fetch(request(origin: record.serverURL, path: contract.me, token: token))
-      try check(captured)
+    var result: [String: Any] = ["serverUrl": raw.serverURL, "info": raw.info.bridge()]
+    if let me = raw.me {
       if me.status == 401 || me.status == 403 { try clearToken(notify: true) }
       result["me"] = me.bridge()
     }
@@ -289,6 +348,27 @@ public final class ClientSession {
     return try await send(outgoing, path: path, method: method, binary: binary)
   }
 
+  public struct AuthorizedMediaRequest: Sendable {
+    public let url: URL
+    public let headers: [String: String]
+
+    public init(url: URL, headers: [String: String]) {
+      self.url = url
+      self.headers = headers
+    }
+  }
+
+  /// Builds an authenticated URL + HTTP headers for native streaming consumers
+  /// (AVURLAsset / AVPlayerViewController) without exposing the bearer to JS.
+  public func authorizedMediaRequest(path: String) throws -> AuthorizedMediaRequest {
+    try checkStorage()
+    guard let record, let token = record.token else { throw ClientError.unauthorized }
+    try checkAPIPath(path)
+    let outgoing = try request(origin: record.serverURL, path: path, token: token)
+    guard let url = outgoing.url else { throw ClientError.invalidURL }
+    return AuthorizedMediaRequest(url: url, headers: outgoing.allHTTPHeaderFields ?? [:])
+  }
+
   /// A GET under the same rules as `proxy` whose body native consumes itself
   /// (an image for a native sheet), so it never crosses the bridge.
   public func download(path: String) async throws -> Data {
@@ -301,22 +381,37 @@ public final class ClientSession {
     return response.data
   }
 
-  public struct UploadFile {
+  public struct UploadFile: Sendable {
+    public enum Payload: Sendable {
+      case data(Data)
+      case fileURL(URL)
+    }
+
     public let fieldName: String
     public let filename: String
     public let contentType: String
-    public let data: Data
+    public let payload: Payload
 
     public init(fieldName: String, filename: String, contentType: String, data: Data) {
       self.fieldName = fieldName
       self.filename = filename
       self.contentType = contentType
-      self.data = data
+      self.payload = .data(data)
+    }
+
+    public init(fieldName: String, filename: String, contentType: String, fileURL: URL) {
+      self.fieldName = fieldName
+      self.filename = filename
+      self.contentType = contentType
+      self.payload = .fileURL(fileURL)
     }
   }
 
   /// A multipart POST under the same rules as `proxy`: an API path on the
   /// selected server, the stored bearer, and no result after the session changed.
+  /// When any part references an on-disk staged file, streams the multipart body
+  /// to a temporary file in fixed 64 KiB chunks and uploads via `URLSession.upload(for:fromFile:)`
+  /// so large media payloads never sit in RAM.
   public func upload(
     path: String, fields: [(name: String, value: String)], files: [UploadFile]
   ) async throws -> [String: Any] {
@@ -327,8 +422,86 @@ public final class ClientSession {
     var outgoing = try request(
       origin: record.serverURL, path: path, method: "POST", token: token,
       headers: ["Content-Type": "multipart/form-data; boundary=\(boundary)"])
-    outgoing.httpBody = Self.multipart(boundary: boundary, fields: fields, files: files)
+    let hasFilePayload = files.contains {
+      if case .fileURL = $0.payload { return true }
+      return false
+    }
+    if hasFilePayload {
+      let captured = generation
+      let bodyDir = StagedUploadStore.shared.rootURL
+      let bodyURL = try await Task.detached(priority: .userInitiated) {
+        try Self.writeMultipartFile(
+          boundary: boundary, fields: fields, files: files, directory: bodyDir)
+      }.value
+      defer { try? FileManager.default.removeItem(at: bodyURL) }
+      try check(captured)
+      let response = try await uploadFromFile(outgoing, bodyURL)
+      try check(captured)
+      if response.status == 401 {
+        try clearToken(notify: true)
+      }
+      return response.bridge(binary: false)
+    }
+    outgoing.httpBody = try Self.multipart(boundary: boundary, fields: fields, files: files)
     return try await send(outgoing, path: path, method: "POST", binary: false)
+  }
+
+  /// Escapes multipart header parameter values the way browsers encode form data.
+  private nonisolated static func escapeMultipartHeader(_ value: String) -> String {
+    value
+      .replacingOccurrences(of: "\"", with: "%22")
+      .replacingOccurrences(of: "\r", with: "%0D")
+      .replacingOccurrences(of: "\n", with: "%0A")
+  }
+
+  /// Streams a multipart/form-data body to a temporary file inside the staging
+  /// directory in 64 KiB chunks so startup cleanup sweeps interrupted uploads.
+  nonisolated static func writeMultipartFile(
+    boundary: String, fields: [(name: String, value: String)], files: [UploadFile],
+    directory: URL = StagedUploadStore.shared.rootURL
+  ) throws -> URL {
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let bodyURL = directory
+      .appendingPathComponent("silverhand-multipart-\(UUID().uuidString).tmp", isDirectory: false)
+    FileManager.default.createFile(atPath: bodyURL.path, contents: nil)
+    do {
+      let writer = try FileHandle(forWritingTo: bodyURL)
+      defer { try? writer.close() }
+      for field in fields {
+        try writer.write(
+          contentsOf: Data(
+            "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(escapeMultipartHeader(field.name))\"\r\n\r\n"
+              .utf8))
+        try writer.write(contentsOf: Data(field.value.utf8))
+        try writer.write(contentsOf: Data("\r\n".utf8))
+      }
+      let chunkSize = 64 * 1024
+      for file in files {
+        try writer.write(
+          contentsOf: Data(
+            ("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(escapeMultipartHeader(file.fieldName))\"; "
+              + "filename=\"\(escapeMultipartHeader(file.filename))\"\r\n"
+              + "Content-Type: \(escapeMultipartHeader(file.contentType))\r\n\r\n").utf8))
+        switch file.payload {
+        case .data(let data):
+          try writer.write(contentsOf: data)
+        case .fileURL(let sourceURL):
+          let reader = try FileHandle(forReadingFrom: sourceURL)
+          defer { try? reader.close() }
+          while true {
+            let chunk = try reader.read(upToCount: chunkSize)
+            guard let chunk, !chunk.isEmpty else { break }
+            try writer.write(contentsOf: chunk)
+          }
+        }
+        try writer.write(contentsOf: Data("\r\n".utf8))
+      }
+      try writer.write(contentsOf: Data("--\(boundary)--\r\n".utf8))
+      return bodyURL
+    } catch {
+      try? FileManager.default.removeItem(at: bodyURL)
+      throw error
+    }
   }
 
   /// Names and types become header text, so a quote or line break in them
@@ -336,18 +509,12 @@ public final class ClientSession {
   /// form data, which the server's parser reads back.
   static func multipart(
     boundary: String, fields: [(name: String, value: String)], files: [UploadFile]
-  ) -> Data {
-    func header(_ value: String) -> String {
-      value
-        .replacingOccurrences(of: "\"", with: "%22")
-        .replacingOccurrences(of: "\r", with: "%0D")
-        .replacingOccurrences(of: "\n", with: "%0A")
-    }
+  ) throws -> Data {
     var body = Data()
     for field in fields {
       body.append(
         Data(
-          "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(header(field.name))\"\r\n\r\n"
+          "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(escapeMultipartHeader(field.name))\"\r\n\r\n"
             .utf8))
       body.append(Data(field.value.utf8))
       body.append(Data("\r\n".utf8))
@@ -355,10 +522,15 @@ public final class ClientSession {
     for file in files {
       body.append(
         Data(
-          ("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(header(file.fieldName))\"; "
-            + "filename=\"\(header(file.filename))\"\r\n"
-            + "Content-Type: \(header(file.contentType))\r\n\r\n").utf8))
-      body.append(file.data)
+          ("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(escapeMultipartHeader(file.fieldName))\"; "
+            + "filename=\"\(escapeMultipartHeader(file.filename))\"\r\n"
+            + "Content-Type: \(escapeMultipartHeader(file.contentType))\r\n\r\n").utf8))
+      switch file.payload {
+      case .data(let data):
+        body.append(data)
+      case .fileURL:
+        throw StagedUploadError.unreadable
+      }
       body.append(Data("\r\n".utf8))
     }
     body.append(Data("--\(boundary)--\r\n".utf8))

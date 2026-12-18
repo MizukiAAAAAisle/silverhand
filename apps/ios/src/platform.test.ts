@@ -8,22 +8,41 @@ import type { NativeBridge } from "./bridge";
 function harness() {
   const native = {
     navigationBadges: vi.fn(async () => {}),
-    navigationSync: vi.fn(async () => ({ tabBarHeight: 0 })),
-    navigationReset: vi.fn(async () => {}),
+    navigationCommand: vi.fn(async () => ({
+      session: "s",
+      revision: 1,
+      tab: "chat" as const,
+      activePageId: "p1",
+      stack: [{ id: "p1", url: "/chat" }],
+      keptPageIds: ["p1"],
+      canBack: false,
+      tabBarHeight: 0,
+    })),
+    navigationDidCommitPage: vi.fn(async () => {}),
+    navigationReset: vi.fn<NativeBridge["navigationReset"]>(async () => {}),
     navigationAvatar: vi.fn(async () => {}),
+    overlayCutouts: vi.fn(async () => {}),
     setLocale: vi.fn(async () => {}),
     titlebar: vi.fn(async () => {}),
     titlebarEndSearch: vi.fn(async () => {}),
-    pageBar: vi.fn(async () => {}),
-    pageBarBackProgress: vi.fn(async () => {}),
+    pageBar: vi.fn<NativeBridge["pageBar"]>(async () => {}),
     composerSync: vi.fn(async () => {}),
     composerRemove: vi.fn(async () => {}),
     composerSetText: vi.fn(async () => {}),
+    composerReleaseFiles: vi.fn(async () => {}),
     selectionBarSync: vi.fn(async () => {}),
     selectionBarRemove: vi.fn(async () => {}),
+    mePageSync: vi.fn(async () => {}),
+    mePageRemove: vi.fn(async () => {}),
+    navRailSync: vi.fn(async () => {}),
+    navRailRemove: vi.fn(async () => {}),
+    channelHeaderSync: vi.fn(async () => {}),
+    channelHeaderRemove: vi.fn(async () => {}),
     bannerShow: vi.fn(async () => {}),
     toastShow: vi.fn(async () => {}),
     toastDismiss: vi.fn(async () => {}),
+    releaseNoticeShow: vi.fn(async () => {}),
+    releaseNoticeDismiss: vi.fn(async () => {}),
     getProfile: vi.fn(async () => ({ server_url: "https://server.example", updated_at: 1 })),
     authState: vi.fn(async () => ({
       serverUrl: "https://server.example",
@@ -68,11 +87,26 @@ function harness() {
     saveAttachment: vi.fn(async () => ({ completed: true })),
     sharePng: vi.fn(async () => ({ completed: true })),
     previewPng: vi.fn(async () => ({ shared: true })),
+    previewHtml: vi.fn(async () => {}),
+    previewMedia: vi.fn(async () => {}),
+    messageStreamLayout: vi.fn(async () => {}),
+    messageStreamSync: vi.fn(async () => ({ revision: 1 })),
+    messageStreamRemove: vi.fn(async () => {}),
+    messageStreamSelectText: vi.fn(async () => {}),
+    chatListSync: vi.fn(async () => {}),
+    chatListRemove: vi.fn(async () => {}),
     avatarMakerEdit: vi.fn(async () => ({})),
     authScreenShow: vi.fn(async () => {}),
     authScreenHide: vi.fn(async () => {}),
     filterSheetShow: vi.fn(async () => {}),
     filterSheetHide: vi.fn(async () => {}),
+    confirmDialogShow: vi.fn(async () => ({ confirmed: false })),
+    createSheetShow: vi.fn(async () => {}),
+    createSheetHide: vi.fn(async () => {}),
+    projectSettingsSheetShow: vi.fn(async () => {}),
+    projectSettingsSheetHide: vi.fn(async () => {}),
+    modalSheetShow: vi.fn(async () => {}),
+    modalSheetHide: vi.fn(async () => {}),
     contextMenuAvailable: vi.fn(async () => ({ available: true })),
     contextMenuShow: vi.fn(async () => ({})),
     openExternal: vi.fn(),
@@ -102,35 +136,136 @@ describe("iOS platform", () => {
     expect(await platform.files.saveAttachment(input)).toEqual({ ok: false, reason: "Disk full" });
   });
 
-  it("orders native presentation commands and continues after a failed sync", async () => {
+  it("orders native navigation commands and continues after a failed command", async () => {
     const { native, platform } = harness();
-    let rejectSync!: (error: Error) => void;
-    native.navigationSync.mockImplementationOnce(
+    let rejectCommand!: (error: Error) => void;
+    native.navigationCommand.mockImplementationOnce(
       () =>
-        new Promise<{ tabBarHeight: number }>((_, reject) => {
-          rejectSync = reject;
+        new Promise((_, reject) => {
+          rejectCommand = reject;
         }),
     );
     const navigation = platform.navigation!;
-    const sync = navigation.sync({
+    expect(navigation.ownsPageStack).toBe(true);
+    const cmd = navigation.command({
+      kind: "bootstrap",
       session: "s",
-      key: "entry",
+      initialUrl: "/chat",
+      initialPageId: "p1",
       tab: "chat",
+      showsTabBar: true,
+      compact: true,
+      leaveGuarded: false,
       blocked: false,
       modalVersion: 0,
-      visible: true,
       dark: false,
     });
-    const failed = expect(sync).rejects.toThrow("host unavailable");
+    const failed = expect(cmd).rejects.toThrow("host unavailable");
     const reset = navigation.reset("s");
     await Promise.resolve();
-    expect(native.navigationSync).toHaveBeenCalledOnce();
+    expect(native.navigationCommand).toHaveBeenCalledOnce();
     expect(native.navigationReset).not.toHaveBeenCalled();
 
-    rejectSync(new Error("host unavailable"));
+    rejectCommand(new Error("host unavailable"));
     await failed;
     await reset;
     expect(native.navigationReset).toHaveBeenCalledExactlyOnceWith({ session: "s" });
+  });
+
+  it("serializes pageBar updates with navigationReset and bootstrap so remount bars never overtake reset", async () => {
+    const { native, platform } = harness();
+    const order: string[] = [];
+    let finishFirstBootstrap!: () => void;
+
+    native.navigationCommand.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          order.push("command:bootstrap#1");
+          finishFirstBootstrap = () =>
+            resolve({
+              session: "s",
+              revision: 1,
+              tab: "chat" as const,
+              activePageId: "p1",
+              stack: [{ id: "p1", url: "/chat" }],
+              keptPageIds: ["p1"],
+              canBack: false,
+              tabBarHeight: 0,
+            });
+        }),
+    );
+    native.navigationCommand.mockImplementation(async () => {
+      order.push("command:bootstrap#2");
+      return {
+        session: "s",
+        revision: 1,
+        tab: "chat" as const,
+        activePageId: "p1",
+        stack: [{ id: "p1", url: "/chat" }],
+        keptPageIds: ["p1"],
+        canBack: false,
+        tabBarHeight: 0,
+      };
+    });
+    native.navigationReset.mockImplementation(async ({ session }: { session: string }) => {
+      order.push(`reset:${session}`);
+    });
+    native.pageBar.mockImplementation(
+      async ({ pageKey, state }: { pageKey?: string; state: { title: string } | null }) => {
+        order.push(state ? `pageBar:${pageKey ?? "root"}:${state.title}` : `pageBar:clear`);
+      },
+    );
+
+    const bootstrapCmd = {
+      kind: "bootstrap" as const,
+      session: "s",
+      initialUrl: "/chat",
+      initialPageId: "p1",
+      tab: "chat" as const,
+      showsTabBar: true,
+      compact: true,
+      leaveGuarded: false,
+      blocked: false,
+      modalVersion: 0,
+      dark: false,
+    };
+    const chatsBar = {
+      title: "Chats",
+      titleAction: null,
+      titleIcon: { glyph: "chats" as const },
+      back: null,
+      actions: [[{ id: "search", label: "Search", icon: "search" as const }]],
+      tabs: null,
+      addTabs: null,
+    };
+
+    // Mount 1: bootstrap starts and stays in-flight across StrictMode cleanup + remount.
+    const mount1Bar = platform.pageBar!.sync(chatsBar, "p1");
+    await mount1Bar;
+    const mount1Boot = platform.navigation!.command(bootstrapCmd);
+
+    // Cleanup 1: reset + hub.clear() queue behind in-flight bootstrap #1.
+    const cleanupReset = platform.navigation!.reset("s");
+    const cleanupClear = platform.pageBar!.sync(null);
+
+    // Remount 2: child pageBar sync + parent bootstrap #2 queue strictly behind reset.
+    const remountBar = platform.pageBar!.sync(chatsBar, "p1");
+    const remountBoot = platform.navigation!.command(bootstrapCmd);
+
+    await Promise.resolve();
+    expect(order).toEqual(["pageBar:p1:Chats", "command:bootstrap#1"]);
+
+    finishFirstBootstrap();
+    await Promise.all([mount1Boot, cleanupReset, cleanupClear, remountBar, remountBoot]);
+
+    expect(order).toEqual([
+      "pageBar:p1:Chats",
+      "command:bootstrap#1",
+      "reset:s",
+      "pageBar:clear",
+      "pageBar:p1:Chats",
+      "command:bootstrap#2",
+    ]);
   });
 
   it("offers image export through the share sheet only", () => {
@@ -290,6 +425,36 @@ describe("iOS platform", () => {
       fields: [{ name: "payload", value: "{}" }],
       files: [{ fieldName: "file", filename: "a.png", contentType: "image/png", base64: "AP+A" }],
     });
+
+    await platform.client.backendUpload({
+      path: "/api/upload",
+      fields: [],
+      files: [
+        {
+          fieldName: "file",
+          filename: "clip.mp4",
+          contentType: "video/mp4",
+          nativeRef: "550e8400-e29b-41d4-a716-446655440000",
+        },
+      ],
+    });
+    expect(native.upload).toHaveBeenLastCalledWith({
+      path: "/api/upload",
+      fields: [],
+      files: [
+        {
+          fieldName: "file",
+          filename: "clip.mp4",
+          contentType: "video/mp4",
+          nativeRef: "550e8400-e29b-41d4-a716-446655440000",
+        },
+      ],
+    });
+
+    await platform.composer?.releaseFiles?.(["550e8400-e29b-41d4-a716-446655440000"]);
+    expect(native.composerReleaseFiles).toHaveBeenCalledWith({
+      refs: ["550e8400-e29b-41d4-a716-446655440000"],
+    });
   });
 
   it("keeps native admission and route resource tied to shared authority", () => {
@@ -316,5 +481,41 @@ describe("iOS platform", () => {
     const plist = readFileSync(new URL("../ios/App/App/Info.plist", import.meta.url), "utf8");
     expect(config).not.toMatch(/server\s*:|allowNavigation|allowMixedContent/);
     expect(plist).not.toMatch(/NSAllowsArbitraryLoads|NSExceptionAllowsInsecureHTTPLoads/);
+  });
+
+  it("forwards releaseNotice show, dismiss, and events through the native bridge", async () => {
+    const { native, platform } = harness();
+    const notice = {
+      id: "1.0",
+      glyph: "changelog",
+      title: "v1.0 更新日志",
+      actionLabel: "查看",
+      dismissLabel: "关闭",
+      accentColor: "#0071e3",
+    };
+
+    await platform.releaseNotice?.show(notice);
+    expect(native.releaseNoticeShow).toHaveBeenCalledWith(notice);
+
+    await platform.releaseNotice?.dismiss("1.0");
+    expect(native.releaseNoticeDismiss).toHaveBeenCalledWith({ id: "1.0" });
+
+    const onEvent = vi.fn();
+    const unsub = await platform.releaseNotice?.subscribe(onEvent);
+    expect(native.addListener).toHaveBeenCalledWith("releaseNotice", expect.any(Function));
+    const listener = (native.addListener.mock.calls as unknown[][]).find(
+      ([ev]) => ev === "releaseNotice",
+    )?.[1] as ((event: { kind: "open" | "dismiss"; id: string }) => void) | undefined;
+    listener?.({ kind: "open", id: "1.0" });
+    expect(onEvent).toHaveBeenCalledWith({ kind: "open", id: "1.0" });
+    unsub?.();
+  });
+
+  it("keeps hot UIKit message cells free of markdown parsing or layout computation", () => {
+    const cells = readFileSync(
+      new URL("../ios/App/App/Surfaces/SilverhandMessageCells.swift", import.meta.url),
+      "utf8",
+    );
+    expect(cells).not.toMatch(/\b(?:MessageMarkdownEngine|RowLayoutEngine)\b/);
   });
 });

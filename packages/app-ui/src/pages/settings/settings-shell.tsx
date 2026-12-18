@@ -16,6 +16,7 @@ import {
   AppearanceIcon,
   ArchiveIcon,
   BellIcon,
+  ChangelogIcon,
   InfoIcon,
   LanguageIcon,
   LeaveIcon,
@@ -27,7 +28,7 @@ import {
 } from "@/icons";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { SidebarRow, SidebarSection } from "@/components/layout/sidebar-shared";
+import { SidebarRow } from "@/components/layout/sidebar-shared";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { useAppearance } from "@/features/appearance/use-appearance";
@@ -77,6 +78,8 @@ import {
 } from "../../features/settings/model/settings-section";
 import { ConnectionPane } from "./components/connection-pane";
 import { AboutPane } from "./components/about-pane";
+import { ChangelogPane } from "./components/changelog-pane";
+import { useChangelogEnabled } from "@/features/changelog/use-changelogs";
 import {
   ARCHIVED_FILTER_DEFAULT,
   ArchivedChannelsPanel,
@@ -153,6 +156,16 @@ export function SettingsShell(): JSX.Element {
   const compact = useCompactLayout();
   const location = useLocation();
   const nav = useNav();
+  const changelogEnabled = useChangelogEnabled();
+  const hooks = getPlatform().eventHooks;
+  const sounds = getPlatform().notificationSounds;
+  const visibleSections = (changelogEnabled
+    ? SETTINGS_SECTIONS
+    : SETTINGS_SECTIONS.filter((item) => item !== "changelog")
+  ).filter(
+    (id) =>
+      (id !== "hooks" || !!hooks) && (id !== "notifications" || !!sounds),
+  );
   const sectionParam = new URLSearchParams(location.search).get("settingsSection");
   const [rememberedSection, setRememberedSection] =
     useState<SettingsSectionId>(readSettingsSection);
@@ -162,16 +175,12 @@ export function SettingsShell(): JSX.Element {
     sessionArchivedFilter = next;
     setArchivedFilterState(next);
   };
-  const hooks = getPlatform().eventHooks;
-  const sounds = getPlatform().notificationSounds;
   const requestedSection = SETTINGS_SECTIONS.includes(sectionParam as SettingsSectionId)
     ? (sectionParam as SettingsSectionId)
     : rememberedSection;
-  const section =
-    (requestedSection === "hooks" && !hooks) ||
-    (requestedSection === "notifications" && !sounds)
-      ? "account"
-      : requestedSection;
+  const section = visibleSections.includes(requestedSection)
+    ? requestedSection
+    : visibleSections[0]!;
   const setSection = (next: SettingsSectionId) => {
     setRememberedSection(next);
     nav.go(`/settings?settingsSection=${next}`);
@@ -210,6 +219,8 @@ export function SettingsShell(): JSX.Element {
             <AccountPane />
           ) : section === "language" ? (
             <LanguagePane />
+          ) : section === "changelog" ? (
+            <ChangelogPane />
           ) : section === "about" ? (
             <AboutPane />
           ) : (
@@ -219,13 +230,15 @@ export function SettingsShell(): JSX.Element {
       </PaneShell>
     );
   if (compact)
-    return sectionParam ? (
+    return sectionParam && visibleSections.includes(sectionParam as SettingsSectionId) ? (
       content
     ) : (
       <Sidebar
         name="settings"
         fill
-        sidebar={<SettingsRailNav section={null} bare onSelect={setSection} />}
+        sidebar={
+          <SettingsRailNav sections={visibleSections} section={null} onSelect={setSection} />
+        }
       />
     );
   return (
@@ -233,9 +246,12 @@ export function SettingsShell(): JSX.Element {
       <SidebarSlot>
         <Sidebar
           name="settings"
+          title={t("ui.section.settings")}
           label={t("settings.sectionsLabel")}
           width="var(--sidebar-width)"
-          sidebar={<SettingsRailNav section={section} onSelect={setSection} />}
+          sidebar={
+            <SettingsRailNav sections={visibleSections} section={section} onSelect={setSection} />
+          }
         />
       </SidebarSlot>
       {content}
@@ -247,21 +263,34 @@ export function SettingsShell(): JSX.Element {
 export function SettingsPeekSidebar(): JSX.Element {
   const location = useLocation();
   const nav = useNav();
+  const changelogEnabled = useChangelogEnabled();
+  const hooks = getPlatform().eventHooks;
+  const sounds = getPlatform().notificationSounds;
+  const visibleSections = (changelogEnabled
+    ? SETTINGS_SECTIONS
+    : SETTINGS_SECTIONS.filter((item) => item !== "changelog")
+  ).filter(
+    (id) =>
+      (id !== "hooks" || !!hooks) && (id !== "notifications" || !!sounds),
+  );
   const sectionParam = new URLSearchParams(location.search).get("settingsSection");
-  const current =
+  const requested =
     location.pathname === "/settings"
       ? SETTINGS_SECTIONS.includes(sectionParam as SettingsSectionId)
         ? (sectionParam as SettingsSectionId)
         : readSettingsSection()
       : null;
+  const current = requested && visibleSections.includes(requested) ? requested : null;
 
   return (
     <Sidebar
       name="settings"
+      title={t("ui.section.settings")}
       label={t("settings.sectionsLabel")}
       width="var(--sidebar-width)"
       sidebar={
         <SettingsRailNav
+          sections={visibleSections}
           section={current}
           onSelect={(next) => {
             persistSettingsSection(next);
@@ -290,6 +319,10 @@ const sectionChrome = (): Record<SettingsSectionId, { label: string; icon: React
   archived: {
     label: t("settings.sections.archived"),
     icon: <ArchiveIcon className="size-3.5" />,
+  },
+  changelog: {
+    label: t("settings.sections.changelog"),
+    icon: <ChangelogIcon className="size-3.5" />,
   },
   about: { label: t("settings.sections.about"), icon: <InfoIcon className="size-3.5" /> },
   notifications: {
@@ -341,54 +374,35 @@ function SettingsArchivedPane({
   );
 }
 
+/** The sections as one flat list: the sidebar title already names the group. */
 function SettingsRailNav({
+  sections,
   section,
-  bare = false,
   onSelect,
 }: {
+  sections: readonly SettingsSectionId[];
   /** Null on the compact list page: no detail pane is showing, so no row is current. */
   section: SettingsSectionId | null;
-  /** Drop the group header when the page title already names the only group. */
-  bare?: boolean;
   onSelect: (next: SettingsSectionId) => void;
 }): JSX.Element {
-  const chrome = sectionChrome();
-  const rows = SETTINGS_SECTIONS.filter(
-    (id) =>
-      (id !== "hooks" || !!getPlatform().eventHooks) &&
-      (id !== "notifications" || !!getPlatform().notificationSounds),
-  ).map((id) => {
-    const { label, icon } = chrome[id];
-    const selected = id === section;
-
-      return (
-        <SidebarRow
-          key={id}
-          icon={icon}
-          title={label}
-          selected={selected}
-          aria-current={selected ? "page" : undefined}
-          onClick={() => onSelect(id)}
-        />
-      );
-    },
-  );
-
   return (
     <nav className="scrollbar-hide flex-1 overflow-y-auto py-1.5">
-      {bare ? (
-        <ul className="space-y-0.5">{rows}</ul>
-      ) : (
-        <SidebarSection
-          label={t("settings.title")}
-          icon={<SettingsIcon className="size-3.5" />}
-          collapsible
-          defaultExpanded
-          persistId="settings-directory"
-        >
-          {rows}
-        </SidebarSection>
-      )}
+      <ul className="space-y-0.5">
+        {sections.map((id) => {
+          const { label, icon } = sectionChrome()[id];
+          const selected = id === section;
+          return (
+            <SidebarRow
+              key={id}
+              icon={icon}
+              title={label}
+              selected={selected}
+              aria-current={selected ? "page" : undefined}
+              onClick={() => onSelect(id)}
+            />
+          );
+        })}
+      </ul>
     </nav>
   );
 }
@@ -431,8 +445,9 @@ function NativeToastSetting(): JSX.Element | null {
   );
 }
 
-/** Theme selection saves through the platform's appearance store. Markdown
- * settings retain their localStorage contract; no separate Save button. */
+/** Appearance pane — theme picker + layout + Markdown Text controls. Settings
+ *  here auto-persist to localStorage via {@link useAppearance}; no Save
+ *  button needed, so this pane has no footer. */
 function AppearancePane({
   appearance,
   themeStatus,
@@ -758,7 +773,6 @@ function AccountPane(): JSX.Element {
         <SettingsGroup>
           <SettingsRow
             label={t("settings.account.logOut")}
-            description={t("settings.account.logOutDetail")}
             control={
               <Button
                 type="button"

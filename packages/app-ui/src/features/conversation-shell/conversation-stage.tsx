@@ -1,8 +1,10 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
+  useState,
   type PointerEvent as ReactPointerEvent,
   type PointerEventHandler,
   type ReactNode,
@@ -14,16 +16,30 @@ import { SortableContext, horizontalListSortingStrategy, useSortable } from "@dn
 import { animateLayoutChanges } from "@/components/layout/list-drag-sort";
 import { useCompactLayout } from "@/navigation/layout";
 import { paneKey, type Pane } from "@/navigation/panes";
-import { PANE_BG } from "@/components/layout/pane-chrome";
+import { PANE_BG, PANE_SHADOW } from "@/components/layout/pane-chrome";
+import { PaneOverlayModeProvider } from "@/components/layout/pane-overlay-state";
 import { PaneMovableProvider, type PaneMovable } from "@/components/layout/side-panel-header";
 import { SplitterTrack } from "@/components/layout/splitter-track";
+import { measurePaneRect } from "@/hooks/observe-pane-geometry";
 import { useResizableWidth } from "@/hooks/use-resizable-width";
 import { ConversationViewSkeleton } from "@/features/conversation-shell/components/conversation-view-skeleton";
 import { cn } from "@/lib/cn";
+import { registerNativePaneWidthPin } from "@/lib/native-split-bridge";
+import { getOptionalPlatform } from "@/platform";
 import { AttachedPane } from "./attached-pane";
 import type { ConversationContent } from "./conversation-content";
 import { PrimaryPaneContent } from "./primary-pane-content";
 import { restrictToAttachedPanes, usePaneSortSensors } from "./pane-sort";
+
+const WIDE_PANE_EXIT_MS = 320;
+
+interface ExitingPaneEntry {
+  id: string;
+  key: string;
+  pane: Pane;
+  width: number;
+  right: number;
+}
 
 export function ConversationStage({
   content,
@@ -35,9 +51,128 @@ export function ConversationStage({
   storageKey: string;
 }) {
   const compact = useCompactLayout();
+  const reducedMotion = useReducedMotion();
+  const nativeWideShell = !compact && Boolean(getOptionalPlatform()?.channelHeader);
+  const animateSidePanes = nativeWideShell && !reducedMotion;
   const sensors = usePaneSortSensors();
   const keys = useMemo(() => content.panes.map(paneKey), [content.panes]);
   const mounted = useMountOrder(keys);
+
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  const previousSnapshotRef = useRef<{
+    storageKey: string;
+    panes: Map<string, { pane: Pane; width: number; right: number }>;
+  }>({ storageKey, panes: new Map() });
+  const [exitingPanes, setExitingPanes] = useState<ExitingPaneEntry[]>([]);
+  const [enteringKeys, setEnteringKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const enterTimersRef = useRef<Map<string, number>>(new Map());
+  const exitTimersRef = useRef<Map<string, number>>(new Map());
+  const exitSeqRef = useRef(0);
+
+  useLayoutEffect(() => {
+    const prev = previousSnapshotRef.current;
+    const sameStage = prev.storageKey === storageKey;
+
+    if (!animateSidePanes || !sameStage) {
+      for (const timer of enterTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      enterTimersRef.current.clear();
+      for (const timer of exitTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      exitTimersRef.current.clear();
+      setExitingPanes([]);
+      setEnteringKeys(new Set());
+    } else {
+      const added = keys.filter((k) => !prev.panes.has(k));
+      if (added.length > 0) {
+        setEnteringKeys((current) => {
+          const next = new Set(current);
+          for (const key of added) {
+            next.add(key);
+          }
+          return next;
+        });
+        setExitingPanes((list) => list.filter((item) => !added.includes(item.key)));
+        for (const key of added) {
+          const prior = enterTimersRef.current.get(key);
+          if (prior !== undefined) {
+            window.clearTimeout(prior);
+          }
+          const timer = window.setTimeout(() => {
+            enterTimersRef.current.delete(key);
+            setEnteringKeys((current) => {
+              if (!current.has(key)) {
+                return current;
+              }
+              const next = new Set(current);
+              next.delete(key);
+              return next;
+            });
+          }, WIDE_PANE_EXIT_MS);
+          enterTimersRef.current.set(key, timer);
+        }
+      }
+      const removed: ExitingPaneEntry[] = [];
+      for (const [key, entry] of prev.panes) {
+        if (!keys.includes(key)) {
+          removed.push({
+            id: `${key}:${++exitSeqRef.current}`,
+            key,
+            pane: entry.pane,
+            width: entry.width,
+            right: entry.right,
+          });
+        }
+      }
+      if (removed.length > 0) {
+        setExitingPanes((list) => [
+          ...list.filter((item) => !removed.some((r) => r.key === item.key)),
+          ...removed,
+        ]);
+        for (const entry of removed) {
+          const timer = window.setTimeout(() => {
+            exitTimersRef.current.delete(entry.id);
+            setExitingPanes((list) => list.filter((item) => item.id !== entry.id));
+          }, WIDE_PANE_EXIT_MS);
+          exitTimersRef.current.set(entry.id, timer);
+        }
+      }
+    }
+
+    const rowRect = rowRef.current?.getBoundingClientRect();
+    const nextMap = new Map<string, { pane: Pane; width: number; right: number }>();
+    for (const pane of content.panes) {
+      const key = paneKey(pane);
+      const slotEl = rowRef.current?.querySelector<HTMLElement>(
+        `[data-pane-slot="${CSS.escape(key)}"] [data-pane-clip="side"]`,
+      );
+      const rect = slotEl ? measurePaneRect(slotEl) : undefined;
+      nextMap.set(key, {
+        pane,
+        width: rect?.width ?? PANE_WIDTH.defaultWidth,
+        right: rowRect && rect ? Math.max(0, Math.round(rowRect.right - rect.right)) : 0,
+      });
+    }
+    previousSnapshotRef.current = { storageKey, panes: nextMap };
+  }, [animateSidePanes, storageKey, keys, content.panes]);
+
+  useEffect(() => {
+    const enterTimers = enterTimersRef.current;
+    const exitTimers = exitTimersRef.current;
+    return () => {
+      for (const timer of enterTimers.values()) {
+        window.clearTimeout(timer);
+      }
+      enterTimers.clear();
+      for (const timer of exitTimers.values()) {
+        window.clearTimeout(timer);
+      }
+      exitTimers.clear();
+    };
+  }, []);
+
   if (!ready) {
     return <ConversationViewSkeleton showTabs={content.loadingTabs} />;
   }
@@ -53,14 +188,16 @@ export function ConversationStage({
   // so its scroll position and draft survive.
   return (
     <div
+      ref={rowRef}
       data-pane-row
-      className="flex h-full min-w-0 flex-1 overflow-hidden"
+      data-native-wide-stage={nativeWideShell ? "" : undefined}
+      className="relative flex h-full min-w-0 flex-1 overflow-hidden"
       style={{ gap: "var(--pane-gap)" }}
     >
       <div
         data-pane-primary
-        className="order-first flex h-full flex-1 overflow-hidden"
-        style={{ minWidth: PRIMARY_MIN_WIDTH }}
+        className="order-first flex h-full flex-1"
+        style={{ minWidth: PRIMARY_MIN_WIDTH, borderRadius: "var(--pane-radius)" }}
       >
         <PrimaryPaneContent model={content.primary} />
       </div>
@@ -86,13 +223,58 @@ export function ConversationStage({
           {mounted.map((key) => {
             const pane = content.panes.find((p) => paneKey(p) === key)!;
             return (
-              <PaneSlot key={key} pane={pane} storageKey={storageKey} order={keys.indexOf(key)}>
+              <PaneSlot
+                key={key}
+                pane={pane}
+                storageKey={storageKey}
+                order={keys.indexOf(key)}
+                paneCount={keys.length}
+                onMovePane={content.ctx.commands.movePane}
+                animateEnter={enteringKeys.has(key)}
+                nativeWideShell={nativeWideShell}
+              >
                 <AttachedPane pane={pane} ctx={content.ctx} />
               </PaneSlot>
             );
           })}
         </SortableContext>
       </DndContext>
+      {exitingPanes.map((entry) => (
+        <ExitingPaneOverlay key={entry.id} entry={entry}>
+          <AttachedPane pane={entry.pane} ctx={content.ctx} />
+        </ExitingPaneOverlay>
+      ))}
+    </div>
+  );
+}
+
+function ExitingPaneOverlay({
+  entry,
+  children,
+}: {
+  entry: ExitingPaneEntry;
+  children: ReactNode;
+}): JSX.Element {
+  const ref = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    ref.current?.setAttribute("inert", "");
+  }, []);
+  return (
+    <div
+      ref={ref}
+      aria-hidden
+      data-pane-exit
+      className="pointer-events-none absolute inset-y-0 z-20 flex overflow-hidden"
+      style={{
+        right: entry.right,
+        width: entry.width,
+        background: PANE_BG,
+        borderRadius: "var(--pane-radius)",
+        border: "var(--pane-border)",
+        boxShadow: PANE_SHADOW,
+      }}
+    >
+      <PaneOverlayModeProvider value="exiting">{children}</PaneOverlayModeProvider>
     </div>
   );
 }
@@ -128,12 +310,20 @@ function PaneSlot({
   pane,
   storageKey,
   order,
+  paneCount,
+  onMovePane,
+  animateEnter = false,
+  nativeWideShell = false,
   children,
 }: {
   pane: Pane;
   storageKey: string;
   /** Place in the row. */
   order: number;
+  paneCount: number;
+  onMovePane: (key: string, index: number) => void;
+  animateEnter?: boolean;
+  nativeWideShell?: boolean;
   children: ReactNode;
 }): JSX.Element {
   const clip = useRef<HTMLDivElement | null>(null);
@@ -227,13 +417,26 @@ function PaneSlot({
     transition: reducedMotion ? null : { duration: 200, easing: "cubic-bezier(0.2, 0, 0, 1)" },
   });
   const { attributes, listeners, setActivatorNodeRef, transform, isDragging } = sortable;
-  const grip = useMemo(
+  const key = paneKey(pane);
+  useEffect(() => {
+    if (!nativeWideShell) {
+      return undefined;
+    }
+    return registerNativePaneWidthPin(key, pin);
+  }, [nativeWideShell, key, pin]);
+
+  const grip = useMemo<PaneMovable>(
     () => ({
       ref: setActivatorNodeRef,
       attributes,
       onKeyDown: listeners?.onKeyDown as PaneMovable["onKeyDown"],
+      paneKey: key,
+      ...(order > 0 ? { moveLeft: () => onMovePane(key, order - 1) } : {}),
+      ...(order >= 0 && order < paneCount - 1
+        ? { moveRight: () => onMovePane(key, order + 1) }
+        : {}),
     }),
-    [setActivatorNodeRef, attributes, listeners],
+    [setActivatorNodeRef, attributes, listeners, key, order, paneCount, onMovePane],
   );
 
   // The held pane itself follows the pointer, so it is the pane in every
@@ -248,7 +451,7 @@ function PaneSlot({
         gap: "var(--pane-gap)",
         transform: transform ? `translate3d(${transform.x}px, 0, 0)` : undefined,
         transition: sortable.transition,
-        zIndex: isDragging ? 1 : undefined,
+        zIndex: isDragging ? 2 : nativeWideShell ? 1 : undefined,
       }}
     >
       <SplitterTrack onPointerDown={beginResize} active={resizing} />
@@ -257,6 +460,7 @@ function PaneSlot({
         data-pane-clip="side"
         data-attached-pane={pane.kind}
         data-pane-order={order}
+        data-pane-enter={animateEnter ? "" : undefined}
         onPointerDown={listeners?.onPointerDown as PointerEventHandler | undefined}
         className={cn(
           "flex h-full min-w-0 shrink overflow-hidden [&_[data-conversation-header]]:cursor-grab [&_[data-side-panel-header]]:cursor-grab",

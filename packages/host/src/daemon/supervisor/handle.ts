@@ -15,6 +15,7 @@
  */
 import type { ChildProcess } from 'node:child_process';
 import type { AgentRunState } from '@silverhand/shared';
+import type { SpawnPrepHandle } from '../spawn-prep.js';
 import type { Driver } from '../../drivers/index.js';
 import type { RuntimeDelivery, RuntimeScope, RuntimeStartParams } from '../../protocol.js';
 
@@ -234,12 +235,18 @@ export interface RuntimeHandle {
   /** Wall-clock ms at spawn. Combined with `pid` to derive a stable
    *  `runId` for `runtime_state` events. */
   readonly startedAt: number;
+  /** Monotonic daemon-clock ms of the last observed activity on this handle
+   *  (spawn, delivery admit/write/consume, parsed output, run-state change,
+   *  turn end, or pull handoff). Authoritative for conditional idle stops
+   *  even when `runState` is null (e.g. post-turn-end or pre-first-token). */
+  lastActivityAt: number;
   /** Live driver instance (per-spawn factory output). Holds any
    *  per-handle protocol counters codex/cursor accumulate. */
   readonly driver: Driver;
   /** The actual child process. Owned by the handle; cleanup releases
    *  stdio streams + removes listeners. */
   readonly child: ChildProcess;
+  readonly spawnPrep: SpawnPrepHandle;
   readonly lastDeliveredSeqPath: string;
   /** True once an admitted input batch is expected to be driving the
    *  current model action. Cleared on turn_end/runtime resolution.

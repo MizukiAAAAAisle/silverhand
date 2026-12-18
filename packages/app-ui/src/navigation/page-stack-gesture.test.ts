@@ -6,7 +6,7 @@ import { NavigationContext, type Driver } from "./provider";
 import { PageStack } from "./page-stack";
 import { Router } from "react-router-dom";
 vi.mock("./layout", () => ({ useCompactLayout: () => true }));
-vi.mock("./page-bar", () => ({ usePageBarSwipe: () => null }));
+vi.mock("./page-bar", () => ({ usePageBarSwipe: () => null, usePageBarClaim: () => {} }));
 
 afterEach(() => { vi.unstubAllGlobals(); document.body.innerHTML = ""; });
 async function swipe(end: "touchcancel" | "touchend") {
@@ -14,7 +14,7 @@ async function swipe(end: "touchcancel" | "touchend") {
   vi.spyOn(Element.prototype, "animate").mockImplementation(() => ({ finished: Promise.resolve(), cancel() {} }) as unknown as Animation);
   const container = document.createElement("div"); document.body.append(container);
   const root = createRoot(container); const back = vi.fn(() => true);
-  const base: Driver = { session: "test", go() {}, back, selectTab() {}, openSection() {}, tab: "chat", canBack: true,
+  const base: Driver = { session: "test", go() {}, back, selectTab() {}, openSection() {}, tab: "chat", canBack: true, goBack: () => false, goForward: () => false, canGoBack: false, canGoForward: false,
     page: "a", backPage: null, keptPages: ["a"], registerLeaveGuard: () => () => {} };
   const render = (driver: Driver) => root.render(createElement(NavigationContext.Provider, { value: driver },
     createElement(Router, { location: "/chat", navigator: { createHref: String, go() {}, push() {}, replace() {} } },

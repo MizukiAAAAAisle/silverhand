@@ -21,16 +21,19 @@ export const profile: Translation<typeof en> = {
   lastYear: "最近一年",
   loadingAgent: "正在加载 agent",
   loadingProfile: "正在加载资料",
-  computer: "电脑",
+  computer: "计算机",
   session: "Session",
   dailyCounts: "{year} 年每日消息数",
   messagesLastYearSuffix: {
-    other: "条消息(最近一年)",
+    other: "条消息（最近一年）",
   },
   messagesLastYear: {
     other: "最近一年 {total} 条消息",
   },
   messagesInYear: {
     other: "{year} 年 {total} 条消息",
+  },
+  messagesOnDate: {
+    other: "{date} {total} 条消息",
   },
 };

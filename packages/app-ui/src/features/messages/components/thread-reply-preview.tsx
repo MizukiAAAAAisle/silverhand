@@ -1,3 +1,4 @@
+import { useRouteState } from "@/router";
 import type { ReactNode } from "react";
 import { plainTextFromMarkdown } from "@/lib/plain-text-from-markdown";
 import type { MessageAuthorDto, ThreadReplyPreviewRow } from "@silverhand/shared";
@@ -20,6 +21,7 @@ import { t } from "@/lib/i18n";
  *  as a tail slice so an over-long payload (or an optimistic append that has
  *  not been trimmed yet) still renders the NEWEST three rather than dropping
  *  the newest. */
+
 const MAX_PREVIEW_LINES = 3;
 
 /**
@@ -30,7 +32,7 @@ const MAX_PREVIEW_LINES = 3;
  *
  * Exported because the CALLER needs the resolved line count before it renders:
  * an empty result means the reply badge stands alone in the bottom adornment
- * row, a non-empty one means the badge becomes this block's header line inside
+ * row, a non-empty one means the badge becomes this block's footer line inside
  * the shared wash. Deriving that twice (once to decide, once to render) would
  * let the two answers drift.
  *
@@ -53,6 +55,8 @@ export function visibleThreadReplyRows(
 }
 
 interface ThreadReplyPreviewProps {
+  /** The thread's root message; the block is outlined while that thread is open. */
+  rootId: string;
   /** The lines to render, already resolved by `visibleThreadReplyRows` — the
    *  caller derives them to decide whether this block exists at all, so it
    *  passes the result rather than the raw payload. Non-empty by contract. */
@@ -89,7 +93,7 @@ interface ThreadReplyPreviewProps {
 
 /**
  * A root message's reply-cluster as ONE object under the root row: the reply
- * badge as its header line, then the most recent replies one line each, all
+ * most recent replies one line each, then the badge as its footer line, all
  * inside a single recessed wash (shiki 2026-07-31).
  *
  * ── Why the badge lives INSIDE this block ──────────────────────────────────
@@ -111,7 +115,7 @@ interface ThreadReplyPreviewProps {
  * that open's `stream_head_seq`. So there is deliberately no `observe()` call,
  * no visibility gate and no per-line read state here.
  *
- * Consequently unread is expressed exactly ONCE, by the badge header
+ * Consequently unread is expressed exactly ONCE, by the badge footer
  * (`N replies · 2 new` in the unread ink). These lines are uniformly quiet:
  * they answer "what is being discussed", not "where do I resume" — and they
  * could not answer the latter anyway, since the tail three are not the unread
@@ -123,6 +127,7 @@ interface ThreadReplyPreviewProps {
  * content visibility into a second expression of read state.
  */
 export function ThreadReplyPreview({
+  rootId,
   rows,
   badge,
   title,
@@ -142,6 +147,7 @@ export function ThreadReplyPreview({
     // hovering the badge and hovering a line give the identical response.
     <div
       data-thread-reply-group
+      data-thread-open={useThreadOpen(rootId) || undefined}
       onClick={(event) => {
         // The badge is a nested control that already fires this SAME action
         // (both are `onStartThread(message, threadFirstUnreadId)` — the block
@@ -166,10 +172,9 @@ export function ThreadReplyPreview({
         // one shape there). All three themes declare the pair — `poster.css`
         // owns `:root`, so an omitted token inherits poster's value instead of
         // reaching the fallback below.
-        "items-start bg-(--thread-preview-bg,var(--chip-bg)) hover:bg-(--thread-preview-bg-hover,var(--chip-bg-hover))"
+        "items-start bg-(--thread-preview-bg) hover:bg-(--thread-preview-bg-hover)"
       }
     >
-      {badge}
       <div
         // The lines carry no click of their own: the WRAPPER owns the block's
         // click, so a line is not a separate target that happens to do the same
@@ -177,9 +182,6 @@ export function ThreadReplyPreview({
         // aria-label restating the badge's.
         data-thread-reply-preview
         className={
-          // The badge stands 8px above the lines, a step more than the 6px
-          // between them, so it reads as the list's header (shiki #3114).
-          //
           // The reply text is the FAINTEST ink on the row (shiki 2026-07-31):
           // it is an excerpt of something that lives elsewhere, so it must not
           // compete with the message body it hangs under. `--text-muted` is the
@@ -191,7 +193,7 @@ export function ThreadReplyPreview({
           // fallback here only covers a theme that does not exist yet. The ink
           // lifts on a hover ANYWHERE in the block (`group-hover`), not only
           // over the lines: one target, one response.
-          "flex w-full flex-col items-start gap-1.5 text-left text-xs leading-[1.4] text-(--thread-preview-text,var(--text-muted)) transition-colors group-hover:text-text-secondary"
+          "flex w-full flex-col items-start gap-1.5 text-left text-xs leading-[1.4] text-(--thread-preview-text) transition-colors group-hover:text-text-secondary"
         }
       >
         {rows.map((row) => (
@@ -233,6 +235,12 @@ export function ThreadReplyPreview({
           </span>
         ))}
       </div>
+      {/* The count and freshness close the block, under the lines they count. */}
+      {badge}
     </div>
   );
+}
+
+function useThreadOpen(rootId: string): boolean {
+  return useRouteState().panes.some((pane) => pane.kind === "threads" && pane.thread === rootId);
 }

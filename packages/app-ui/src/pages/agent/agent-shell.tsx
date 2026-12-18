@@ -1,3 +1,4 @@
+import { t } from "@/lib/i18n";
 import { useCompactLayout } from "@/navigation/layout";
 import { useEffect, useRef } from "react";
 import { routes, useNav, useRouteState } from "@/router";
@@ -6,6 +7,7 @@ import { DirectoryShell, type DirectoryLifecycle } from "@/components/layout/dir
 import { Sidebar } from "@/components/layout/sidebar";
 import { AgentSidebarShell } from "./agent-sidebar-shell";
 import { AgentDetailPage, type AgentNavigation } from "./agent-detail-page";
+import { OnboardingSidebarDock } from "@/features/onboarding/onboarding-sidebar-dock";
 import { resolveDefaultAgent } from "./selection";
 import { byIdSelection } from "@/lib/by-id-selection";
 
@@ -58,16 +60,20 @@ export function AgentShell({
   return (
     <DirectoryShell
       name="members"
+      title={t("ui.section.members")}
       selected={Boolean(route.agentId || route.userId)}
       mounted={mounted}
       visible={visible}
       sidebar={
-        <AgentSidebarShell
-          selectedAgentId={route.agentId}
-          selectedUserId={route.userId}
-          onSelectAgent={(id) => nav.toMembers(id)}
-          onSelectUser={(id) => nav.toMembersUser(id)}
-        />
+        <>
+          <AgentSidebarShell
+            selectedAgentId={route.agentId}
+            selectedUserId={route.userId}
+            onSelectAgent={(id) => nav.toMembers(id)}
+            onSelectUser={(id) => nav.toMembersUser(id)}
+          />
+          <OnboardingSidebarDock visible={!compact} defaultExpanded />
+        </>
       }
     >
       <AgentDetailPage
@@ -89,6 +95,7 @@ export function MembersPeekSidebar(): JSX.Element {
   return (
     <Sidebar
       name="members"
+      title={t("ui.section.members")}
       width="var(--sidebar-width)"
       sidebar={
         <AgentSidebarShell

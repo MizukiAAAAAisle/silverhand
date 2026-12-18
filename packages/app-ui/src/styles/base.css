@@ -22,13 +22,13 @@ body,
 }
 
 /* Electron window-drag regions. Apply `.drag-region` to anything that
-   should let the user pick up the window (the titlebar bar, empty
-   spans). Children that need pointer events (buttons, dropdowns) opt
-   out with `.no-drag`. */
+   should let the user pick up the window (sidebar top, pane headers).
+   Controls inside stay clickable; other children opt out with `.no-drag`. */
 .drag-region {
   -webkit-app-region: drag;
 }
-.no-drag {
+.no-drag,
+.drag-region :is(button, a, input, select, textarea, [role="button"]) {
   -webkit-app-region: no-drag;
 }
 
@@ -67,14 +67,14 @@ body,
 }
 
 .sidebar-row-border {
-  border-width: var(--sidebar-row-border-width, 2px);
-  border-radius: var(--nav-row-radius, var(--row-radius));
-  corner-shape: var(--nav-corner-shape, normal);
+  border-width: var(--sidebar-row-border-width);
+  border-radius: var(--row-radius);
+  corner-shape: var(--corner-shape);
 }
 
 [data-sidebar-cta] {
-  border-radius: var(--nav-row-radius, var(--control-radius));
-  corner-shape: var(--nav-corner-shape, normal);
+  border-radius: var(--row-radius);
+  corner-shape: var(--corner-shape);
 }
 /* Create stays neutral at rest; hover previews it in the action hue as a soft
    tint, never a full fill flashing in under the pointer. */
@@ -84,24 +84,26 @@ body,
   color: var(--accent);
 }
 
-/* Secondary text inside a selected row follows the row's on-selected ink;
-   theme muted grey disappears into a saturated selected fill. */
-[data-ink-selected] {
-  --text-muted: color-mix(in srgb, var(--text-on-selected) 80%, transparent);
+/* Header trailing controls are borderless ghosts on the desktop, poster too. */
+:root[data-layout="regular"] [data-channel-actions] > button[data-sticker] {
+  border: 0;
+  box-shadow: none;
+  transform: none;
 }
-
-/* Header trailing controls read as a button group, not loose glyphs. poster
-   frames them through its own sticker recipe. */
-:root:not([data-theme="poster"]) [data-channel-actions] > button {
-  border: 1px solid var(--border);
+/* Sticker tones paint a fixed ground; the ghost hover has to beat it. */
+:root[data-layout="regular"]
+  [data-channel-actions]
+  > button[data-sticker]:is(:hover:not(:disabled), [aria-pressed="true"], [data-state="open"]) {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .sidebar-row-gutter {
-  border-width: var(--sidebar-row-border-width, 2px);
+  border-width: var(--sidebar-row-border-width);
   border-style: solid;
   border-color: transparent;
-  border-radius: var(--nav-row-radius, var(--row-radius));
-  corner-shape: var(--nav-corner-shape, normal);
+  border-radius: var(--row-radius);
+  corner-shape: var(--corner-shape);
 }
 
 ::selection {
@@ -116,7 +118,9 @@ button:disabled {
   cursor: not-allowed;
 }
 
-/* Width belongs to the consumer; thumb geometry follows the track tokens. */
+/* Width belongs to the consumer; thumb geometry follows the track tokens.
+   Defaults live in var() fallbacks instead of custom-property declarations so
+   Tailwind utilities ([--range-*]) in @layer utilities can override them. */
 .range-input {
   height: var(--range-height, 20px);
   appearance: none;
@@ -191,7 +195,7 @@ button:disabled {
   box-shadow: var(--field-disabled-shadow, revert-layer);
 }
 :where([data-composer-shell]) {
-  border-width: var(--composer-border-width, revert-layer);
+  border-width: var(--composer-border-width);
   border-color: var(--composer-border-color, revert-layer);
   box-shadow: var(--composer-shadow, revert-layer);
   transition: var(--composer-transition, revert-layer);

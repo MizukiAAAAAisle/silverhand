@@ -10,7 +10,9 @@ import { useConversationMembers } from "./use-conversation-members";
 import { useAddConversationMember } from "./use-add-conversation-member";
 import { useAgents } from "@/features/agents/hooks/hooks";
 import { useUsers } from "@/features/users/hooks";
+import { canAddForeignConversationMembers } from "./conversation-permissions";
 import { t, useLocale } from "@/lib/i18n";
+import { useStreamCover } from "@/lib/stream-cover-scope";
 
 export interface AddConversationMemberPopoverProps {
   workspaceId: string;
@@ -78,8 +80,11 @@ export function AddConversationMemberPopover({
   modal = false,
   widthClass = "w-[260px]",
 }: AddConversationMemberPopoverOptions): JSX.Element {
+  const [open, setOpen] = useState(false);
+  useStreamCover(open);
+
   return (
-    <Popover.Root modal={modal}>
+    <Popover.Root open={open} onOpenChange={setOpen} modal={modal}>
       <Popover.Trigger asChild>
         {trigger ?? (
           <button
@@ -108,19 +113,12 @@ export function AddConversationMemberPopover({
   );
 }
 
-// Body splits out so React Query hooks only mount once Radix opens
-// the popover (Content is not rendered while closed).
-export function ConversationMemberSearch({
-  workspaceId,
-  conversationId,
-  mode = "inline",
-  autoFocus = true,
-  onQueryChange,
-}: AddConversationMemberPopoverProps & {
-  mode?: "inline" | "floating";
-  autoFocus?: boolean;
-  onQueryChange?: (query: string) => void;
-}): JSX.Element {
+/**
+ * Shared candidate pool + add-member mutation state used by both Web
+ * `ConversationMemberSearch` and the native iOS wide ChannelHeader picker so
+ * eligibility and error mapping remain a single source of truth.
+ */
+export function useAddConversationMemberPicker(workspaceId: string, conversationId: string) {
   const memberLists = useWorkspaceMemberLists(workspaceId);
   // The floor (membership of this conversation) is the caller's gate; what is
   // left here is the TARGET grading: `admin` opens the people roster and other
@@ -182,13 +180,13 @@ export function ConversationMemberSearch({
     [locale, pickableAgents, pickableHumans, inConversation],
   );
 
-  const onPick = async (c: MemberCandidate): Promise<void> => {
+  const pickById = async (kind: "agent" | "human", id: string): Promise<void> => {
     setError(null);
     try {
-      if (c.kind === "agent") {
-        await addMember.mutateAsync({ kind: "agent", agent_id: c.agent.id });
+      if (kind === "agent") {
+        await addMember.mutateAsync({ kind: "agent", agent_id: id });
       } else {
-        await addMember.mutateAsync({ kind: "human", user_id: c.user.id });
+        await addMember.mutateAsync({ kind: "human", user_id: id });
       }
       // Filter immediately picks up the new member via the
       // `useConversationMembers` invalidation; no manual close.
@@ -197,11 +195,48 @@ export function ConversationMemberSearch({
     }
   };
 
+  const onPick = async (c: MemberCandidate): Promise<void> => {
+    await pickById(c.kind, c.kind === "agent" ? c.agent.id : c.user.id);
+  };
+
   const isLoading =
     !memberLists.data ||
     (canAddOthers && !humans.data) ||
     !ownedAgents.data ||
     conversationMembers.status === "loading";
+
+  const emptyHint = canAddOthers
+    ? t("conversations.everyoneIsAlreadyIn")
+    : t("conversations.youHaveNoAgents");
+
+  return {
+    groups,
+    isLoading,
+    isPending: addMember.isPending,
+    emptyHint,
+    error,
+    onPick,
+    pickById,
+  };
+}
+
+// Body splits out so React Query hooks only mount once Radix opens
+// the popover (Content is not rendered while closed).
+export function ConversationMemberSearch({
+  workspaceId,
+  conversationId,
+  mode = "inline",
+  autoFocus = true,
+  onQueryChange,
+}: AddConversationMemberPopoverProps & {
+  mode?: "inline" | "floating";
+  autoFocus?: boolean;
+  onQueryChange?: (query: string) => void;
+}): JSX.Element {
+  const { groups, isLoading, isPending, emptyHint, error, onPick } = useAddConversationMemberPicker(
+    workspaceId,
+    conversationId,
+  );
 
   return (
     <MemberCandidatePicker
@@ -210,13 +245,11 @@ export function ConversationMemberSearch({
       placeholder={onQueryChange ? t("conversations.searchMembersOrAdd") : undefined}
       groups={groups}
       onPick={(c) => void onPick(c)}
-      rowsDisabled={addMember.isPending}
+      rowsDisabled={isPending}
       autoFocus={autoFocus}
       ariaLabel={t("conversations.addMember")}
       loading={isLoading}
-      emptyHint={
-        canAddOthers ? t("conversations.everyoneIsAlreadyIn") : t("conversations.youHaveNoAgents")
-      }
+      emptyHint={emptyHint}
       footer={
         error ? (
           <div role="alert" className="text-xs text-error">
@@ -295,17 +328,6 @@ function parseCode(body: string): string | null {
   } catch {
     return null;
   }
-}
-
-/**
- * Whether this viewer may put someone OTHER than their own agents on this
- * roster — every human, and agents somebody else created. That half of
- * `addConversationMember` is still workspace `admin` governance (#task:1683);
- * the own-agent half needs no role at all, only membership of this
- * conversation, which the caller has already established.
- */
-export function canAddForeignConversationMembers(viewerRole: WorkspaceRole | null): boolean {
-  return viewerRole === "owner" || viewerRole === "admin";
 }
 
 /**

@@ -1,12 +1,14 @@
 import type { LogicalSend } from "@/features/channels/logical-send";
-import type { AttachmentDto } from "@silverhand/shared";
+import type { BackendUploadFile } from "@silverhand/client";
+import type { AttachmentDto, QuotedMessagePreviewDto } from "@silverhand/shared";
 import {
   apiPaths,
   attachmentLabelKind,
   formatAttachmentLabel,
   parseAttachmentLabel,
 } from "@silverhand/shared";
-import { apiUpload, deleteAttachmentBestEffort } from "../../lib/api";
+import { apiUploadParts, deleteAttachmentBestEffort } from "../../lib/api";
+import { getOptionalPlatform } from "@/platform";
 import {
   releaseAttachmentPreview,
   setAttachmentBlobUrl,
@@ -15,6 +17,40 @@ import { t } from "@/lib/i18n";
 
 export const MAX_DRAFTS = 10;
 
+/** Composite draft/stream key for a reply cluster inside a channel. */
+export function threadDraftKey(channelId: string, rootMessageId: string): string {
+  return `${channelId}#cluster#${rootMessageId}`;
+}
+
+/** Draft key for an unminted direct-message target before first send. */
+export function directDraftKey(target: { kind: string; id: string }): string {
+  return `direct-draft:${target.kind}:${target.id}`;
+}
+
+/** Single wire converter shared by channel eager upload and direct-pair first-send. */
+export async function pendingAttachmentToUploadFile(
+  item: Pick<CachedPendingAttachment, "file" | "nativeRef" | "filename" | "contentType">,
+  fieldName = "file",
+): Promise<BackendUploadFile> {
+  if (item.nativeRef) {
+    return {
+      fieldName,
+      filename: item.filename,
+      contentType: item.contentType || "application/octet-stream",
+      nativeRef: item.nativeRef,
+    };
+  }
+  if (item.file) {
+    return {
+      fieldName,
+      filename: item.file.name || item.filename,
+      contentType: item.file.type || item.contentType || "application/octet-stream",
+      bytes: new Uint8Array(await item.file.arrayBuffer()),
+    };
+  }
+  throw new Error("Missing upload file");
+}
+
 export type CachedPendingAttachment = {
   key: string;
   filename: string;
@@ -22,6 +58,8 @@ export type CachedPendingAttachment = {
   contentType: string;
   state: "uploading" | "done" | "error";
   file?: File;
+  /** Opaque handle for an iOS staged on-disk file; released once uploaded or discarded. */
+  nativeRef?: string;
   previewUrl?: string;
   attachment?: AttachmentDto;
   error?: string;
@@ -73,6 +111,8 @@ export type ComposerDraftSnapshot = {
    *  unchanged; {@link writeComposerDraft} reconciles it with the live entry so
    *  it never regresses. */
   labelSeq?: ComposerLabelSeq;
+  /** Structured quote-reply target bound to this stream's draft (#task:3303). */
+  quoteReply?: QuotedMessagePreviewDto | null;
   updatedAt: number;
 };
 
@@ -83,6 +123,7 @@ export type ComposerDraftEvent =
       patch: Partial<CachedPendingAttachment>;
     }
   | { type: "attachment-remove"; attachmentKey: string }
+  | { type: "quote-patch"; quoteReply: QuotedMessagePreviewDto | null }
   | { type: "clear" };
 
 type ComposerDraftEntry = ComposerDraftSnapshot;
@@ -96,6 +137,38 @@ const listeners = new Map<string, Set<DraftListener>>();
 export function clearComposerSendAttempt(conversationId: string): void {
   const entry = drafts.get(conversationId);
   if (entry) delete entry.sendAttempt;
+}
+
+export function patchComposerDraftQuoteReply(
+  conversationId: string,
+  quoteReply: QuotedMessagePreviewDto | null,
+): void {
+  const existing = drafts.get(conversationId);
+  if (!existing) {
+    if (!quoteReply) return;
+    writeComposerDraft({
+      conversationId,
+      text: "",
+      caret: 0,
+      pending: [],
+      quoteReply,
+      updatedAt: Date.now(),
+    });
+    emit(conversationId, { type: "quote-patch", quoteReply });
+    return;
+  }
+  const next: ComposerDraftEntry = {
+    ...existing,
+    quoteReply,
+    updatedAt: Date.now(),
+  };
+  if (isEmptySnapshot(next)) {
+    cleanupEntry(conversationId);
+    emit(conversationId, { type: "clear" });
+    return;
+  }
+  drafts.set(conversationId, next);
+  emit(conversationId, { type: "quote-patch", quoteReply });
 }
 
 export function readComposerDraft(conversationId: string): ComposerDraftSnapshot | null {
@@ -205,6 +278,25 @@ export function upsertComposerDraftAttachment(
   upsertAttachment(conversationId, attachment, true);
 }
 
+/**
+ * Attaches an asynchronously generated local preview URL (e.g. a video poster)
+ * to a live pending attachment. Returns `false` if the attachment was already
+ * removed or failed, so the caller can revoke the unused blob URL.
+ */
+export function patchComposerDraftAttachmentPreview(
+  conversationId: string,
+  attachmentKey: string,
+  previewUrl: string,
+): boolean {
+  const entry = drafts.get(conversationId);
+  const target = entry?.pending.find((item) => item.key === attachmentKey);
+  if (!target || target.state === "error") {
+    return false;
+  }
+  patchAttachment(conversationId, attachmentKey, { previewUrl }, true);
+  return true;
+}
+
 export function removeComposerDraftAttachment(conversationId: string, attachmentKey: string): void {
   const entry = drafts.get(conversationId);
   if (!entry) return;
@@ -228,17 +320,33 @@ export function hasComposerDraftInFlightUpload(
   return inFlightUploads.has(uploadKey(conversationId, attachmentKey));
 }
 
+export type NativeDraftFile = {
+  nativeRef: string;
+  filename: string;
+  contentType: string;
+  size: number;
+  previewDataUrl?: string;
+};
+
+export function releaseNativeDraftFiles(refs: string[]): void {
+  if (refs.length === 0) return;
+  void getOptionalPlatform()
+    ?.composer?.releaseFiles?.(refs)
+    .catch(() => {});
+}
+
 export function startComposerDraftAttachmentUpload(input: {
   conversationId: string;
   attachmentKey: string;
-  file: File;
+  file?: File;
+  nativeFile?: NativeDraftFile;
   previewUrl?: string;
   /** Stable compose-time label assigned by {@link assignAttachmentLabel},
    *  persisted on the cached attachment so it survives draft save/restore. */
   label?: string;
   /** Channel id used to build the upload network path, when it differs
    *  from `conversationId` (the draft identity key). Reply-cluster drafts
-   *  key the draft by a composite `${channelId}#cluster#${rootId}` so they
+   *  key the draft via {@link threadDraftKey} so they
    *  don't collide with the channel's main draft, but their attachments
    *  must still POST to the real channel. Defaults to `conversationId`. */
   uploadChannelId?: string;
@@ -254,15 +362,21 @@ export function startComposerDraftAttachmentUpload(input: {
   }
   abandonedUploads.delete(key);
 
+  const filename = input.nativeFile?.filename ?? input.file?.name ?? current?.filename ?? "file";
+  const size = input.nativeFile?.size ?? input.file?.size ?? 0;
+  const contentType =
+    input.nativeFile?.contentType || input.file?.type || "application/octet-stream";
+
   upsertAttachment(
     input.conversationId,
     {
       key: input.attachmentKey,
-      filename: input.file.name,
-      size: input.file.size,
-      contentType: input.file.type || "application/octet-stream",
+      filename,
+      size,
+      contentType,
       state: "uploading",
       file: input.file,
+      nativeRef: input.nativeFile?.nativeRef,
       previewUrl: input.previewUrl,
       label: input.label ?? current?.label,
       error: undefined,
@@ -312,7 +426,8 @@ async function uploadAttachment(
   input: {
     conversationId: string;
     attachmentKey: string;
-    file: File;
+    file?: File;
+    nativeFile?: NativeDraftFile;
     previewUrl?: string;
     uploadChannelId?: string;
   },
@@ -321,16 +436,36 @@ async function uploadAttachment(
   try {
     const channelId = input.uploadChannelId ?? input.conversationId;
     const path = apiPaths.channelAttachments(channelId);
-    const form = new FormData();
-    form.append("file", input.file, input.file.name);
-    const dto = await apiUpload<AttachmentDto>(path, form);
+    const uploadFile = await pendingAttachmentToUploadFile(
+      input.nativeFile
+        ? {
+            nativeRef: input.nativeFile.nativeRef,
+            filename: input.nativeFile.filename,
+            contentType: input.nativeFile.contentType,
+          }
+        : {
+            file: input.file,
+            filename: input.file?.name ?? "file",
+            contentType: input.file?.type || "application/octet-stream",
+          },
+    );
+    if (abandonedUploads.has(key) || !hasAttachment(input.conversationId, input.attachmentKey)) {
+      return;
+    }
+    const dto = await apiUploadParts<AttachmentDto>(path, { files: [uploadFile] });
     if (abandonedUploads.has(key) || !hasAttachment(input.conversationId, input.attachmentKey)) {
       void deleteAttachmentBestEffort(dto.id);
       return;
     }
-    if (input.previewUrl) {
-      // Seed the local preview under the server's revision so a redelivered
+    if (
+      dto.content_type.startsWith("image/") &&
+      input.previewUrl &&
+      input.previewUrl.startsWith("blob:")
+    ) {
+      // Seed the local image preview under the server's revision so a redelivered
       // `attachment_changed` for this same revision is a no-op (#task:1769).
+      // Video poster blobs stay composer-local and must never be cached as the
+      // attachment's own media bytes.
       setAttachmentBlobUrl(dto.id, input.previewUrl, dto.content_revision);
     }
     patchAttachment(
@@ -339,6 +474,7 @@ async function uploadAttachment(
       {
         state: "done",
         attachment: dto,
+        nativeRef: undefined,
         error: undefined,
       },
       true,
@@ -350,12 +486,16 @@ async function uploadAttachment(
         input.attachmentKey,
         {
           state: "error",
+          nativeRef: undefined,
           error: err instanceof Error ? err.message : String(err),
         },
         true,
       );
     }
   } finally {
+    if (input.nativeFile) {
+      releaseNativeDraftFiles([input.nativeFile.nativeRef]);
+    }
     inFlightUploads.delete(key);
     abandonedUploads.delete(key);
   }
@@ -455,6 +595,7 @@ function mergeAttachment(
     ...previous,
     ...incoming,
     file: incoming.file ?? previous.file,
+    nativeRef: "nativeRef" in incoming ? incoming.nativeRef : previous.nativeRef,
     previewUrl: incoming.previewUrl ?? previous.previewUrl,
     attachment: incoming.attachment ?? previous.attachment,
     // Label is compose-time identity: once assigned it must survive every
@@ -481,15 +622,18 @@ function cleanupAttachment(
   if (item.state === "uploading" && inFlightUploads.has(key)) {
     abandonedUploads.add(key);
   }
-  const attachmentId = item.attachment?.id;
-  if (attachmentId) {
-    if (!sentAttachmentIds.has(attachmentId)) {
-      releaseAttachmentPreview(attachmentId);
-      void deleteAttachmentBestEffort(attachmentId);
-    }
-    return;
+  if (item.nativeRef) {
+    releaseNativeDraftFiles([item.nativeRef]);
   }
-  if (item.previewUrl) {
+  const attachmentId = item.attachment?.id;
+  const previewTransferred = Boolean(attachmentId && item.contentType.startsWith("image/"));
+  if (attachmentId && !sentAttachmentIds.has(attachmentId)) {
+    if (previewTransferred) {
+      releaseAttachmentPreview(attachmentId);
+    }
+    void deleteAttachmentBestEffort(attachmentId);
+  }
+  if (item.previewUrl && item.previewUrl.startsWith("blob:") && !previewTransferred) {
     URL.revokeObjectURL(item.previewUrl);
   }
 }
@@ -511,7 +655,7 @@ function evictIfNeeded(): void {
 }
 
 function isEmptySnapshot(snapshot: ComposerDraftSnapshot): boolean {
-  return snapshot.text.trim().length === 0 && snapshot.pending.length === 0;
+  return snapshot.text.trim().length === 0 && snapshot.pending.length === 0 && !snapshot.quoteReply;
 }
 
 function hasAttachment(conversationId: string, attachmentKey: string): boolean {
@@ -564,6 +708,7 @@ function cloneSnapshot(snapshot: ComposerDraftSnapshot): ComposerDraftSnapshot {
     // entry's state through the returned snapshot (keeps the cache read boundary
     // clean — Cindy's #1324 nit).
     labelSeq: snapshot.labelSeq ? { ...snapshot.labelSeq } : undefined,
+    quoteReply: snapshot.quoteReply ? { ...snapshot.quoteReply } : snapshot.quoteReply,
   };
 }
 

@@ -5,6 +5,7 @@ import { ActivityIcon, CheckAllIcon, CheckIcon, ThreadIcon, WarningIcon } from "
 import type { ActivityItemDto, MessageAuthorDto, AgentDto } from "@silverhand/shared";
 import { WorkspaceIcon } from "@/components/workspace-icon";
 import { CollectionItemCard } from "@/components/layout/collection-item-card";
+import { EmptyState } from "@/components/ui/empty-state";
 import { ChannelIcon } from "@/components/channel-icon";
 import {
   AuthorAvatarView,
@@ -454,7 +455,7 @@ export function ActivityView({
               className={
                 compact
                   ? "ml-auto glass-surface glass-round focus-outline"
-                  : "ml-auto grid size-7 place-items-center rounded-(--control-radius) text-text-muted transition-colors hover:bg-(--bg-option-hover) hover:text-text-primary focus-outline"
+                  : "ml-auto grid size-7 place-items-center rounded-(--control-radius) text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary focus-outline"
               }
             >
               <CheckAllIcon size={compact ? 20 : 16} />
@@ -475,7 +476,7 @@ export function ActivityView({
 
       {/* Filter chips. Selected chips use the theme selection token, never a
           semantic hue (they must not steal the items' volume budget). */}
-      <div className="flex shrink-0 items-center gap-1.5 px-4 py-2">
+      <div className="flex shrink-0 items-center gap-1.5 px-(--pane-inset) py-2">
         {filterTabs().map((f) => {
           const on = f.key === filter;
           return (
@@ -487,7 +488,7 @@ export function ActivityView({
               className={
                 "inline-flex items-center gap-1.5 border-(length:--control-border-width) rounded-(--chip-radius) px-2.5 py-1 text-xs font-medium transition-colors " +
                 (on
-                  ? "border-(--border-control-hover) bg-(--bg-row-selected) text-text-on-selected"
+                  ? "border-(--border-control-hover) bg-chip-selected text-text-chip-selected"
                   : "border-border bg-bg-floating text-text-muted hover:border-(--border-control-hover) hover:text-text-primary")
               }
             >
@@ -500,7 +501,11 @@ export function ActivityView({
         })}
       </div>
 
-      <div {...readingPosition} data-scroll-root className="flex-1 overflow-y-auto px-4 py-3">
+      <div
+        {...readingPosition}
+        data-scroll-root
+        className="flex min-h-0 flex-1 flex-col overflow-y-auto px-(--pane-inset) py-3"
+      >
         {isLoading ? (
           <ActivityListSkeleton />
         ) : isError ? (
@@ -515,19 +520,19 @@ export function ActivityView({
         ) : filtered.length === 0 ? (
           items.length === 0 ? (
             // The whole queue is empty — genuinely caught up.
-            <div className="flex flex-col items-center gap-1.5 py-16 text-center">
-              <span className="font-serif text-base font-semibold text-text-secondary">
-                {t("activity.allCaughtUp")}
-              </span>
-            </div>
+            <EmptyState fill title={t("activity.allCaughtUp")} />
           ) : (
             // Items exist but the active filter excludes them; don't imply the
             // whole queue is empty.
-            <div className="flex flex-col items-center gap-1.5 py-16 text-center">
-              <span className="font-serif text-base font-semibold text-text-secondary">
-                {t(`activity.emptyFilter.${filter}`)}
-              </span>
-            </div>
+            <EmptyState
+              fill
+              title={t(`activity.emptyFilter.${filter}`)}
+              action={
+                filter !== "all"
+                  ? { label: t("chat.showAllChats"), onClick: () => setFilter("all") }
+                  : undefined
+              }
+            />
           )
         ) : (
           <div className="flex flex-col gap-5">

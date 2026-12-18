@@ -199,7 +199,7 @@ export function ProxySection({
                       "relative flex min-w-0 items-center gap-3 rounded-(--control-radius) border px-3 py-2 transition-colors",
                       proxyEnabled ? "cursor-pointer" : "cursor-not-allowed",
                       checked
-                        ? "border-accent bg-(--bg-row-selected,var(--bg-selected)) text-text-on-selected"
+                        ? "border-accent bg-bg-selected text-text-selected"
                         : "border-border-subtle bg-bg-floating hover:bg-(--bg-hover)",
                     )}
                   >
@@ -274,7 +274,7 @@ export function ProxySection({
               ) : (
                 <SaveIcon className="size-3.5" />
               )}
-              {saving ? t("computers.saving") : t("computers.saveSettings")}
+              {saving ? t("computers.saving") : t("common.save")}
             </Button>
           </div>
         </form>

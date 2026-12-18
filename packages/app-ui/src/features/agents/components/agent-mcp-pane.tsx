@@ -129,9 +129,6 @@ function ProfileMcpScope({
           <h2 className="font-serif text-lg font-semibold leading-tight text-text-primary">
             {t("agents.profileMcp")}
           </h2>
-          {runtime !== "pi" ? (
-            <p className="mt-1 text-sm text-text-muted">{t("agents.globalMcpServersLoaded")}</p>
-          ) : null}
         </div>
         {supported ? <ConfigCheckButton raw={raw} runtime={runtime} /> : null}
       </header>
@@ -563,7 +560,6 @@ function EmptyServers(): JSX.Element {
     <div className="flex flex-col items-center gap-2 py-6 text-center">
       <IntegrationIcon className="size-6 text-text-muted" />
       <p className="text-sm text-text-primary">{t("agents.noMcpServersConfigured")}</p>
-      <p className="max-w-xs text-xs text-text-muted">{t("agents.askThisAgentTo")}</p>
     </div>
   );
 }
@@ -589,7 +585,7 @@ function EmptyCard({
 // Same frame tokens as the profile sections below, so the notice follows each
 // theme's panel border and radius.
 const NOTICE_FRAME_CLASS =
-  "flex items-start gap-2 rounded-[var(--profile-section-radius,var(--card-radius))] border-(length:--panel-border-width) border-border-subtle bg-bg-floating/50 px-3 py-2 text-xs leading-relaxed";
+  "flex items-start gap-2 rounded-(--profile-section-radius) border-(length:--panel-border-width) border-border-subtle bg-bg-floating/50 px-3 py-2 text-xs leading-relaxed";
 
 function NoticeLine({ icon, children }: { icon: JSX.Element; children: ReactNode }): JSX.Element {
   return (

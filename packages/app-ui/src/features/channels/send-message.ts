@@ -17,6 +17,7 @@ import type {
   AttachmentSnapshot,
   MessageEventPayload,
   MessageSendAck,
+  QuotedMessagePreviewDto,
 } from "@silverhand/shared";
 import {
   apiPaths,
@@ -31,6 +32,7 @@ import {
 } from "@/features/channels/pending-message";
 import { api, apiUpload } from "@/lib/api";
 import { getCurrentUserId } from "@/features/session/current-user";
+import { markOnboardingFirstMessageSent } from "@/features/onboarding/onboarding-storage";
 import { getHydratedViewer } from "@/features/session/hooks";
 import { applyCommittedMessage } from "@/features/realtime/conversation-ingestor";
 import {
@@ -52,6 +54,10 @@ export interface SendMessageInput {
    *  file entered the composer, sent verbatim so the agent sees the same
    *  reference the user typed (#task:1324). */
   attachments?: Array<AttachmentDto & { label?: string }>;
+  /** Optional same-stream quote-reply target (#task:3303). */
+  quoteMessageId?: string;
+  /** Client-built preview carried for optimistic rendering until ACK commits. */
+  quotedMessage?: QuotedMessagePreviewDto;
 }
 
 /**
@@ -218,6 +224,8 @@ export function useSendMessage(
         thread_root_id: threadRootId ?? null,
         linked_task: null,
         reactions: null,
+        quote_message_id: input.quoteMessageId ?? null,
+        quoted_message: input.quotedMessage ?? null,
         pending: true,
       };
       qc.setQueryData<MessagesCache>(key, (cur) => appendPendingMessage(cur, tempMsg));
@@ -286,6 +294,7 @@ export function applySendSuccess(
     );
   }
   void applyCommittedMessage(qc, channelId, message, projections);
+  markOnboardingFirstMessageSent();
 }
 
 /** Upload the final oversized draft as a `text/plain` attachment in the
@@ -307,6 +316,7 @@ export interface PreparedSendBody {
   content: string;
   attachment_ids?: Array<string | AttachmentRefInput>;
   reply_to_message_id?: string;
+  quote_message_id?: string;
 }
 
 /**
@@ -362,6 +372,9 @@ export async function prepareSendMessageBody(opts: {
   }
   if (opts.threadRootId) {
     body.reply_to_message_id = opts.threadRootId;
+  }
+  if (opts.input.quoteMessageId) {
+    body.quote_message_id = opts.input.quoteMessageId;
   }
   return body;
 }

@@ -1,13 +1,30 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { paneChrome } from "@/components/layout/pane-chrome";
-import { ArrowUpRightIcon, BellIcon, BellOffIcon, SearchIcon, ThreadIcon } from "@/icons";
+import {
+  ArrowUpRightIcon,
+  BellIcon,
+  BellOffIcon,
+  CloseIcon,
+  SearchIcon,
+  ThreadIcon,
+} from "@/icons";
+import type { ChannelHeaderAction } from "@silverhand/client";
+import { useCompactLayout } from "@/navigation/layout";
+import { getPlatform } from "@/platform";
+import { NativeChannelHeader } from "@/components/layout/native-channel-header";
 import { useSearchHotkey } from "@/features/search/use-search-hotkey";
 import type { SearchScope } from "@/features/search/search-scope";
 import { Composer } from "@/features/messages/components/composer";
+import { threadDraftKey } from "@/features/messages/composer-draft-cache";
 import { SelectionQuoteToolbar } from "@/features/messages/components/selection-quote-toolbar";
 import { ChannelJoinBar } from "@/features/messages/components/channel-join-bar";
 import { MessageRowsSkeleton } from "@/features/conversation-shell/components/conversation-view-skeleton";
-import { SidePanelHeader, SidePanelHeaderTitle } from "@/components/layout/side-panel-header";
+import {
+  SidePanelHeader,
+  SidePanelHeaderTitle,
+  usePaneMovable,
+} from "@/components/layout/side-panel-header";
+import { ArrowLeftIcon, ArrowRightIcon } from "@/icons";
 import { iconMarkup, type PageBarDeclaration } from "@/components/layout/native-page-bar";
 import { useMessageRenderContext } from "@/features/messages/hooks/use-message-render-context";
 import { threadClusterShowsLoader, threadReplyRows } from "../model/thread-mark-read";
@@ -330,7 +347,44 @@ export function ThreadPanel({
   });
 
   const following = followers.data && canParticipate ? viewerFollowing : null;
+  const compact = useCompactLayout();
+  const wideNativeHeader = !compact && getPlatform().channelHeader !== undefined;
   const locale = useLocale();
+  const wideHeaderActions = useMemo<ChannelHeaderAction[]>(() => {
+    void locale;
+    const list: ChannelHeaderAction[] = [];
+    if (findAvailable) {
+      list.push({
+        id: "find",
+        label: t("conversationShell.searchThisThread"),
+        icon: iconMarkup(SearchIcon),
+      });
+    }
+    if (following !== null) {
+      list.push({
+        id: "follow",
+        label: following
+          ? t("conversationShell.unfollowThread")
+          : t("conversationShell.followThread"),
+        icon: iconMarkup(following ? BellOffIcon : BellIcon),
+        selected: following,
+        disabled: followPending,
+      });
+    }
+    if (onViewInChannel) {
+      list.push({
+        id: "view",
+        label: t("conversationShell.viewInChannel2"),
+        icon: iconMarkup(ArrowUpRightIcon),
+      });
+    }
+    list.push({
+      id: "close",
+      label: t("common.close"),
+      icon: iconMarkup(CloseIcon),
+    });
+    return list;
+  }, [locale, findAvailable, following, followPending, onViewInChannel]);
   const nativeBar = useMemo<PageBarDeclaration>(() => {
     const actions = [
       findAvailable
@@ -369,6 +423,30 @@ export function ThreadPanel({
     };
   }, [locale, findAvailable, following, onViewInChannel, parentTitle, replyCount]);
 
+  const movable = usePaneMovable();
+  const wideTitleMenu = useMemo(() => {
+    void locale;
+    if (!wideNativeHeader || !movable) {
+      return undefined;
+    }
+    const items = [];
+    if (movable.moveLeft) {
+      items.push({
+        id: "move-left",
+        label: t("conversationShell.movePaneLeft"),
+        icon: iconMarkup(ArrowLeftIcon),
+      });
+    }
+    if (movable.moveRight) {
+      items.push({
+        id: "move-right",
+        label: t("conversationShell.movePaneRight"),
+        icon: iconMarkup(ArrowRightIcon),
+      });
+    }
+    return items.length > 0 ? items : undefined;
+  }, [locale, wideNativeHeader, movable]);
+
   return (
     <TaskRefContextProvider value={taskRefContext}>
       <aside
@@ -378,93 +456,126 @@ export function ThreadPanel({
         className="relative flex h-full min-h-0 w-full flex-col overflow-hidden"
         style={paneChrome}
       >
-        <SidePanelHeader
-          onClose={onClose}
-          onBack={onBack}
-          nativeBar={nativeBar}
-          nativeHandlers={{
-            action: ({ id }) => {
-              if (id === "find") {
-                openThreadSearch();
-              } else if (id === "follow") {
-                toggleFollow();
-              } else if (id === "view") {
-                onViewInChannel?.();
-              }
-            },
-          }}
-          actions={
-            <>
-              {findAvailable ? (
-                <button
-                  type="button"
-                  data-sticker
-                  data-sticker-size="md"
-                  data-sticker-tone="neutral"
-                  onClick={openThreadSearch}
-                  aria-label={t("conversationShell.searchThisThread")}
-                  title={t("conversationShell.searchThisThread")}
-                  className="flex size-7 shrink-0 items-center justify-center rounded-(--control-radius) text-text-secondary hover:bg-bg-hover hover:text-text-primary"
-                >
-                  <SearchIcon className="size-3.5" />
-                </button>
-              ) : null}
-              {followers.data && canParticipate ? (
-                <button
-                  type="button"
-                  data-sticker
-                  data-sticker-size="md"
-                  data-sticker-tone="neutral"
-                  aria-label={
-                    viewerFollowing
-                      ? t("conversationShell.unfollowThread")
-                      : t("conversationShell.followThread")
-                  }
-                  aria-pressed={viewerFollowing}
-                  title={
-                    viewerFollowing
-                      ? t("conversationShell.unfollowThread")
-                      : t("conversationShell.followThread")
-                  }
-                  onClick={toggleFollow}
-                  disabled={followPending}
-                  className={
-                    "flex size-7 shrink-0 items-center justify-center rounded-(--control-radius) hover:bg-bg-hover disabled:opacity-50 " +
-                    (viewerFollowing
-                      ? "text-text-primary hover:text-text-primary"
-                      : "text-text-secondary hover:text-text-primary")
-                  }
-                >
-                  {viewerFollowing ? (
-                    <BellOffIcon className="size-3.5" />
-                  ) : (
-                    <BellIcon className="size-3.5" />
-                  )}
-                </button>
-              ) : null}
-              {onViewInChannel ? (
-                <button
-                  type="button"
-                  data-sticker
-                  data-sticker-size="md"
-                  data-sticker-tone="neutral"
-                  aria-label={t("conversationShell.viewInChannel2")}
-                  title={t("conversationShell.viewInChannel2")}
-                  onClick={onViewInChannel}
-                  className="flex size-7 shrink-0 items-center justify-center rounded-(--control-radius) text-text-secondary hover:bg-bg-hover hover:text-text-primary"
-                >
-                  <ArrowUpRightIcon className="size-3.5" />
-                </button>
-              ) : null}
-            </>
-          }
-        >
-          <SidePanelHeaderTitle
-            icon={<ThreadIcon className="size-3.5 shrink-0 text-text-muted" />}
+        {wideNativeHeader ? (
+          <NativeChannelHeader
+            headerKey={`thread:${rootMessageId}`}
+            backLabel={onBack ? t("common.back") : undefined}
+            identity={{ kind: "glyph", icon: iconMarkup(ThreadIcon) }}
             title={t("conversationShell.thread")}
             subtitle={t("conversationShell.threadReplies", { count: replyCount })}
+            titleMenu={wideTitleMenu}
+            actions={wideHeaderActions}
+            onEvent={(event) => {
+              if (event.kind === "back") {
+                onBack?.();
+              } else if (event.kind === "titleMenu") {
+                if (event.id === "move-left") {
+                  movable?.moveLeft?.();
+                } else if (event.id === "move-right") {
+                  movable?.moveRight?.();
+                }
+              } else if (event.kind === "action") {
+                if (event.id === "find") {
+                  openThreadSearch();
+                } else if (event.id === "follow") {
+                  toggleFollow();
+                } else if (event.id === "view") {
+                  onViewInChannel?.();
+                } else if (event.id === "close") {
+                  onClose();
+                }
+              }
+            }}
           />
-        </SidePanelHeader>
+        ) : (
+          <SidePanelHeader
+            onClose={onClose}
+            onBack={onBack}
+            nativeBar={nativeBar}
+            nativeHandlers={{
+              action: ({ id }) => {
+                if (id === "find") {
+                  openThreadSearch();
+                } else if (id === "follow") {
+                  toggleFollow();
+                } else if (id === "view") {
+                  onViewInChannel?.();
+                }
+              },
+            }}
+            actions={
+              <>
+                {findAvailable ? (
+                  <button
+                    type="button"
+                    data-sticker
+                    data-sticker-size="md"
+                    data-sticker-tone="neutral"
+                    onClick={openThreadSearch}
+                    aria-label={t("conversationShell.searchThisThread")}
+                    title={t("conversationShell.searchThisThread")}
+                    className="flex size-7 shrink-0 items-center justify-center rounded-(--control-radius) text-text-secondary hover:bg-bg-hover hover:text-text-primary"
+                  >
+                    <SearchIcon className="size-3.5" />
+                  </button>
+                ) : null}
+                {followers.data && canParticipate ? (
+                  <button
+                    type="button"
+                    data-sticker
+                    data-sticker-size="md"
+                    data-sticker-tone="neutral"
+                    aria-label={
+                      viewerFollowing
+                        ? t("conversationShell.unfollowThread")
+                        : t("conversationShell.followThread")
+                    }
+                    aria-pressed={viewerFollowing}
+                    title={
+                      viewerFollowing
+                        ? t("conversationShell.unfollowThread")
+                        : t("conversationShell.followThread")
+                    }
+                    onClick={toggleFollow}
+                    disabled={followPending}
+                    className={
+                      "flex size-7 shrink-0 items-center justify-center rounded-(--control-radius) hover:bg-bg-hover disabled:opacity-50 " +
+                      (viewerFollowing
+                        ? "text-text-primary hover:text-text-primary"
+                        : "text-text-secondary hover:text-text-primary")
+                    }
+                  >
+                    {viewerFollowing ? (
+                      <BellOffIcon className="size-3.5" />
+                    ) : (
+                      <BellIcon className="size-3.5" />
+                    )}
+                  </button>
+                ) : null}
+                {onViewInChannel ? (
+                  <button
+                    type="button"
+                    data-sticker
+                    data-sticker-size="md"
+                    data-sticker-tone="neutral"
+                    aria-label={t("conversationShell.viewInChannel2")}
+                    title={t("conversationShell.viewInChannel2")}
+                    onClick={onViewInChannel}
+                    className="flex size-7 shrink-0 items-center justify-center rounded-(--control-radius) text-text-secondary hover:bg-bg-hover hover:text-text-primary"
+                  >
+                    <ArrowUpRightIcon className="size-3.5" />
+                  </button>
+                ) : null}
+              </>
+            }
+          >
+            <SidePanelHeaderTitle
+              icon={<ThreadIcon className="size-3.5 shrink-0 text-text-muted" />}
+              title={t("conversationShell.thread")}
+              subtitle={t("conversationShell.threadReplies", { count: replyCount })}
+            />
+          </SidePanelHeader>
+        )}
 
         {rootCtx.isError ? (
           // Root unavailable (404 / legacy thread target / fetch failure).
@@ -483,7 +594,7 @@ export function ThreadPanel({
               key={rootMessageId}
               channelId={channelId}
               workspaceId={workspaceId}
-              streamKey={`${channelId}#cluster#${rootMessageId}`}
+              streamKey={threadDraftKey(channelId, rootMessageId)}
               onLocateOffWindow={locateOffWindow}
               messages={replyMessages}
               leadingMessage={rootCtx.root ?? null}
@@ -527,12 +638,12 @@ export function ThreadPanel({
 
         <SelectionQuoteToolbar
           boundaryRef={listRef}
-          draftKey={`${channelId}#cluster#${rootMessageId}`}
+          draftKey={threadDraftKey(channelId, rootMessageId)}
         />
 
         {gate.showComposer ? (
           <Composer
-            key={`${channelId}#cluster#${rootMessageId}`}
+            key={threadDraftKey(channelId, rootMessageId)}
             conversationId={channelId}
             directory={directory}
             threadRootId={rootMessageId}
@@ -546,9 +657,11 @@ export function ThreadPanel({
           // resolving) shows NEITHER — a neutral state — so we never flash a Join
           // affordance we might revoke.
           <ChannelJoinBar
+            draftKey={threadDraftKey(channelId, rootMessageId)}
             onJoin={() => joinChannel.mutate(channelId)}
             joining={joinChannel.isPending}
             channelTitle={parentChannelTitle}
+            disabled={closed || rootCtx.isError || !rootCtx.root}
           />
         ) : null}
       </aside>
