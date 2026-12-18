@@ -268,6 +268,28 @@ export const ChatSidebar = memo(function ChatSidebar(props: ChatSidebarProps): J
             <header className="chat-sidebar-brand hidden h-14 shrink-0 items-center gap-2 px-2 text-text-primary">
               <Brandmark className="size-7 shrink-0" />
               <h1 className="text-xl font-bold">silverhand</h1>
+              {/* Compact web (Android) mirror of the iOS native bar: Search and
+                  Saved share one capsule, New project keeps its own. */}
+              {props.fill ? (
+                <div className="ms-auto flex shrink-0 items-center gap-1.5">
+                  <div className="flex items-center rounded-full border border-border-subtle bg-bg-floating/60 p-0.5">
+                    <SidebarHeaderButton label={t("common.search")} onClick={props.onSelectSearch}>
+                      <SearchIcon className="size-4" />
+                    </SidebarHeaderButton>
+                    <SidebarHeaderButton label={t("chat.saved")} onClick={props.onSelectSaved}>
+                      <BookmarkIcon className="size-4" />
+                    </SidebarHeaderButton>
+                  </div>
+                  <div className="flex items-center rounded-full border border-border-subtle bg-bg-floating/60 p-0.5">
+                    <SidebarHeaderButton
+                      label={t("chat.newProject")}
+                      onClick={props.onCreateWorkspace}
+                    >
+                      <PlusIcon className="size-4" />
+                    </SidebarHeaderButton>
+                  </div>
+                </div>
+              ) : null}
             </header>
           )}
           <nav
