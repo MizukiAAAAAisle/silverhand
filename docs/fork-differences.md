@@ -56,6 +56,7 @@
 | 导航/搜索 | 原生导航栈 | 网页路由/页面栈 |
 | 宽屏/分屏（iPad/Duo） | 原生 wide shell | 无（手机布局） |
 | 「搜索 / 已收藏」入口 | 原生顶栏胶囊 | **无 UI 入口（0.5.7 合并回退；#143 待补）** |
+| 更新日志（Changelog）平台 | 支持（platform: `ios` / `all`） | **上游 schema 无 `android`**（`all`/`desktop`/`ios`），且无自动更新；提示条需 `platform: all` 且 `version === versionName` 才弹 |
 
 ### 仅桌面（Android/iOS 都没有）
 去窗口标题栏/拖拽条移到侧栏顶、⌘K 搜索浮层、应用自动更新下载、菜单栏未读、本地文件链接打开等。
