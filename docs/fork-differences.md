@@ -62,3 +62,16 @@
 
 ### 仅 Android（iOS/桌面没有）
 原生 toast/banner 独立窗口（`toastPresentation` 开关）、系统返回键（`systemBack`）、安全区 `--app-safe-top`（#128）、`core-extraction.patch` 适配的 Swift core 提取（去掉 iOS 专属 `MessageStream`/markdown/mermaid 依赖与 Keychain）。
+
+## 7. 历史版本差异（Android / mizuki 线 0.5.1–0.5.6，按版本回填）
+
+> 摘自各版 `changelog/android/*.md` 与发布记录；「上游同步」指与 shiki `desktop-vX` 线的对齐，其余为本 fork 自研。
+
+| 版本（code） | 相对上一版的 Android/客户端差异 |
+|---|---|
+| 0.5.1（13） | 建立 mizuki 发行线：Android 自托管构建 + 签名 + release workflow、`android-v*-mizuki` tag 规则 |
+| 0.5.2（14） | 发布资产名带版本、草稿创建句柄、显式 tag 解析（PR #3）；原生通知浮层（#94/#96/#98 的 banner/toast 双 `type=2` 窗口、手势、模糊材质，见 `android-notice.md`） |
+| 0.5.3（15） | **崩溃修复 #126**：`FoundationNetworking` 用 curl 8.13 + 第四补丁 `multihandle-deinit-lifecycle.diff`（库 `768df05d…` / BuildID `918fd7b6…`），修 `_MultiHandle deallocated with non-zero retain count` |
+| 0.5.4（16） | **顶部安全区 #128**：`--app-safe-top: max(var(--safe-area-inset-top,0px), env(safe-area-inset-top,0px))`（`:root` + `@supports`）；**发布说明门禁 #127**（`changelog/android/<version>.md` 必需） |
+| 0.5.5（17） | 上游 `desktop-v0.5.5` 三批 cherry-pick：模型标签、Agent 卡片、两行收藏、冷读 cancel、归档迁到设置、搜索 UI；本地修：标题行高 20px、`px-4` 适配；桌面 `0.5.5-custom` 保留「通知自定义音频」 |
+| 0.5.6（18） | **离线门 #136**（Option A）：区分「未设置服务器」与「暂时连不上服务器」；0–2s 品牌 / 2–8s 正在连接 / 满 8s 离线页；重试、更换服务器地址、技术详情默认展开；仅明确 401 进登录 |
