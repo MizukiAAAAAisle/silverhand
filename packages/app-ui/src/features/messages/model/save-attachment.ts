@@ -2,6 +2,7 @@ import { getPlatform } from "@/platform";
 import { toast } from "@/lib/toast";
 import type { AttachmentSnapshot } from "@silverhand/shared";
 import { fetchAttachmentBytes } from "@/lib/api";
+import { fallbackAttachmentFilename } from "@/features/attachments/attachment-preview";
 import { t } from "@/lib/i18n";
 import { runAttachmentTask } from "./attachment-busy";
 
@@ -27,8 +28,12 @@ export async function saveAttachmentToDisk(
 ): Promise<void> {
   await runAttachmentTask("save", attachment.id, async () => {
     try {
-      const { bytes } = await deps.fetchBytes(attachment.id);
-      const result = await deps.save({ filename: attachment.filename, bytes });
+      const fetched = await deps.fetchBytes(attachment.id);
+      const filename =
+        attachment.filename.trim() ||
+        fetched.filename?.trim() ||
+        fallbackAttachmentFilename(attachment.id);
+      const result = await deps.save({ filename, bytes: fetched.bytes });
       if (result.ok) {
         deps.toastSuccess(t("messages.saved"));
         return;
@@ -45,7 +50,7 @@ export async function saveAttachmentToDisk(
 
 /** Injectable seam — production wiring below, tests supply mocks. */
 export interface SaveAttachmentDeps {
-  fetchBytes: (id: string) => Promise<{ bytes: Uint8Array }>;
+  fetchBytes: (id: string) => Promise<{ bytes: Uint8Array; filename?: string | null }>;
   save: (input: {
     filename: string;
     bytes: Uint8Array;

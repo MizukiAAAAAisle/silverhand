@@ -274,10 +274,30 @@ export async function fetchAttachmentBytes(attachmentId: string): Promise<{
   return fetchBackendBytes(`/api/attachments/${encodeURIComponent(attachmentId)}`);
 }
 
-function extractDispositionFilename(value: string): string | null {
-  const match = /filename\*?=(?:UTF-8'')?([^;]+)/i.exec(value);
-  if (!match || !match[1]) return null;
-  const raw = match[1].trim().replace(/^"|"$/g, "");
+export function extractDispositionFilename(value: string): string | null {
+  // RFC 5987 `filename*=` takes precedence over plain `filename=`. If `filename*=`
+  // carries a malformed percent sequence, fall back cleanly to plain `filename=`.
+  const extMatch = /(?:^|;)\s*filename\*\s*=\s*(?:"([^"]*)"|([^;\r\n]+))/i.exec(value);
+  const extRaw = (extMatch?.[1] ?? extMatch?.[2])?.trim();
+  if (extRaw) {
+    const encodedMatch = /^[^']*'[^']*'(.*)$/.exec(extRaw);
+    const encoded = (encodedMatch ? encodedMatch[1] : extRaw)?.trim() ?? "";
+    if (encoded) {
+      try {
+        const decoded = decodeURIComponent(encoded);
+        if (decoded) return decoded;
+      } catch {
+        // Malformed percent-encoding in `filename*`: fall through to plain `filename=`.
+      }
+    }
+  }
+
+  const plainMatch = /(?:^|;)\s*filename\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^;\r\n]+))/i.exec(value);
+  const quoted = plainMatch?.[1];
+  const unquoted = plainMatch?.[2];
+  const raw =
+    quoted !== undefined ? quoted.replace(/\\(.)/g, "$1").trim() : (unquoted?.trim() ?? "");
+  if (!raw) return null;
   try {
     return decodeURIComponent(raw);
   } catch {

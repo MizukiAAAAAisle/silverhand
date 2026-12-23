@@ -15,7 +15,7 @@ import { Lightbox } from "./lightbox";
 import { AttachmentDownloadGlyph, AttachmentTaskGlyph } from "./attachment-task-glyph";
 import { saveAttachmentToDisk } from "../model/save-attachment";
 import { openAttachmentExternally } from "../model/open-attachment";
-import { attachmentPreviewKind } from "@/features/attachments/attachment-preview";
+import { supportedAttachmentPreviewKind } from "@/features/attachments/attachment-preview";
 import { t } from "@/lib/i18n";
 
 export function AttachmentList({
@@ -192,7 +192,7 @@ export function AttachmentTile({
   // pane relay. Legacy generic MIME types still classify by filename suffix.
   const previewable =
     onOpenAttachment != null &&
-    attachmentPreviewKind(attachment.content_type, attachment.filename) != null;
+    supportedAttachmentPreviewKind(attachment.content_type, attachment.filename) != null;
   // A cache hit (the composer's local file, or an earlier fetch) shows without a
   // loading frame; an in-place update (#task:1769) swaps the picture without
   // unmounting it.

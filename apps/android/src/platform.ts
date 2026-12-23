@@ -35,6 +35,7 @@ export function createAndroidPlatform(
       sharePngExport: mobile.files.sharePngExport,
       savePngExport: mobile.files.savePngExport,
       copyPngExport: mobile.files.copyPngExport,
+      inlineHtmlPreview: false,
     },
     getAppVersion: mobile.getAppVersion,
     systemBack: createSystemBack(),

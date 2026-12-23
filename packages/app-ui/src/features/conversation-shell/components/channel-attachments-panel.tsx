@@ -64,7 +64,7 @@ import {
   FILTER_SELECT_CONTENT_CLASS,
 } from "@/components/ui/filter-select";
 import { cn } from "@/lib/cn";
-import { attachmentPreviewKind } from "@/features/attachments/attachment-preview";
+import { supportedAttachmentPreviewKind } from "@/features/attachments/attachment-preview";
 import { saveAttachmentToDisk } from "@/features/messages/model/save-attachment";
 import {
   AttachmentDownloadGlyph,
@@ -688,7 +688,7 @@ function AttachmentRow({
             !isImage &&
             !(
               onOpenAttachment &&
-              attachmentPreviewKind(attachment.content_type, attachment.filename)
+              supportedAttachmentPreviewKind(attachment.content_type, attachment.filename)
             ) &&
             !getPlatform().files.openAttachmentExternal
           }
@@ -702,7 +702,7 @@ function AttachmentRow({
             // back to open-with-OS itself, so a non-member pane still opens.
             if (
               onOpenAttachment &&
-              attachmentPreviewKind(attachment.content_type, attachment.filename)
+              supportedAttachmentPreviewKind(attachment.content_type, attachment.filename)
             ) {
               onOpenAttachment(attachment);
               return;

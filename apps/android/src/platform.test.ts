@@ -43,7 +43,10 @@ describe('Android stage 1 capability boundary', () => {
     ])
       expect(platform).not.toHaveProperty(capability);
     expect(platform.files.sharePngExport).toBe(upstream.files.sharePngExport);
+    expect(platform.files.inlineHtmlPreview).toBe(false);
     expect(platform.files).not.toHaveProperty('previewPngExport');
+    expect(platform.files).not.toHaveProperty('previewHtmlAttachment');
+    expect(platform.files).not.toHaveProperty('openAttachmentExternal');
   });
   it('refreshes notification ownership only after a successful login or signup', async () => {
     const refreshSession = vi.fn(async () => {});

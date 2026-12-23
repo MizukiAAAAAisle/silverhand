@@ -1,3 +1,4 @@
+import { rememberAttachmentPreviewMeta } from "@/features/attachments/attachment-preview";
 import { hostsViewTabs } from "./model/view-tabs";
 import { openConversationTab } from "@/features/conversations/use-conversation-tabs";
 import { mountsMemberOnlyPanel } from "@/features/channels/membership";
@@ -157,7 +158,10 @@ export function buildAttachedPane(
         parentTitle: owner.paneTitle,
         onClose: close,
         onJumpToMessage: commands.handleJumpToMessage,
-        onOpenAttachment: (attachment) => commands.openAttachmentPanel(attachment.id, owner.id),
+        onOpenAttachment: (attachment) => {
+          rememberAttachmentPreviewMeta(attachment);
+          commands.openAttachmentPanel(attachment.id, owner.id);
+        },
       },
       preview: pane.attachment
         ? attachmentPaneProps(pane.attachment, owner, { onClose: close, onBack: back })
@@ -195,7 +199,10 @@ function threadDetail(
       workspaceId: owner.workspaceId,
       directory: owner.threadComposerDirectory,
       rootMessageId: threadRoot,
-      onOpenAttachment: (attachment) => commands.openAttachmentPanel(attachment.id, owner.id),
+      onOpenAttachment: (attachment) => {
+        rememberAttachmentPreviewMeta(attachment);
+        commands.openAttachmentPanel(attachment.id, owner.id);
+      },
       onExpandAttachment: expandIntoConversation(owner),
       parentTitle: owner.paneTitle,
       parentCounterpart: owner.descriptor?.counterpart ?? null,

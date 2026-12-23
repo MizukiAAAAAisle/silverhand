@@ -138,6 +138,12 @@ export interface FileCapability {
     closeLabel: string;
     shareLabel: string;
   }): Promise<void>;
+  /** Whether the host permits rendering sandboxed `<iframe srcdoc>` HTML
+   *  attachment previews inside the web view. Defaults to `true` when omitted
+   *  (Desktop/Web). Mobile WebView hosts whose CSP sets `frame-src 'none'`
+   *  (e.g. Android) set this to `false` so HTML attachments stay download-only
+   *  and never mount a blocked iframe. */
+  inlineHtmlPreview?: boolean;
   /** Streams an audio/video attachment in a native player sheet (AVPlayerViewController
    *  on iOS using authenticated HTTP Range streaming). Resolves when dismissed. */
   previewMediaAttachment?(input: {

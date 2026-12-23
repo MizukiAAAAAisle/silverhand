@@ -1,6 +1,13 @@
 vi.mock("@/platform", () => ({ getPlatform: () => ({ client: silverhand }) }));
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, api, apiUpload, fetchAttachmentBytes, toPathSegment } from "./api";
+import {
+  ApiError,
+  api,
+  apiUpload,
+  extractDispositionFilename,
+  fetchAttachmentBytes,
+  toPathSegment,
+} from "./api";
 
 const silverhand = {
   getConnectionInfo: vi.fn(),
@@ -323,6 +330,32 @@ describe("fetchAttachmentBytes — no-blob-URL contract for open/save paths", ()
     });
 
     await expect(fetchAttachmentBytes("missing")).rejects.toBeInstanceOf(ApiError);
+  });
+
+  it("prefers RFC 5987 filename* over plain filename and falls back when filename* is malformed", () => {
+    expect(
+      extractDispositionFilename(
+        `attachment; filename="ascii.md"; filename*=UTF-8''%E8%AF%B4%E6%98%8E.md`,
+      ),
+    ).toBe("说明.md");
+    expect(
+      extractDispositionFilename(
+        `attachment; filename*=UTF-8''%E8%AF%B4%E6%98%8E.md; filename="ascii.md"`,
+      ),
+    ).toBe("说明.md");
+    expect(
+      extractDispositionFilename(`attachment; filename*=utf-8'zh'%E6%96%87%E6%A1%A3.md`),
+    ).toBe("文档.md");
+    expect(
+      extractDispositionFilename(
+        `attachment; filename="fallback.md"; filename*=UTF-8''%E8%ZZ.md`,
+      ),
+    ).toBe("fallback.md");
+    expect(extractDispositionFilename(`attachment; filename*=UTF-8''%E8%ZZ.md`)).toBeNull();
+    expect(extractDispositionFilename(`attachment; filename="100%_notes.md"`)).toBe(
+      "100%_notes.md",
+    );
+    expect(extractDispositionFilename(`attachment; filename="a \\"b\\".md"`)).toBe('a "b".md');
   });
 });
 

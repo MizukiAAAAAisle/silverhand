@@ -53,6 +53,7 @@
 | 消息流渲染 | 原生 Swift `MessageStream`（markdown/mermaid、原生 quote bar、原生选择条） | WebView 内 app-ui 渲染（无 mermaid 原生引擎） |
 | DM 隐藏手势 | #3301 原生 swipe actions | 列表行长按/菜单（`useSetDirectPairHidden`） |
 | 音视频附件 | 原生播放器 + `nativeRef` 流式上传 | WebView `<video>/<audio>` 播放 + 网页上传 |
+| 文档附件预览（`.md` / `.html`） | 原生 `previewHtmlAttachment`（独立 `WKWebView`）+ app-ui Markdown 预览 | 仅 `.md` 在 WebView 内以 app-ui `<Markdown>` 全屏预览（512 KiB 渲染预算，兼容 `text/x-markdown` 与 `text/plain` + `.md`/`.markdown`）；WebView 维持 `frame-src 'none'`，`.html`（含 `README.md` + `text/html`）在平台能力层拦截并走下载降级 |
 | 导航/搜索 | 原生导航栈 | 网页路由/页面栈 |
 | 宽屏/分屏（iPad/Duo） | 原生 wide shell | 无（手机布局） |
 | 「搜索 / 已收藏」入口 | 原生顶栏胶囊 | **无 UI 入口（0.5.7 合并回退；#143 待补）** |

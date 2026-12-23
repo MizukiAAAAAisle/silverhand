@@ -49,6 +49,7 @@ import { cn } from "@/lib/cn";
 import { ConversationTabBar } from "./channel-view/conversation-tab-bar";
 import { ChannelTasksTab } from "./channel-view/channel-tasks-tab";
 import { ChannelAttachmentTab } from "./channel-view/channel-attachment-tab";
+import { rememberAttachmentPreviewMeta } from "@/features/attachments/attachment-preview";
 import { ConversationPanelTab } from "./channel-view/conversation-panel-tab";
 import { useConversationTabs } from "@/features/conversations/use-conversation-tabs";
 import { useTabCycleShortcut } from "@/features/app-shell/keyboard-shortcuts";
@@ -429,7 +430,10 @@ function ActiveChannelView({
   const previewInPanel = useMemo(
     () =>
       onOpenAttachmentPanel
-        ? (attachment: AttachmentSnapshot) => onOpenAttachmentPanel(attachment.id)
+        ? (attachment: AttachmentSnapshot) => {
+            rememberAttachmentPreviewMeta(attachment);
+            onOpenAttachmentPanel(attachment.id);
+          }
         : undefined,
     [onOpenAttachmentPanel],
   );
@@ -1041,6 +1045,11 @@ function ActiveChannelView({
                   onCollapse={
                     onOpenAttachmentPanel && !compact
                       ? () => {
+                          rememberAttachmentPreviewMeta({
+                            id: activeAttachmentTab.attachmentId,
+                            filename: activeAttachmentTab.filename,
+                            content_type: activeAttachmentTab.contentType,
+                          });
                           tabController.closeTab(tabKey(activeAttachmentTab));
                           tabController.setActive("chat");
                           onOpenAttachmentPanel(activeAttachmentTab.attachmentId);

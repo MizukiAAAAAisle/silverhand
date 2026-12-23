@@ -115,4 +115,26 @@ describe("saveAttachmentToDisk while a save is running", () => {
     expect(fetchBytes).toHaveBeenCalledTimes(2);
     expect(save).toHaveBeenCalledTimes(1);
   });
+
+  it("cold-start download uses response filename when available and falls back safely when missing", async () => {
+    const fetchBytes = vi
+      .fn()
+      .mockResolvedValueOnce({ bytes: new Uint8Array([7, 8]), filename: "说明.md" })
+      .mockResolvedValueOnce({ bytes: new Uint8Array([9, 10]), filename: null });
+    const { deps, save, toastSuccess, toastError } = makeDeps({ fetchBytes });
+
+    await saveAttachmentToDisk({ id: "att_cold_1", filename: "" }, deps);
+    expect(save).toHaveBeenNthCalledWith(1, {
+      filename: "说明.md",
+      bytes: new Uint8Array([7, 8]),
+    });
+
+    await saveAttachmentToDisk({ id: "att_cold_2", filename: "" }, deps);
+    expect(save).toHaveBeenNthCalledWith(2, {
+      filename: "attachment-att_cold_2",
+      bytes: new Uint8Array([9, 10]),
+    });
+    expect(toastSuccess).toHaveBeenCalledTimes(2);
+    expect(toastError).not.toHaveBeenCalled();
+  });
 });

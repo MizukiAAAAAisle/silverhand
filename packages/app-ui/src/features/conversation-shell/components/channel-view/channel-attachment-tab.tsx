@@ -7,7 +7,10 @@ import { OpenExternalIcon, CollapseIcon, ZoomInIcon, ZoomOutIcon } from "@/icons
 import { cn } from "@/lib/cn";
 import { fetchAttachmentBytes } from "@/lib/api";
 import { useAttachmentBlobToken } from "@/features/attachments/attachment-blob-cache";
-import { attachmentPreviewKind } from "@/features/attachments/attachment-preview";
+import {
+  resolvePreviewContentType,
+  supportedAttachmentPreviewKind,
+} from "@/features/attachments/attachment-preview";
 import { usePinchZoomLease } from "@/lib/pinch-zoom-lease";
 import { toastIcon } from "@/lib/toast-icons";
 import { Markdown } from "@/features/messages/components/markdown";
@@ -164,7 +167,10 @@ export function useAttachmentPreview(attachmentId: string, contentType: string, 
 
   const readyKind =
     state.status === "ready"
-      ? attachmentPreviewKind(state.contentType || contentType, state.filename ?? filename)
+      ? supportedAttachmentPreviewKind(
+          resolvePreviewContentType(state.contentType, contentType, state.filename),
+          state.filename || filename,
+        )
       : null;
   const atMinZoom = htmlZoom <= HTML_ZOOM_MIN + 1e-3;
   const atMaxZoom = htmlZoom >= HTML_ZOOM_MAX - 1e-3;
@@ -308,13 +314,19 @@ export function AttachmentPreviewBody({
   if (state.status === "error") {
     return <TabStatus>{state.message}</TabStatus>;
   }
-  const kind = attachmentPreviewKind(state.contentType || fallbackContentType, filename);
+  const effectiveFilename = state.filename || filename;
+  const effectiveContentType = resolvePreviewContentType(
+    state.contentType,
+    fallbackContentType,
+    state.filename,
+  );
+  const kind = supportedAttachmentPreviewKind(effectiveContentType, effectiveFilename);
   if (kind === "html") {
     return (
       <div className="min-h-0 flex-1">
         <AttachmentHtmlPreview
           html={state.text}
-          title={filename}
+          title={effectiveFilename}
           zoom={htmlZoom}
           onPinch={onPinch}
         />
@@ -324,7 +336,7 @@ export function AttachmentPreviewBody({
   if (kind === "markdown") {
     return (
       <div className="min-h-0 flex-1 overflow-auto px-4 py-3">
-        <Markdown content={state.text} />
+        <Markdown content={state.text} renderBudget="attachment" />
       </div>
     );
   }
