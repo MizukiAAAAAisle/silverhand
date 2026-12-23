@@ -73,10 +73,11 @@ vi.mock("@/navigation/provider", () => ({
   }),
 }));
 
+import { __clearAttachmentPreviewMetaForTests } from "@/features/attachments/attachment-preview";
 import {
-  __clearAttachmentPreviewMetaForTests,
-  rememberAttachmentPreviewMeta,
-} from "@/features/attachments/attachment-preview";
+  collapseAttachmentTabToPanel,
+  openAttachmentPanelCommand,
+} from "@/features/conversation-shell/model/open-attachment-panel";
 import {
   __resetAttachmentBlobCacheForTest,
   bumpAttachmentRevision,
@@ -135,17 +136,77 @@ afterEach(async () => {
 });
 
 describe("AttachmentSidePanel Android compact preview lifecycle (#144)", () => {
-  it("falls back to remembered entry metadata when response omits Content-Type and Content-Disposition", async () => {
-    rememberAttachmentPreviewMeta({
-      id: "att_md_nohdr",
-      filename: "说明.MD",
-      content_type: "text/plain; charset=utf-8",
-    });
-    state.backendRequest.mockResolvedValueOnce({
+  it("falls back to command-recorded MIME metadata for extensionless README + text/markdown when both response headers are missing", async () => {
+    const openRoute = vi.fn();
+    openAttachmentPanelCommand(
+      openRoute,
+      {
+        id: "att_readme_noext",
+        filename: "README",
+        content_type: "text/markdown",
+      },
+      "c1",
+    );
+    expect(openRoute).toHaveBeenCalledExactlyOnceWith("att_readme_noext", "c1");
+
+    const markdownBytes = bytesOf("# 无后缀 README\n\n正文段落");
+    state.backendRequest.mockResolvedValue({
       status: 200,
       statusText: "OK",
       headers: {},
-      bodyBytes: bytesOf("# 标题测试\n\n- 列表项\n\n```ts\nconst ok = 1;\n```"),
+      bodyBytes: markdownBytes,
+    });
+
+    await act(async () => {
+      root.render(
+        wrap(
+          React.createElement(AttachmentSidePanel, {
+            attachmentId: "att_readme_noext",
+            onClose: vi.fn(),
+            onExpand: vi.fn(),
+          }),
+        ),
+      );
+    });
+    await flush();
+
+    expect(container.textContent).toContain("README");
+    expect(container.querySelector("h1")?.textContent).toBe("无后缀 README");
+    expect(container.querySelector("iframe")).toBeNull();
+    // Compact mode hides the redundant close (×) button and Expand button.
+    expect(container.querySelector("[data-sticker-close]")).toBeNull();
+
+    const dlBtn = findDownloadButton(container);
+    expect(dlBtn).not.toBeNull();
+    await act(async () => {
+      dlBtn!.click();
+    });
+    await flush();
+    expect(state.saveAttachment).toHaveBeenCalledWith({
+      filename: "README",
+      bytes: markdownBytes,
+    });
+  });
+
+  it("falls back to command-recorded filename metadata for 说明.md + text/plain when both response headers are missing", async () => {
+    const openRoute = vi.fn();
+    openAttachmentPanelCommand(
+      openRoute,
+      {
+        id: "att_md_nohdr",
+        filename: "说明.md",
+        content_type: "text/plain",
+      },
+      "c1",
+    );
+    expect(openRoute).toHaveBeenCalledExactlyOnceWith("att_md_nohdr", "c1");
+
+    const markdownBytes = bytesOf("# 标题测试\n\n- 列表项\n\n```ts\nconst ok = 1;\n```");
+    state.backendRequest.mockResolvedValue({
+      status: 200,
+      statusText: "OK",
+      headers: {},
+      bodyBytes: markdownBytes,
     });
 
     await act(async () => {
@@ -161,11 +222,64 @@ describe("AttachmentSidePanel Android compact preview lifecycle (#144)", () => {
     });
     await flush();
 
-    expect(container.textContent).toContain("说明.MD");
+    expect(container.textContent).toContain("说明.md");
     expect(container.querySelector("h1")?.textContent).toBe("标题测试");
     expect(container.querySelector(".code-block")).not.toBeNull();
-    // Compact mode hides the redundant close (×) button and Expand button.
     expect(container.querySelector("[data-sticker-close]")).toBeNull();
+
+    const dlBtn = findDownloadButton(container);
+    expect(dlBtn).not.toBeNull();
+    await act(async () => {
+      dlBtn!.click();
+    });
+    await flush();
+    expect(state.saveAttachment).toHaveBeenCalledWith({
+      filename: "说明.md",
+      bytes: markdownBytes,
+    });
+  });
+
+  it("preserves metadata through tab-to-panel collapse when response omits both headers", async () => {
+    state.compact = false;
+    const openRoute = vi.fn();
+    const closeTab = vi.fn();
+    const activateChat = vi.fn();
+    collapseAttachmentTabToPanel(
+      {
+        attachmentId: "att_from_tab",
+        filename: "说明.md",
+        contentType: "text/plain",
+      },
+      closeTab,
+      activateChat,
+      (attachment) => openAttachmentPanelCommand(openRoute, attachment, "c1"),
+    );
+    expect(closeTab).toHaveBeenCalledTimes(1);
+    expect(activateChat).toHaveBeenCalledTimes(1);
+    expect(openRoute).toHaveBeenCalledExactlyOnceWith("att_from_tab", "c1");
+
+    state.backendRequest.mockResolvedValueOnce({
+      status: 200,
+      statusText: "OK",
+      headers: {},
+      bodyBytes: bytesOf("# 来自标签页"),
+    });
+
+    await act(async () => {
+      root.render(
+        wrap(
+          React.createElement(AttachmentSidePanel, {
+            attachmentId: "att_from_tab",
+            onClose: vi.fn(),
+            onExpand: vi.fn(),
+          }),
+        ),
+      );
+    });
+    await flush();
+
+    expect(container.textContent).toContain("说明.md");
+    expect(container.querySelector("h1")?.textContent).toBe("来自标签页");
   });
 
   it("keeps Close (×) and Expand controls on wide screens", async () => {
@@ -200,11 +314,15 @@ describe("AttachmentSidePanel Android compact preview lifecycle (#144)", () => {
 
   it("never mounts an iframe on Android when a Markdown-labelled attachment returns text/html (direct and after revision), and download returns original bytes", async () => {
     const htmlPayload = "<h1>Not Markdown</h1><script>window.__evil=1</script>";
-    rememberAttachmentPreviewMeta({
-      id: "att_conflict",
-      filename: "README.md",
-      content_type: "text/markdown",
-    });
+    openAttachmentPanelCommand(
+      vi.fn(),
+      {
+        id: "att_conflict",
+        filename: "README.md",
+        content_type: "text/markdown",
+      },
+      "c1",
+    );
     // First load: legitimate Markdown
     state.backendRequest.mockResolvedValueOnce({
       status: 200,

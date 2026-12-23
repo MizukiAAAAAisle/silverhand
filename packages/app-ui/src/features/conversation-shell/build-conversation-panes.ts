@@ -1,5 +1,5 @@
-import { rememberAttachmentPreviewMeta } from "@/features/attachments/attachment-preview";
 import { hostsViewTabs } from "./model/view-tabs";
+import type { AttachmentPreviewInput } from "./model/open-attachment-panel";
 import { openConversationTab } from "@/features/conversations/use-conversation-tabs";
 import { mountsMemberOnlyPanel } from "@/features/channels/membership";
 import type { AttachmentSnapshot } from "@silverhand/shared";
@@ -74,7 +74,8 @@ function conversationViewProps(id: string, ctx: PaneContext) {
     onJumpToMessage: commands.handleJumpToMessage,
     onOpenSearch: commands.handleOpenSearch,
     viewTabsEnabled: true,
-    onOpenAttachmentPanel: (attachmentId: string) => commands.openAttachmentPanel(attachmentId, id),
+    onOpenAttachmentPanel: (attachment: AttachmentPreviewInput) =>
+      commands.openAttachmentPanel(attachment, id),
   };
 }
 
@@ -158,10 +159,7 @@ export function buildAttachedPane(
         parentTitle: owner.paneTitle,
         onClose: close,
         onJumpToMessage: commands.handleJumpToMessage,
-        onOpenAttachment: (attachment) => {
-          rememberAttachmentPreviewMeta(attachment);
-          commands.openAttachmentPanel(attachment.id, owner.id);
-        },
+        onOpenAttachment: (attachment) => commands.openAttachmentPanel(attachment, owner.id),
       },
       preview: pane.attachment
         ? attachmentPaneProps(pane.attachment, owner, { onClose: close, onBack: back })
@@ -199,10 +197,7 @@ function threadDetail(
       workspaceId: owner.workspaceId,
       directory: owner.threadComposerDirectory,
       rootMessageId: threadRoot,
-      onOpenAttachment: (attachment) => {
-        rememberAttachmentPreviewMeta(attachment);
-        commands.openAttachmentPanel(attachment.id, owner.id);
-      },
+      onOpenAttachment: (attachment) => commands.openAttachmentPanel(attachment, owner.id),
       onExpandAttachment: expandIntoConversation(owner),
       parentTitle: owner.paneTitle,
       parentCounterpart: owner.descriptor?.counterpart ?? null,
