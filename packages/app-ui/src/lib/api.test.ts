@@ -6,6 +6,7 @@ import {
   apiUpload,
   extractDispositionFilename,
   fetchAttachmentBytes,
+  fetchBackendBlob,
   toPathSegment,
 } from "./api";
 
@@ -389,5 +390,97 @@ describe("toPathSegment", () => {
     // the pasted spelling can never reach the parser as one.
     expect(toPathSegment("%2E%2E")).toBe("%252E%252E");
     expect(toPathSegment("..%2F..")).toBe("..%252F..");
+  });
+});
+
+describe("fetchBackendBlob — concurrency throttle and sub-view Blob slicing", () => {
+  beforeEach(() => {
+    silverhand.getConnectionInfo.mockReset();
+    silverhand.backendRequest.mockReset();
+    silverhand.backendUpload.mockReset();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("slices only [byteOffset, byteOffset + byteLength) for a non-zero byteOffset sub-view", async () => {
+    const backing = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    const subview = new Uint8Array(backing.buffer, 3, 4);
+    let capturedBlob: Blob | null = null;
+    vi.spyOn(URL, "createObjectURL").mockImplementation((obj) => {
+      capturedBlob = obj as Blob;
+      return "blob:subview-test";
+    });
+    silverhand.backendRequest.mockResolvedValueOnce({
+      status: 200,
+      statusText: "OK",
+      headers: { "content-type": "application/octet-stream" },
+      bodyBytes: subview,
+    });
+
+    const result = await fetchBackendBlob("/api/attachments/subview");
+    expect(result.url).toBe("blob:subview-test");
+    expect(capturedBlob).not.toBeNull();
+    expect(capturedBlob!.size).toBe(4);
+    expect(Array.from(new Uint8Array(await capturedBlob!.arrayBuffer()))).toEqual([3, 4, 5, 6]);
+  });
+
+  it("caps concurrent in-flight backendRequest calls at 2 and releases slots on error", async () => {
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const resolvers: Array<() => void> = [];
+
+    vi.spyOn(URL, "createObjectURL").mockImplementation(() => `blob:item-${Math.random()}`);
+    silverhand.backendRequest.mockImplementation(
+      (req: { path: string }) =>
+        new Promise((resolve) => {
+          inFlight += 1;
+          peakInFlight = Math.max(peakInFlight, inFlight);
+          resolvers.push(() => {
+            inFlight -= 1;
+            if (req.path.endsWith("/fail")) {
+              resolve({
+                status: 500,
+                statusText: "Server Error",
+                headers: {},
+                bodyText: "boom",
+              });
+            } else {
+              resolve({
+                status: 200,
+                statusText: "OK",
+                headers: { "content-type": "image/png" },
+                bodyBytes: new Uint8Array([1, 2, 3]),
+              });
+            }
+          });
+        }),
+    );
+
+    const calls = [
+      fetchBackendBlob("/api/avatars/1"),
+      fetchBackendBlob("/api/avatars/fail").catch((e) => e),
+      fetchBackendBlob("/api/avatars/3"),
+      fetchBackendBlob("/api/avatars/4"),
+      fetchBackendBlob("/api/avatars/5"),
+    ];
+
+    // Before resolving any request, at most 2 requests may have entered backendRequest.
+    await Promise.resolve();
+    expect(peakInFlight).toBe(2);
+    expect(silverhand.backendRequest).toHaveBeenCalledTimes(2);
+
+    while (resolvers.length > 0 || silverhand.backendRequest.mock.calls.length < 5) {
+      const next = resolvers.shift();
+      if (next) next();
+      await new Promise((r) => setTimeout(r, 0));
+    }
+
+    const settled = await Promise.all(calls);
+    expect(peakInFlight).toBe(2);
+    expect(settled[1]).toBeInstanceOf(ApiError);
+    expect((settled[0] as { url: string }).url).toMatch(/^blob:/);
+    expect((settled[4] as { url: string }).url).toMatch(/^blob:/);
   });
 });

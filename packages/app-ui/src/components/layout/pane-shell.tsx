@@ -163,10 +163,27 @@ export function FloatingPaneChrome({
       return;
     }
 
-    // Publish once now, before sibling scrollers measure on mount.
-    const publish = () => pane.style.setProperty("--pane-chrome-height", `${node.offsetHeight}px`);
-    publish();
-    const observer = new ResizeObserver(publish);
+    // Rely on ResizeObserver's pre-paint delivery instead of reading
+    // `node.offsetHeight` synchronously during mount, avoiding a full-tree
+    // forced reflow on conversation entry.
+    let lastHeight = "";
+    const apply = (height: number) => {
+      const next = `${Math.round(height)}px`;
+      if (next === lastHeight) {
+        return;
+      }
+      lastHeight = next;
+      pane.style.setProperty("--pane-chrome-height", next);
+    };
+
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[entries.length - 1];
+      if (!entry) {
+        return;
+      }
+      const borderHeight = entry.borderBoxSize?.[0]?.blockSize;
+      apply(borderHeight ?? entry.contentRect.height);
+    });
     observer.observe(node);
     return () => {
       observer.disconnect();

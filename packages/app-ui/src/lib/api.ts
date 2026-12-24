@@ -202,6 +202,75 @@ export async function apiUpload<T = unknown>(path: string, formData: FormData): 
   return apiUploadParts<T>(path, { fields, files });
 }
 
+const MAX_CONCURRENT_BLOB_FETCHES = 2;
+
+let activeBlobFetches = 0;
+const blobFetchQueue: Array<() => void> = [];
+let objectUrlQueue: Promise<void> = Promise.resolve();
+let objectUrlQueueDepth = 0;
+
+function yieldMacrotask(): Promise<void> {
+  if (typeof MessageChannel === "function") {
+    return new Promise<void>((resolve) => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => {
+        channel.port1.close();
+        channel.port2.close();
+        resolve();
+      };
+      channel.port2.postMessage(null);
+    });
+  }
+  return Promise.resolve();
+}
+
+async function withBlobFetchSlot<T>(task: () => Promise<T>): Promise<T> {
+  if (activeBlobFetches >= MAX_CONCURRENT_BLOB_FETCHES) {
+    await new Promise<void>((resolve) => {
+      blobFetchQueue.push(resolve);
+    });
+  }
+  activeBlobFetches += 1;
+  try {
+    return await task();
+  } finally {
+    activeBlobFetches -= 1;
+    const next = blobFetchQueue.shift();
+    if (next) {
+      next();
+    }
+  }
+}
+
+async function createSerializedDisplayableObjectUrl(blob: Blob): Promise<string> {
+  const needsYield = objectUrlQueueDepth > 0;
+  objectUrlQueueDepth += 1;
+  const previous = objectUrlQueue;
+  let release!: () => void;
+  objectUrlQueue = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    await previous;
+    if (needsYield) {
+      await yieldMacrotask();
+    }
+    return await displayableObjectUrl(blob);
+  } finally {
+    objectUrlQueueDepth -= 1;
+    release();
+  }
+}
+
+function blobPartFromBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  if (bytes.buffer instanceof ArrayBuffer) {
+    return bytes as Uint8Array<ArrayBuffer>;
+  }
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy;
+}
+
 /** Fetch an attachment as a Blob through the main-process auth proxy, then return an
  *  object URL the renderer can drop into `<img src>` or `window.open`.
  *  Caller is responsible for `URL.revokeObjectURL` when the URL is no
@@ -211,19 +280,24 @@ export async function fetchBackendBlob(path: string): Promise<{
   contentType: string;
   filename: string | null;
 }> {
-  const res = await getPlatform().client.backendRequest({
-    path,
-    responseType: "arrayBuffer",
+  // Bound concurrency before `backendRequest` so mobile bridge base64 decoding
+  // and `URL.createObjectURL` registration cannot storm the main thread during
+  // cold avatar/media bursts.
+  return withBlobFetchSlot(async () => {
+    const res = await getPlatform().client.backendRequest({
+      path,
+      responseType: "arrayBuffer",
+    });
+    assertOk(res);
+    const contentType = headerValue(res.headers, "content-type") ?? "application/octet-stream";
+    const disposition = headerValue(res.headers, "content-disposition");
+    const filename = disposition ? extractDispositionFilename(disposition) : null;
+    const bytes = res.bodyBytes ?? new Uint8Array();
+    // Pass the Uint8Array view directly (never `.buffer`): `new Blob` copies
+    // only `[byteOffset, byteOffset + byteLength)` without an intermediate copy.
+    const blob = new Blob([blobPartFromBytes(bytes)], { type: contentType });
+    return { url: await createSerializedDisplayableObjectUrl(blob), contentType, filename };
   });
-  assertOk(res);
-  const contentType = headerValue(res.headers, "content-type") ?? "application/octet-stream";
-  const disposition = headerValue(res.headers, "content-disposition");
-  const filename = disposition ? extractDispositionFilename(disposition) : null;
-  const bytes = res.bodyBytes ?? new Uint8Array();
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const blob = new Blob([copy.buffer as ArrayBuffer], { type: contentType });
-  return { url: await displayableObjectUrl(blob), contentType, filename };
 }
 
 export async function fetchAttachmentBlob(attachmentId: string): Promise<{

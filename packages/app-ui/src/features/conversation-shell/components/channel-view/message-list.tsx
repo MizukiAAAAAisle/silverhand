@@ -843,6 +843,7 @@ export function MessageList({
               onReachBottom={handleEndReached}
               onAtBottomChange={handleAtBottomChange}
               onTopItemChange={handleTopItemChange}
+              firstPaintRows={compact ? 12 : undefined}
               restAt={leadingMessage ? "top" : "bottom"}
               className="h-full min-w-0"
             />

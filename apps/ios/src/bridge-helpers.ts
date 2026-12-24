@@ -37,6 +37,22 @@ export function createJsonSheet<State, Event>(hooks: {
   };
 }
 
+type Uint8ArrayWithFromBase64 = Uint8ArrayConstructor & {
+  fromBase64?: (base64: string) => Uint8Array<ArrayBuffer>;
+};
+
 export function decodeBase64Bytes(base64: string): Uint8Array<ArrayBuffer> {
-  return Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+  if (base64.length === 0) {
+    return new Uint8Array(0);
+  }
+  const fromBase64 = (Uint8Array as Uint8ArrayWithFromBase64).fromBase64;
+  if (typeof fromBase64 === "function") {
+    return fromBase64(base64);
+  }
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
 }

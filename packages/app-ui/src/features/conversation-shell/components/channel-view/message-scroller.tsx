@@ -12,11 +12,13 @@ import {
   type Ref,
 } from "react";
 import { cn } from "@/lib/cn";
+import { usePageSettled } from "@/navigation/page-stack";
 
 const ANCHOR_ROWS = 4;
 // Rows mounted in the first frame, around the initial anchor: enough to fill
 // a tall viewport. The rest of the window mounts in the following frames.
 const FIRST_PAINT_ROWS = 24;
+const LIVE_APPEND_BYPASS_MAX = 3;
 
 export interface MessageScrollerHandle {
   scrollToBottom(): void;
@@ -53,6 +55,7 @@ export function MessageScroller<T>({
   onAtBottomChange,
   onTopItemChange,
   controlRef,
+  firstPaintRows = FIRST_PAINT_ROWS,
   restAt = "bottom",
   className,
 }: {
@@ -73,6 +76,8 @@ export function MessageScroller<T>({
   onAtBottomChange: (atBottom: boolean) => void;
   onTopItemChange: (key: string) => void;
   controlRef: Ref<MessageScrollerHandle>;
+  /** Initial row slice mounted on first paint before expanding the rest. */
+  firstPaintRows?: number;
   /** Where content shorter than the viewport rests: against the composer, or
    *  under the header (a thread reads down from its root). */
   restAt?: "bottom" | "top";
@@ -101,26 +106,53 @@ export function MessageScroller<T>({
 
   // Mounting a whole window (100+ rows of markdown) costs several hundred ms,
   // so a fresh mount paints only the rows around its anchor and adds the rest
-  // a frame later. The added rows above are absorbed by the anchor like a
-  // prepend, so nothing moves.
+  // once the page transition settles. Keep `firstPaint` armed until the stream
+  // actually has more than `firstPaintRows` items so an uncached 0 → 5 → 49
+  // arrival still batches instead of mounting all 49 rows synchronously.
+  const pageSettled = usePageSettled();
   const [firstPaint, setFirstPaint] = useState(true);
+  const firstPaintRef = useRef(firstPaint);
+  firstPaintRef.current = firstPaint;
+  const [previousItemCount, setPreviousItemCount] = useState(items.length);
+  if (previousItemCount !== items.length) {
+    setPreviousItemCount(items.length);
+    if (
+      firstPaint &&
+      previousItemCount > 0 &&
+      previousItemCount <= firstPaintRows &&
+      items.length > firstPaintRows &&
+      items.length - previousItemCount <= LIVE_APPEND_BYPASS_MAX
+    ) {
+      // Small live append pushing a short conversation past `firstPaintRows`:
+      // disarm immediately so the oldest row does not blink out for one frame.
+      setFirstPaint(false);
+    }
+  }
+
   const rendered = useMemo(() => {
-    if (!firstPaint || items.length <= FIRST_PAINT_ROWS) {
+    if (!firstPaint || items.length <= firstPaintRows) {
       return items;
     }
     const anchor = initialAnchorRef.current;
     const index =
       anchor.kind === "key" ? items.findIndex((item) => itemKey(item) === anchor.key) : -1;
-    const end = index < 0 ? items.length : Math.min(items.length, index + FIRST_PAINT_ROWS / 2);
-    return items.slice(Math.max(0, end - FIRST_PAINT_ROWS), end);
-  }, [items, itemKey, firstPaint]);
+    const end =
+      index < 0 ? items.length : Math.min(items.length, index + Math.ceil(firstPaintRows / 2));
+    return items.slice(Math.max(0, end - firstPaintRows), end);
+  }, [items, itemKey, firstPaint, firstPaintRows]);
   const partial = rendered.length < items.length;
   const partialRef = useRef(partial);
   partialRef.current = partial;
+  const pinnedBottomDuringPartialRef = useRef(
+    initialAnchor.kind === "bottom" && follow,
+  );
   useEffect(() => {
+    if (!firstPaint || !partial || !pageSettled) {
+      return;
+    }
     const frame = requestAnimationFrame(() => startTransition(() => setFirstPaint(false)));
     return () => cancelAnimationFrame(frame);
-  }, []);
+  }, [firstPaint, partial, pageSettled]);
 
   const findRow = useCallback((key: string): HTMLElement | null => {
     const rows = rowsRef.current;
@@ -174,32 +206,66 @@ export function MessageScroller<T>({
     if (!scroller) {
       return;
     }
-    const previousKey = anchorRef.current[0]?.key;
-    captureAnchor();
-    const key = anchorRef.current[0]?.key;
-    if (key && key !== previousKey) {
-      callbacks.current.onTopItemChange(key);
-    }
+
+    const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+    const scrolledUp = scroller.scrollTop < lastScrollTopRef.current;
+    lastScrollTopRef.current = scroller.scrollTop;
 
     // A partial first paint has artificial ends: neither the bottom nor an
     // edge of the window has been reached yet.
     if (partialRef.current) {
+      const stillAtBottom =
+        latest.current.follow &&
+        initialAnchorRef.current.kind === "bottom" &&
+        !scrolledUp &&
+        (distance <= latest.current.atBottomThreshold || pinnedBottomDuringPartialRef.current);
+      pinnedBottomDuringPartialRef.current = stillAtBottom;
+      if (!stillAtBottom) {
+        const previousKey = anchorRef.current[0]?.key;
+        captureAnchor();
+        const key = anchorRef.current[0]?.key;
+        if (key && key !== previousKey) {
+          callbacks.current.onTopItemChange(key);
+        }
+        // Reader scrolled up during the partial slice (including mid-transition):
+        // mark left-bottom so `settle()` holds the anchor and release the rest
+        // of the window immediately so scrolling up never hits a fake ceiling.
+        if (scrolledUp) {
+          atBottomRef.current = false;
+          startTransition(() => setFirstPaint(false));
+        }
+      }
       settledHeightRef.current = scroller.scrollHeight;
-      lastScrollTopRef.current = scroller.scrollTop;
       return;
     }
 
     // Only scrolling up leaves the bottom. Content that grew since the last
     // settle (an image, the next row) would otherwise read as the reader
     // having left, and the bottom would stop being held.
-    const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
-    const scrolledUp = scroller.scrollTop < lastScrollTopRef.current;
-    lastScrollTopRef.current = scroller.scrollTop;
+    const wasAtBottom = atBottomRef.current === true || pinnedBottomDuringPartialRef.current;
+    pinnedBottomDuringPartialRef.current = false;
     const atBottom =
-      distance <= latest.current.atBottomThreshold || (atBottomRef.current === true && !scrolledUp);
+      distance <= latest.current.atBottomThreshold || (wasAtBottom && !scrolledUp);
     if (atBottom !== atBottomRef.current) {
       atBottomRef.current = atBottom;
       callbacks.current.onAtBottomChange(atBottom);
+    }
+
+    // Compute `atBottom` BEFORE deciding whether to scan row rects so the very
+    // first frame that leaves the bottom still captures an anchor immediately.
+    // While actively pinned to the bottom with `follow`, `settle()` uses
+    // `scrollTop = scrollHeight` directly and never reads `anchorRef`.
+    if (!(latest.current.follow && atBottom)) {
+      const previousKey = anchorRef.current[0]?.key;
+      captureAnchor();
+      const key = anchorRef.current[0]?.key;
+      if (key && key !== previousKey) {
+        callbacks.current.onTopItemChange(key);
+      }
+    }
+
+    if (firstPaintRef.current && scrolledUp) {
+      setFirstPaint(false);
     }
 
     settledHeightRef.current = scroller.scrollHeight;
@@ -224,8 +290,13 @@ export function MessageScroller<T>({
       toggledRef.current = null;
       // Re-derived from the new geometry: grown content has left the bottom.
       atBottomRef.current = null;
+      pinnedBottomDuringPartialRef.current = false;
     }
-    if (latest.current.follow && atBottomRef.current) {
+    const holdBottom =
+      latest.current.follow &&
+      (atBottomRef.current === true ||
+        (pinnedBottomDuringPartialRef.current && initialAnchorRef.current.kind === "bottom"));
+    if (holdBottom) {
       scroller.scrollTop = scroller.scrollHeight;
     } else {
       for (const anchor of anchorRef.current) {
@@ -317,17 +388,6 @@ export function MessageScroller<T>({
     [scrollToKey, sync],
   );
 
-  // The anchor must describe the layout BEFORE the new rows commit. Scrolling
-  // since the last scroll event is not yet reflected in it, so it is read here,
-  // while the DOM still holds the previous rows.
-  const renderedItemsRef = useRef(rendered);
-  if (renderedItemsRef.current !== rendered) {
-    renderedItemsRef.current = rendered;
-    if (scrollerRef.current?.scrollHeight === settledHeightRef.current) {
-      captureAnchor();
-    }
-  }
-
   useLayoutEffect(() => {
     const scroller = scrollerRef.current;
     const anchor = initialAnchorRef.current;
@@ -341,7 +401,12 @@ export function MessageScroller<T>({
     sync();
   }, [scrollToKey, sync]);
 
+  const mountedSettleRef = useRef(false);
   useLayoutEffect(() => {
+    if (!mountedSettleRef.current) {
+      mountedSettleRef.current = true;
+      return;
+    }
     settle();
   }, [rendered, settle]);
 
