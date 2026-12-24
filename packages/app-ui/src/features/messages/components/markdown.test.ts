@@ -5,8 +5,11 @@ import { describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AgentDto, TaskSummaryDto, UserDto } from "@silverhand/shared";
 import { decodeMessageSeq } from "@silverhand/shared";
-import { Markdown } from "./markdown";
-import { MESSAGE_RENDER_BUDGET_BYTES } from "../model/markdown-render-budget";
+import { isExternalLinkHref, Markdown } from "./markdown";
+import {
+  ATTACHMENT_PREVIEW_RENDER_BUDGET_BYTES,
+  MESSAGE_RENDER_BUDGET_BYTES,
+} from "../model/markdown-render-budget";
 import { SystemMessage } from "./system-message";
 import type { ChannelReference } from "./channel-ref";
 import type { WorkspaceChannelReference } from "./conversation-ref";
@@ -1961,5 +1964,86 @@ describe("Markdown local file links (#2)", () => {
     const remoteFile = render("[Share](file://server/share/doc.pdf)");
     expect(remoteFile).toContain("Share");
     expect(remoteFile).not.toMatch(/<a |<button|href=/);
+  });
+});
+
+describe("Markdown attachment preview render budget and non-external link guard (#144)", () => {
+  function renderWithBudget(
+    content: string,
+    renderBudget?: "message" | "attachment" | "unbounded",
+  ): string {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return renderToStaticMarkup(
+      React.createElement(
+        QueryClientProvider,
+        { client: qc },
+        React.createElement(Markdown, { content, renderBudget }),
+      ),
+    );
+  }
+
+  it("keeps chat messages capped at 64 KiB while rendering Chinese UTF-8 attachment previews up to 512 KiB", () => {
+    const tail = "\n\n```ts\nconst marker = 'END_MARKER_512K';\n```\n";
+    const chunk = "中文段落测试内容。"; // 27 UTF-8 bytes
+    const overMessage = chunk.repeat(3000) + tail; // ~81 KiB (> 64 KiB, < 512 KiB)
+    expect(new TextEncoder().encode(overMessage).length).toBeGreaterThan(
+      MESSAGE_RENDER_BUDGET_BYTES,
+    );
+    expect(new TextEncoder().encode(overMessage).length).toBeLessThan(
+      ATTACHMENT_PREVIEW_RENDER_BUDGET_BYTES,
+    );
+
+    const msgHtml = renderWithBudget(overMessage);
+    expect(msgHtml).not.toContain("END_MARKER_512K");
+
+    const attHtml = renderWithBudget(overMessage, "attachment");
+    expect(attHtml).toContain("END_MARKER_512K");
+    expect(attHtml).toContain("code-block");
+  });
+
+  it("honors the exact 512 KiB UTF-8 boundary and degrades above it for Chinese attachment previews", () => {
+    const tail = "\n\nEND_EXACT_512K";
+    const tailBytes = new TextEncoder().encode(tail).length;
+    const filler = "汉"; // 3 UTF-8 bytes
+    const exactFillCount = Math.floor((ATTACHMENT_PREVIEW_RENDER_BUDGET_BYTES - tailBytes) / 3);
+    const padBytes = ATTACHMENT_PREVIEW_RENDER_BUDGET_BYTES - tailBytes - exactFillCount * 3;
+    const exactContent = filler.repeat(exactFillCount) + "a".repeat(padBytes) + tail;
+    expect(new TextEncoder().encode(exactContent).length).toBe(
+      ATTACHMENT_PREVIEW_RENDER_BUDGET_BYTES,
+    );
+
+    const exactHtml = renderWithBudget(exactContent, "attachment");
+    expect(exactHtml).toContain("END_EXACT_512K");
+
+    const overContent = exactContent + "b";
+    expect(new TextEncoder().encode(overContent).length).toBe(
+      ATTACHMENT_PREVIEW_RENDER_BUDGET_BYTES + 1,
+    );
+    const overHtml = renderWithBudget(overContent, "attachment");
+    expect(overHtml).not.toContain("END_EXACT_512K");
+  });
+
+  it("classifies external links strictly as http/https/mailto and renders relative, anchor, and protocol-relative links inert", () => {
+    expect(isExternalLinkHref("https://example.com/a")).toBe(true);
+    expect(isExternalLinkHref("http://example.com")).toBe(true);
+    expect(isExternalLinkHref("mailto:test@example.com")).toBe(true);
+    expect(isExternalLinkHref("./guide.md")).toBe(false);
+    expect(isExternalLinkHref("docs/spec.md")).toBe(false);
+    expect(isExternalLinkHref("#section-1")).toBe(false);
+    expect(isExternalLinkHref("//evil.example/path")).toBe(false);
+
+    const inertHtml = render(
+      "[Rel](./guide.md) [Sub](docs/spec.md) [Sec](#overview) [Proto](//evil.example/x)",
+    );
+    expect(inertHtml).not.toContain("<a ");
+    expect(inertHtml).not.toContain("href=");
+    expect(inertHtml).toContain('data-markdown-link="inert"');
+    expect(inertHtml).toContain("Rel");
+    expect(inertHtml).toContain("Sec");
+    expect(inertHtml).toContain("Proto");
+
+    const validHtml = render("[Site](https://example.com/docs) [Mail](mailto:hi@example.com)");
+    expect(validHtml).toContain('href="https://example.com/docs"');
+    expect(validHtml).toContain('href="mailto:hi@example.com"');
   });
 });

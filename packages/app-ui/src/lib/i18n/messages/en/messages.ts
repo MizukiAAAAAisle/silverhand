@@ -44,6 +44,7 @@ export const messages = {
   diagramPreview: "Diagram preview",
   diagram: "Diagram",
   loading: "Loading…",
+  moreActions: "Message actions",
   selectText: "Select text",
   copyPath: "Copy path",
   localFileNotFound: "Local file not found on this computer.",

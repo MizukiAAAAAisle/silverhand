@@ -1,5 +1,10 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import type { ComponentPropsWithoutRef, ReactElement, ReactNode } from "react";
+import type {
+  ComponentPropsWithoutRef,
+  PointerEvent as ReactPointerEvent,
+  ReactElement,
+  ReactNode,
+} from "react";
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { CheckIcon, ChevronRightIcon } from "@/icons";
@@ -152,33 +157,6 @@ export function AppContextMenuItem({
   );
 }
 
-/** A row of emoji at the top of a menu; each one is a menu item, so arrow keys
- *  and selection close the menu like any other item. */
-export function AppContextMenuReactions({
-  emojis,
-  labelFor,
-  onPick,
-}: {
-  emojis: readonly string[];
-  labelFor: (emoji: string) => string;
-  onPick: (emoji: string) => void;
-}): JSX.Element {
-  return (
-    <div data-app-menu-reactions className="flex items-center justify-between gap-1 px-1 py-0.5">
-      {emojis.map((emoji) => (
-        <ContextMenu.Item
-          key={emoji}
-          aria-label={labelFor(emoji)}
-          onSelect={() => onPick(emoji)}
-          className="flex aspect-square min-w-0 max-w-9 flex-1 cursor-pointer select-none items-center justify-center rounded-full text-xl leading-none outline-none transition-colors data-highlighted:bg-bg-hover"
-        >
-          {emoji}
-        </ContextMenu.Item>
-      ))}
-    </div>
-  );
-}
-
 export function AppContextMenuSeparator(): JSX.Element {
   return <ContextMenu.Separator className="my-1 h-px bg-border-subtle/60" />;
 }
@@ -252,12 +230,17 @@ export function AppContextMenuEntries({ sections }: { sections: MenuSections }):
   );
 }
 
+const CLICK_DRAG_SLOP_PX = 10;
+
 export function AppDropdownMenu({
   trigger,
   children,
   align = "end",
   side = "bottom",
   contentClassName,
+  openOnClick = false,
+  onOpenChange,
+  onCloseAutoFocus,
 }: {
   trigger: ReactElement;
   children: ReactNode;
@@ -266,20 +249,129 @@ export function AppDropdownMenu({
   /** Extra classes merged onto the menu content — e.g. a narrower
    *  `min-w-*` than the shared default for compact menus. */
   contentClassName?: string;
+  /** Open only after a confirmed click instead of Radix's default pointerdown.
+   *  Prevents touch scrolls starting on the trigger from opening the menu, and
+   *  allows click-only assistive activation (e.g. TalkBack). */
+  openOnClick?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  onCloseAutoFocus?: ComponentPropsWithoutRef<typeof DropdownMenu.Content>["onCloseAutoFocus"];
 }): JSX.Element {
   const [open, setOpen] = useState(false);
+  const openRef = useRef(false);
+  openRef.current = open;
   useStreamCover(open);
 
+  const suppressPointerDownOpenRef = useRef(false);
+  const pointerStateRef = useRef({
+    active: false,
+    pointerId: null as number | null,
+    x: 0,
+    y: 0,
+    moved: false,
+    wasOpen: false,
+  });
+  const resetTimerRef = useRef<number | undefined>(undefined);
+
+  const cancelResetTimer = useCallback(() => {
+    if (resetTimerRef.current !== undefined) {
+      window.clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = undefined;
+    }
+  }, []);
+
+  const resetPointerState = useCallback(() => {
+    cancelResetTimer();
+    pointerStateRef.current = {
+      active: false,
+      pointerId: null,
+      x: 0,
+      y: 0,
+      moved: false,
+      wasOpen: false,
+    };
+  }, [cancelResetTimer]);
+
+  const schedulePointerReset = useCallback(() => {
+    cancelResetTimer();
+    resetTimerRef.current = window.setTimeout(resetPointerState, 50);
+  }, [cancelResetTimer, resetPointerState]);
+
+  useEffect(() => cancelResetTimer, [cancelResetTimer]);
+
+  const handleOpenChange = useCallback(
+    (next: boolean) => {
+      if (openOnClick && next && suppressPointerDownOpenRef.current) {
+        suppressPointerDownOpenRef.current = false;
+        return;
+      }
+      if (next === openRef.current) return;
+      openRef.current = next;
+      setOpen(next);
+      onOpenChange?.(next);
+    },
+    [openOnClick, onOpenChange],
+  );
+
+  const triggerEvents = openOnClick
+    ? {
+        onPointerDown: (event: ReactPointerEvent) => {
+          cancelResetTimer();
+          pointerStateRef.current = {
+            active: true,
+            pointerId: event.pointerId,
+            x: event.clientX,
+            y: event.clientY,
+            moved: false,
+            wasOpen: open,
+          };
+          if (event.button === 0 && !event.ctrlKey && !open) {
+            suppressPointerDownOpenRef.current = true;
+            queueMicrotask(() => {
+              suppressPointerDownOpenRef.current = false;
+            });
+          }
+        },
+        onPointerMove: (event: ReactPointerEvent) => {
+          const state = pointerStateRef.current;
+          if (!state.active || state.pointerId !== event.pointerId) return;
+          if (Math.hypot(event.clientX - state.x, event.clientY - state.y) > CLICK_DRAG_SLOP_PX) {
+            state.moved = true;
+          }
+        },
+        onPointerUp: () => {
+          schedulePointerReset();
+        },
+        onPointerCancel: () => {
+          pointerStateRef.current.moved = true;
+          schedulePointerReset();
+        },
+        onClick: () => {
+          const { moved, wasOpen } = pointerStateRef.current;
+          resetPointerState();
+          if (moved || wasOpen) return;
+          handleOpenChange(!open);
+        },
+      }
+    : undefined;
+
   return (
-    <DropdownMenu.Root open={open} onOpenChange={setOpen}>
-      <DropdownMenu.Trigger asChild>{trigger}</DropdownMenu.Trigger>
+    <DropdownMenu.Root open={open} onOpenChange={handleOpenChange}>
+      <DropdownMenu.Trigger asChild {...triggerEvents}>
+        {trigger}
+      </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content
           align={align}
           side={side}
           sideOffset={4}
+          collisionPadding={8}
           data-app-menu
-          className={cn(MENU_CONTENT_CLASS, contentClassName)}
+          onCloseAutoFocus={onCloseAutoFocus}
+          className={cn(
+            MENU_CONTENT_CLASS,
+            "max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto overscroll-contain",
+            contentClassName,
+          )}
         >
           {children}
         </DropdownMenu.Content>
@@ -308,4 +400,35 @@ export function AppDropdownMenuItem({
       </AppMenuItemContent>
     </DropdownMenu.Item>
   );
+}
+
+/** A row of emoji at the top of a dropdown menu; each one is a menu item, so
+ *  arrow keys and selection close the menu like any other item. */
+export function AppDropdownMenuReactions({
+  emojis,
+  labelFor,
+  onPick,
+}: {
+  emojis: readonly string[];
+  labelFor: (emoji: string) => string;
+  onPick: (emoji: string) => void;
+}): JSX.Element {
+  return (
+    <div data-app-menu-reactions className="flex items-center justify-between gap-1 px-1 py-0.5">
+      {emojis.map((emoji) => (
+        <DropdownMenu.Item
+          key={emoji}
+          aria-label={labelFor(emoji)}
+          onSelect={() => onPick(emoji)}
+          className="flex aspect-square min-w-0 max-w-9 flex-1 cursor-pointer select-none items-center justify-center rounded-full text-xl leading-none outline-none transition-colors data-highlighted:bg-bg-hover"
+        >
+          {emoji}
+        </DropdownMenu.Item>
+      ))}
+    </div>
+  );
+}
+
+export function AppDropdownMenuSeparator(): JSX.Element {
+  return <DropdownMenu.Separator className="my-1 h-px bg-border-subtle/60" />;
 }

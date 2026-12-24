@@ -20,7 +20,7 @@ import { messageThreadSummary } from "./message-thread-summary";
 import { presentAuthor, classifyRowAuthor } from "../model/author-presentation";
 import type { ChannelReference } from "./channel-ref";
 import type { WorkspaceChannelReference } from "./conversation-ref";
-import { MessageContextMenu } from "./message-context-menu";
+import { MessageActionsMenu, MessageContextMenu } from "./message-context-menu";
 import type { CachedMessage } from "@/features/channels/pending-message";
 import { isCommittedMessage } from "@/features/channels/pending-message";
 import { MessageReactions } from "./message-reactions";
@@ -381,13 +381,17 @@ function ActorMessageItem({
   // WebKit on touch screens follows a scroll or tap with compatibility
   // events typed "mouse" at the finger's last spot, so the event type cannot
   // tell a finger from a mouse; a touch-first device gets no hover at all and
-  // reaches the same actions through the long-press menu.
+  // reaches the same actions through the explicit per-row `⋯` menu button.
   const coarsePointer = useCoarsePointer();
   const hover = pointerHover && !coarsePointer;
   // Pins the row "framed" + keeps the hover-revealed corner controls visible
-  // while a reaction picker (corner or inline) is open — the picker portals
-  // out, so the row would otherwise collapse from under it.
+  // while a reaction picker (corner or inline) or touch actions menu is open —
+  // the popover portals out, so the row would otherwise lose its anchor frame.
   const [reactionPickerOpen, setReactionPickerOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  useEffect(() => {
+    if (!coarsePointer || selectionMode) setMenuOpen(false);
+  }, [coarsePointer, selectionMode]);
   const toggleReaction = useToggleReaction();
   const answerTarget = { channelId: message.conversation_id, messageId: message.id };
   const answerMessage = useAnswerMessage();
@@ -404,7 +408,7 @@ function ActorMessageItem({
   // reveals the action bar. Selection-mode also keeps the frame on
   // selected rows so the user can see at a glance which messages are
   // in the export queue.
-  const framed = hover || highlighted || reactionPickerOpen || (selectionMode && selected);
+  const framed = hover || highlighted || reactionPickerOpen || menuOpen || (selectionMode && selected);
   // Accent border is reserved for the emphasized subset (jumped-to /
   // export-selected). Plain hover and the reaction picker are utility
   // affordances and take the neutral row-hover border instead.
@@ -551,6 +555,29 @@ function ActorMessageItem({
       />
     ) : null;
 
+  const menuActionProps = {
+    saved,
+    onCopyMarkdown: committed && onCopyMarkdown ? () => onCopyMarkdown(message) : undefined,
+    onToggleSave: committed && onSave ? () => onSave(message) : undefined,
+    onShare: committed && onShare ? () => onShare(message) : undefined,
+    onUnfollowThread: committed && onUnfollowThread ? () => onUnfollowThread(message) : undefined,
+    onReact:
+      committed && canReact
+        ? (emoji: string) => toggleReaction.mutate({ target: reactionTarget, emoji, remove: false })
+        : undefined,
+    onQuoteReply: handleQuoteReply,
+    onReplyInThread:
+      committed && onStartThread && canParticipate ? () => onStartThread(message) : undefined,
+  };
+  const showTouchMenu = coarsePointer && committed && !selectionMode;
+  const touchMenuButton = showTouchMenu ? (
+    <MessageActionsMenu
+      {...menuActionProps}
+      className={alignRight ? (bodyNode ? "mt-1" : undefined) : "ml-auto"}
+      onOpenChange={setMenuOpen}
+    />
+  ) : null;
+
   const row = (
     <div
       id={`msg-${message.id}`}
@@ -618,7 +645,9 @@ function ActorMessageItem({
           onChange={() => onToggleSelected?.(message)}
         />
       ) : null}
-      {alignRight ? null : continuesPrevious ? (
+      {alignRight ? (
+        touchMenuButton
+      ) : continuesPrevious ? (
         hoverTime
       ) : (
         <MessageAuthorAvatar
@@ -641,7 +670,11 @@ function ActorMessageItem({
         // (2.75rem) on its leading side, so leaving that twice keeps an own
         // bubble from starting left of where others' text starts on a phone.
         columnClassName={
-          "w-full min-w-0 " + (alignRight ? "max-w-[min(85%,calc(100%-5.5rem))]" : "max-w-[85%]")
+          alignRight
+            ? "w-full min-w-0 max-w-[min(85%,calc(100%-5.5rem))]"
+            : showTouchMenu
+              ? "min-w-0 flex-1 max-w-[85%]"
+              : "w-full min-w-0 max-w-[85%]"
         }
         /* A continuation row states neither author nor time in the content
            column: the group head already named the author, and this row's own
@@ -669,6 +702,7 @@ function ActorMessageItem({
         threadPreview={threadPreviewNode}
         aside={alignRight && bodyNode ? hoverTime : null}
       />
+      {alignRight ? null : touchMenuButton}
 
       {/* Hover actions (react, thread, save) — one framed toolbar on the row's
           top-right corner for every message, own right-aligned ones included,
@@ -705,26 +739,7 @@ function ActorMessageItem({
     </div>
   );
 
-  return (
-    <MessageContextMenu
-      trigger={row}
-      text={committed ? message.content : undefined}
-      saved={saved}
-      onCopyMarkdown={committed && onCopyMarkdown ? () => onCopyMarkdown(message) : undefined}
-      onToggleSave={committed && onSave ? () => onSave(message) : undefined}
-      onShare={committed && onShare ? () => onShare(message) : undefined}
-      onUnfollowThread={committed && onUnfollowThread ? () => onUnfollowThread(message) : undefined}
-      onReact={
-        committed && canReact
-          ? (emoji) => toggleReaction.mutate({ target: reactionTarget, emoji, remove: false })
-          : undefined
-      }
-      onQuoteReply={handleQuoteReply}
-      onReplyInThread={
-        committed && onStartThread && canParticipate ? () => onStartThread(message) : undefined
-      }
-    />
-  );
+  return <MessageContextMenu trigger={row} {...menuActionProps} />;
 }
 
 /**

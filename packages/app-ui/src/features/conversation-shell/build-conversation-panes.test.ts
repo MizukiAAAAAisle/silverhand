@@ -5,7 +5,15 @@ import type { ConversationPaneDescriptor } from "@/features/conversations/pane-d
 import type { Pane } from "@/navigation/panes";
 import type { ConversationColumn } from "./conversation-column";
 import type { AttachedPaneModel } from "./pane-render-models";
+import {
+  __clearAttachmentPreviewMetaForTests,
+  getAttachmentPreviewMeta,
+} from "@/features/attachments/attachment-preview";
 import { buildAttachedPane, buildPrimaryPane, type PaneContext } from "./build-conversation-panes";
+import {
+  collapseAttachmentTabToPanel,
+  openAttachmentPanelCommand,
+} from "./model/open-attachment-panel";
 
 const openConversationTab = vi.hoisted(() => vi.fn());
 vi.mock("@/features/conversations/use-conversation-tabs", () => ({ openConversationTab }));
@@ -48,6 +56,7 @@ function column(
 beforeEach(() => {
   calls.length = 0;
   openConversationTab.mockReset();
+  __clearAttachmentPreviewMetaForTests();
   const primary = column("c", "w");
   ctx = {
     route: { workspaceId: "w", channelId: "c", directDraftTarget: null, panes: [] },
@@ -179,8 +188,98 @@ describe("attached panes", () => {
     const other = column("c2", "w2");
     const model = expectKind(build({ kind: "files", of: "c2", attachment: null }, other), "files");
     expect(model.props).toMatchObject({ channelId: "c2", workspaceId: "w2" });
-    model.props.onOpenAttachment?.({ id: "a" } as never);
-    expect(ctx.commands.openAttachmentPanel).toHaveBeenCalledExactlyOnceWith("a", "c2");
+    const attachment = {
+      id: "a",
+      filename: "a.md",
+      size: 10,
+      content_type: "text/markdown",
+      created_at: 1,
+      channel_id: "c2",
+      source_conversation_id: null,
+      storage: "local" as const,
+      content_revision: 1,
+      created_by_kind: "user" as const,
+      created_by_id: "u1",
+    };
+    model.props.onOpenAttachment?.(attachment);
+    expect(ctx.commands.openAttachmentPanel).toHaveBeenCalledExactlyOnceWith(attachment, "c2");
+  });
+
+  it("routes all three attachment entry points and tab collapse through the openAttachmentPanel command", () => {
+    const navOpen = vi.fn();
+    ctx.commands.openAttachmentPanel = (attachment, of) =>
+      openAttachmentPanelCommand(navOpen, attachment, of);
+
+    const primary = buildPrimaryPane(ctx);
+    if (primary.kind !== "conversation") throw new Error("Expected conversation primary pane");
+
+    // 1) Channel message bubble entry
+    const msgAtt = { id: "att_msg", filename: "README", size: 12, content_type: "text/markdown" };
+    primary.props.onOpenAttachmentPanel?.(msgAtt);
+    expect(navOpen).toHaveBeenLastCalledWith("att_msg", "c");
+    expect(getAttachmentPreviewMeta("att_msg")).toEqual({
+      filename: "README",
+      contentType: "text/markdown",
+    });
+
+    // 2) Channel attachments panel entry
+    const filesModel = expectKind(build({ kind: "files", of: "c", attachment: null }), "files");
+    const filesAtt = {
+      id: "att_files",
+      filename: "说明.md",
+      size: 24,
+      content_type: "text/plain",
+      created_at: 1,
+      channel_id: "c",
+      source_conversation_id: null,
+      storage: "local" as const,
+      content_revision: 1,
+      created_by_kind: "user" as const,
+      created_by_id: "u1",
+    };
+    filesModel.props.onOpenAttachment?.(filesAtt);
+    expect(navOpen).toHaveBeenLastCalledWith("att_files", "c");
+    expect(getAttachmentPreviewMeta("att_files")).toEqual({
+      filename: "说明.md",
+      contentType: "text/plain",
+    });
+
+    // 3) Thread message entry
+    const threadModel = expectKind(
+      build({ kind: "threads", of: "c", thread: "root" }),
+      "threads",
+    ).thread!;
+    const threadAtt = {
+      id: "att_thread",
+      filename: "thread-doc.markdown",
+      size: 32,
+      content_type: "text/x-markdown",
+    };
+    threadModel.props.onOpenAttachment?.(threadAtt);
+    expect(navOpen).toHaveBeenLastCalledWith("att_thread", "c");
+    expect(getAttachmentPreviewMeta("att_thread")).toEqual({
+      filename: "thread-doc.markdown",
+      contentType: "text/x-markdown",
+    });
+
+    // 4) Main-pane attachment tab collapse → side panel
+    const order: string[] = [];
+    collapseAttachmentTabToPanel(
+      { attachmentId: "att_tab", filename: "tab-note.md", contentType: "text/plain" },
+      () => order.push("close"),
+      () => order.push("chat"),
+      (attachment) => {
+        order.push("open");
+        primary.props.onOpenAttachmentPanel?.(attachment);
+      },
+    );
+    expect(order).toEqual(["close", "chat", "open"]);
+    expect(navOpen).toHaveBeenLastCalledWith("att_tab", "c");
+    expect(getAttachmentPreviewMeta("att_tab")).toEqual({
+      filename: "tab-note.md",
+      contentType: "text/plain",
+    });
+    expect(navOpen).toHaveBeenCalledTimes(4);
   });
 
   it("opens a thread from the list inside the same conversation's pane", () => {

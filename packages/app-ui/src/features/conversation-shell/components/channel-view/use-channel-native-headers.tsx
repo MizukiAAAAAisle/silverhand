@@ -103,6 +103,9 @@ export interface ChannelNativeHeadersResult {
  * On desktop Electron/Web both native capabilities are absent, so `anyNative`
  * is `false` and `ChannelView` renders the web `<header>` and `<ConversationTabBar>`.
  */
+const EMPTY_WIDE_IDENTITY: ChannelHeaderState["identity"] = { kind: "glyph", icon: "" };
+const EMPTY_WIDE_ACTIONS: ChannelHeaderAction[] = [];
+
 export function useChannelNativeHeaders(
   input: UseChannelNativeHeadersInput,
 ): ChannelNativeHeadersResult {
@@ -150,7 +153,10 @@ export function useChannelNativeHeaders(
   const locale = useLocale();
   const nativeBarAvailable = useNativeBarPlatform();
   const nativeTitle = showThreadHeader ? (parentTitle ?? conversationTitle) : conversationTitle;
-  const nativeTitleIcon = useHeaderIdentityIcon(headerIdentity, counterpart);
+  const nativeTitleIcon = useHeaderIdentityIcon(
+    nativeBarAvailable ? headerIdentity : "title_only",
+    nativeBarAvailable ? counterpart : null,
+  );
 
   const openCounterpart =
     counterpart?.status === "active"
@@ -356,6 +362,9 @@ export function useChannelNativeHeaders(
   });
 
   const wideHeaderIdentity = useMemo<ChannelHeaderState["identity"]>(() => {
+    if (!wideNative) {
+      return EMPTY_WIDE_IDENTITY;
+    }
     if (showThreadHeader) {
       return { kind: "glyph", icon: iconMarkup(ThreadIcon) };
     }
@@ -371,11 +380,14 @@ export function useChannelNativeHeaders(
     if (headerIdentity === "channel_hash") {
       return { kind: "glyph", icon: iconMarkup(HashIcon) };
     }
-    return { kind: "glyph", icon: "" };
-  }, [showThreadHeader, headerIdentity, counterpart, conversationTitle]);
+    return EMPTY_WIDE_IDENTITY;
+  }, [wideNative, showThreadHeader, headerIdentity, counterpart, conversationTitle]);
 
   const wideHeaderActions = useMemo<ChannelHeaderAction[]>(() => {
     void locale;
+    if (!wideNative) {
+      return EMPTY_WIDE_ACTIONS;
+    }
     const list: ChannelHeaderAction[] = [];
     if (findAvailable) {
       list.push({
@@ -420,6 +432,7 @@ export function useChannelNativeHeaders(
     }
     return list;
   }, [
+    wideNative,
     locale,
     findAvailable,
     onToggleThreadsList,
@@ -436,7 +449,7 @@ export function useChannelNativeHeaders(
 
   const wideHeaderTabs = useMemo<ChannelHeaderTab[] | undefined>(() => {
     void locale;
-    if (!viewTabsShown) {
+    if (!wideNative || !viewTabsShown) {
       return undefined;
     }
     return tabs.map((tab) => {
@@ -456,11 +469,11 @@ export function useChannelNativeHeaders(
             : {}),
       };
     });
-  }, [locale, viewTabsShown, tabs, activeTabKey, hasFollowedThreadUnread]);
+  }, [wideNative, locale, viewTabsShown, tabs, activeTabKey, hasFollowedThreadUnread]);
 
   const wideHeaderAddTabs = useMemo(() => {
     void locale;
-    if (!viewTabsShown || addablePanels.length === 0) {
+    if (!wideNative || !viewTabsShown || addablePanels.length === 0) {
       return undefined;
     }
     return {
@@ -471,7 +484,7 @@ export function useChannelNativeHeaders(
         icon: iconMarkup(panelPresentation()[panel].icon),
       })),
     };
-  }, [locale, viewTabsShown, addablePanels]);
+  }, [wideNative, locale, viewTabsShown, addablePanels]);
 
   const chrome: ReactNode = compactNative ? (
     native.clearance

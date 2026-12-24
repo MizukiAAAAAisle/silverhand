@@ -2,6 +2,11 @@ import { MAX_MESSAGE_CONTENT_BYTES } from "@silverhand/shared";
 
 export const MESSAGE_RENDER_BUDGET_BYTES = MAX_MESSAGE_CONTENT_BYTES;
 
+/** Render budget for in-app `.md` attachment previews: larger than the 64 KiB
+ *  chat-message cap so real technical docs render cleanly, while still bounding
+ *  multi-MB files from blocking the WebView renderer. */
+export const ATTACHMENT_PREVIEW_RENDER_BUDGET_BYTES = 512 * 1024;
+
 const encoder = new TextEncoder();
 
 export function markdownByteLength(content: string): number {

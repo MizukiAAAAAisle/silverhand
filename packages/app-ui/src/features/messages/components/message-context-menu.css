@@ -1,21 +1,10 @@
-/* Touch message gestures belong to the message menu (any width: iPad too). Mouse selection and all
-   composer editing retain their native behavior. */
+/* On touch devices, message bodies keep WebView native word selection and
+   system copy handles; message actions live on the row's explicit menu button
+   rather than a row-level long-press menu. */
 @media (pointer: coarse) {
-  .message-context-trigger {
-    -webkit-touch-callout: none;
-    -webkit-user-select: none;
-    user-select: none;
-  }
-  .message-context-trigger :is(input, textarea, [contenteditable="true"]) {
+  [data-message-row] [data-message-body] {
     -webkit-touch-callout: default;
     -webkit-user-select: text;
     user-select: text;
   }
-}
-
-/* Selection stays on the original body, not metadata or message actions. */
-.message-text-selecting [data-message-body] {
-  -webkit-touch-callout: default;
-  -webkit-user-select: text;
-  user-select: text;
 }

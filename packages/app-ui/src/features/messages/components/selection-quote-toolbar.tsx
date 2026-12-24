@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObje
 import { createPortal } from "react-dom";
 import { CopyIcon, QuoteSelectionIcon } from "@/icons";
 import { clampToolbarCenterX, requestQuoteToComposer } from "@/features/messages/quote-to-composer";
+import { useCoarsePointer } from "@/navigation/layout";
 import { t } from "@/lib/i18n";
 
 /**
@@ -50,9 +51,11 @@ export function SelectionQuoteToolbar({
   boundaryRef: RefObject<HTMLElement | null>;
   draftKey: string;
 }): JSX.Element | null {
+  const coarsePointer = useCoarsePointer();
   const [anchor, setAnchor] = useState<SelectionAnchor | null>(null);
   const [selectedText, setSelectedText] = useState("");
   const toolbarRef = useRef<HTMLDivElement>(null);
+  const lastPointerTypeRef = useRef<string | null>(null);
   const [size, setSize] = useState<{ width: number; height: number }>({
     width: 0,
     height: 0,
@@ -110,15 +113,25 @@ export function SelectionQuoteToolbar({
   }, [boundaryRef, hide]);
 
   useEffect(() => {
+    // Touch devices use the OS/WebView native selection handles and ActionMode
+    // (Copy / Select all) — never pop a competing custom toolbar on touch.
+    if (coarsePointer) {
+      hide();
+      return;
+    }
     // Show only once the selection has settled — a mid-drag
     // `selectionchange` would flicker the toolbar under the cursor.
     const onMouseUp = (event: MouseEvent): void => {
+      if (lastPointerTypeRef.current === "touch") return;
       if (toolbarRef.current?.contains(event.target as Node)) return;
       // Defer a tick so `window.getSelection()` reflects the final range.
       window.setTimeout(sync, 0);
     };
     const onKeyUp = (event: KeyboardEvent): void => {
-      if (event.shiftKey) window.setTimeout(sync, 0);
+      if (event.shiftKey) {
+        lastPointerTypeRef.current = null;
+        window.setTimeout(sync, 0);
+      }
     };
     const onSelectionChange = (): void => {
       const selection = window.getSelection();
@@ -128,8 +141,12 @@ export function SelectionQuoteToolbar({
       if (event.key === "Escape") hide();
     };
     const onPointerDown = (event: PointerEvent): void => {
+      lastPointerTypeRef.current = event.pointerType;
       if (toolbarRef.current?.contains(event.target as Node)) return;
       hide();
+    };
+    const onPointerUp = (event: PointerEvent): void => {
+      lastPointerTypeRef.current = event.pointerType;
     };
     document.addEventListener("mouseup", onMouseUp);
     document.addEventListener("keyup", onKeyUp);
@@ -140,6 +157,7 @@ export function SelectionQuoteToolbar({
     document.addEventListener("scroll", hide, true);
     window.addEventListener("resize", hide);
     document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("pointerup", onPointerUp, true);
     return () => {
       document.removeEventListener("mouseup", onMouseUp);
       document.removeEventListener("keyup", onKeyUp);
@@ -148,8 +166,9 @@ export function SelectionQuoteToolbar({
       document.removeEventListener("scroll", hide, true);
       window.removeEventListener("resize", hide);
       document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("pointerup", onPointerUp, true);
     };
-  }, [sync, hide]);
+  }, [coarsePointer, sync, hide]);
 
   useLayoutEffect(() => {
     const node = toolbarRef.current;
@@ -162,7 +181,7 @@ export function SelectionQuoteToolbar({
     );
   }, [anchor, selectedText]);
 
-  if (!anchor) return null;
+  if (coarsePointer || !anchor) return null;
 
   const centerX = clampToolbarCenterX(
     anchor.centerX,

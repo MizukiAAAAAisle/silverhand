@@ -13,6 +13,7 @@ import remarkGfm from "remark-gfm";
 import { rehypeSharedHighlight } from "../model/rehype-shared-highlight";
 import type { AgentDto, UserDto } from "@silverhand/shared";
 import {
+  ATTACHMENT_PREVIEW_RENDER_BUDGET_BYTES,
   exceedsRenderBudget,
   markdownByteLength,
   MESSAGE_RENDER_BUDGET_BYTES,
@@ -114,10 +115,10 @@ interface MarkdownProps {
   mermaidSvgByCode?: ReadonlyMap<string, string>;
   /** How much markdown this surface is willing to render (see
    *  `markdown-render-budget.ts`). `'message'` (default) bounds the body at the
-   *  message content cap and falls back to a plain-text preview above it;
-   *  `'unbounded'` renders whatever it is handed — for callers already bounded
-   *  upstream, i.e. the workspace file preview. */
-  renderBudget?: "message" | "unbounded";
+   *  message content cap (64 KiB) and falls back to a plain-text preview above
+   *  it; `'attachment'` uses the 512 KiB attachment preview cap; `'unbounded'`
+   *  renders whatever it is handed — for callers already bounded upstream. */
+  renderBudget?: "message" | "attachment" | "unbounded";
 }
 
 /**
@@ -165,7 +166,12 @@ function MarkdownInner({
   // per consumer (`markdown-render-budget.ts`): a chat body is bounded by the
   // message cap, the workspace file preview is bounded by the daemon's read cap
   // and so opts out here rather than inheriting a chat limit.
-  const budget = renderBudget === "unbounded" ? null : MESSAGE_RENDER_BUDGET_BYTES;
+  const budget =
+    renderBudget === "unbounded"
+      ? null
+      : renderBudget === "attachment"
+        ? ATTACHMENT_PREVIEW_RENDER_BUDGET_BYTES
+        : MESSAGE_RENDER_BUDGET_BYTES;
   useLocale();
   const oversizedBytes = useMemo(
     () => (exceedsRenderBudget(content, budget) ? markdownByteLength(content) : null),
@@ -477,6 +483,13 @@ function MarkdownInner({
               if (!href) {
                 return <span>{children}</span>;
               }
+              if (!isExternalLinkHref(href)) {
+                return (
+                  <span data-markdown-link="inert" title={href} className="text-text-secondary">
+                    {children}
+                  </span>
+                );
+              }
               return (
                 <a
                   {...rest}
@@ -562,6 +575,14 @@ function MarkdownPre({ children }: { children?: ReactNode }): JSX.Element {
 }
 
 export const Markdown = memo(MarkdownInner);
+
+/** External URL schemes safe to hand off to `getPlatform().files.openExternal`.
+ *  Relative paths (`./doc.md`), in-page anchors (`#section`), and
+ *  protocol-relative URLs (`//host/path`) are excluded so they neither fail in
+ *  the native URL opener nor mutate the HashRouter location. */
+export function isExternalLinkHref(href: string): boolean {
+  return /^(?:https?:\/\/|mailto:)/i.test(href);
+}
 
 /** Inline code; a bare file path renders as a path that copies on click. */
 function MarkdownCode({

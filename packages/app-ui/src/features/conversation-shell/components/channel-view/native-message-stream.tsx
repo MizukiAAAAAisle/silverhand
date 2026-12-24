@@ -33,6 +33,7 @@ import { fetchBackendBytes } from "@/lib/api";
 import { t, useLocale } from "@/lib/i18n";
 import { toast } from "@/lib/toast";
 import { useStreamCovered } from "@/lib/stream-cover-scope";
+import { SelectTextIcon } from "@/icons";
 import { iconMarkup } from "@/components/layout/native-page-bar";
 import { usePaneOverlayMode } from "@/components/layout/pane-overlay-state";
 import { measurePaneRect, observePaneGeometry } from "@/hooks/observe-pane-geometry";
@@ -53,7 +54,7 @@ import {
 import { useDirectPairs } from "@/features/direct-pairs/hooks";
 import type { ChannelReference } from "@/features/messages/components/channel-ref";
 import type { WorkspaceChannelReference } from "@/features/messages/components/conversation-ref";
-import { menuSections } from "@/features/messages/components/message-context-menu";
+import { menuSections, type MenuAction } from "@/features/messages/components/message-context-menu";
 import { useComposerTarget } from "@/features/messages/mention-to-composer";
 import {
   buildQuotedMessagePreview,
@@ -635,22 +636,12 @@ export function NativeMessageStream(props: NativeMessageStreamProps): JSX.Elemen
         return;
       }
       const rowActions = actions.rowActionProps(msg);
-      const sections = menuSections({
+      const baseSections = menuSections({
         quoteReply:
           canParticipate && composerTarget
             ? () => requestQuoteReplyInComposer(composerTarget, buildQuotedMessagePreview(msg))
             : undefined,
         replyInThread: onOpenThread && !leadingMessage ? () => onOpenThread(msg.id) : undefined,
-        selectText:
-          msg.content.trim() && stream.presentTextSelection
-            ? () => {
-                void stream.presentTextSelection?.({
-                  text: msg.content,
-                  title: t("messages.selectText"),
-                  closeLabel: t("common.close"),
-                });
-              }
-            : undefined,
         saved: rowActions.saved,
         onCopyMarkdown: msg.content.trim()
           ? () => {
@@ -660,6 +651,33 @@ export function NativeMessageStream(props: NativeMessageStreamProps): JSX.Elemen
         onToggleSave: rowActions.onSave ? () => rowActions.onSave?.(msg) : undefined,
         onShare: () => rowActions.onShare(msg),
       });
+      const nativeSelectAction: MenuAction | null =
+        msg.content.trim() && stream.presentTextSelection
+          ? {
+              id: "select",
+              label: t("messages.selectText"),
+              Icon: SelectTextIcon,
+              run: () => {
+                void stream.presentTextSelection?.({
+                  text: msg.content,
+                  title: t("messages.selectText"),
+                  closeLabel: t("common.close"),
+                });
+              },
+            }
+          : null;
+      const sections = (() => {
+        if (!nativeSelectAction) return baseSections;
+        const contentSectionIdx = baseSections.findIndex((section) =>
+          section.some((item) => item.id === "copy" || item.id === "share"),
+        );
+        if (contentSectionIdx >= 0) {
+          return baseSections.map((section, idx) =>
+            idx === contentSectionIdx ? [nativeSelectAction, ...section] : section,
+          );
+        }
+        return [...baseSections, [nativeSelectAction]];
+      })();
 
       const reactions = canReact
         ? QUICK_REACTIONS.slice(0, 4).map((emoji) => ({

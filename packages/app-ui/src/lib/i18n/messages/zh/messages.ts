@@ -47,6 +47,7 @@ export const messages: Translation<typeof en> = {
   diagramPreview: "图表预览",
   diagram: "图表",
   loading: "正在加载…",
+  moreActions: "消息操作",
   selectText: "选择文本",
   copyPath: "复制路径",
   localFileNotFound: "当前电脑上找不到该本地文件。",

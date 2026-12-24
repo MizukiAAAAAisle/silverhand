@@ -33,6 +33,7 @@ import com.getcapacitor.annotation.PermissionCallback
 import kotlinx.coroutines.*
 import silverhand.core.ClientBridge
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -59,6 +60,17 @@ class SilverhandClientPlugin : Plugin() {
     private val notificationPermissionCalls = mutableListOf<PluginCall>()
     private val notifications get() = SystemNotifications.get(context)
     private var exportPending = false
+    private var activeExportFile: File? = null
+    private val stagedExports by lazy {
+        StagedAttachmentExport(context.cacheDir, decodeBase64 = { Base64.decode(it, Base64.DEFAULT) })
+    }
+    private class JSObjectPayloadBuffer(private val data: JSObject) : StagedAttachmentExport.CallPayloadBuffer {
+        override fun getString(key: String): String? = data.getString(key)
+        override fun putString(key: String, value: String) { data.put(key, value) }
+        override fun remove(key: String) { data.remove(key) }
+        override fun has(key: String): Boolean = data.has(key)
+        override fun serializedByteLength(): Int = data.toString().toByteArray(Charsets.UTF_8).size
+    }
     private class PendingShare(val token: String, val call: PluginCall, val file: File) {
         val result = ShareResult(token)
         var receiver: BroadcastReceiver? = null
@@ -73,6 +85,7 @@ class SilverhandClientPlugin : Plugin() {
     }
     override fun load() {
         pruneShareCache()
+        stagedExports.prune(activeExportFile)
         activity.runOnUiThread { if (!destroyed) receiveNotificationIntent(activity.intent) }
     }
     private fun resetForegroundBanner() {
@@ -448,29 +461,101 @@ class SilverhandClientPlugin : Plugin() {
     }
     @PluginMethod fun saveAttachment(call: PluginCall) {
         activity.runOnUiThread {
-            if (exportPending || pendingShare != null) { call.reject("A file save is already pending"); return@runOnUiThread }
-            try {
-                require(call.getString("base64") != null) { "Missing file bytes" }
-                val filename = (call.getString("filename") ?: "attachment").replace('\\', '/').substringAfterLast('/').ifBlank { "attachment" }
-                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, filename)
-                exportPending = true
-                startActivityForResult(call, intent, "attachmentSaved")
-            } catch (e: Exception) { exportPending = false; call.reject(e.message ?: "Unable to save") }
+            if (destroyed || exportPending || pendingShare != null) {
+                call.reject("A file save is already pending")
+                return@runOnUiThread
+            }
+            val payload = JSObjectPayloadBuffer(call.data)
+            val encoded = StagedAttachmentExport.takeBase64Option(payload)
+            if (encoded == null) {
+                call.reject("Missing file bytes")
+                return@runOnUiThread
+            }
+            val filename = StagedAttachmentExport.sanitizeFilename(call.getString("filename"))
+            exportPending = true
+            scope.launch {
+                val stagedRef = AtomicReference<StagedAttachmentExport.StagedFile?>(null)
+                try {
+                    val prepared = withContext(Dispatchers.IO) {
+                        stagedExports.prune(activeExportFile)
+                        stagedExports.stageBytes(encoded).also { stagedRef.set(it) }
+                    }
+                    if (destroyed || activity.isFinishing || activity.isDestroyed) {
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            stagedExports.discard(prepared.token, prepared.file)
+                        }
+                        payload.remove(StagedAttachmentExport.STAGED_TOKEN_KEY)
+                        exportPending = false
+                        call.reject("Activity closed before saving")
+                        return@launch
+                    }
+                    StagedAttachmentExport.bindStagedToken(payload, prepared.token)
+                    check(!call.data.has(StagedAttachmentExport.BASE64_KEY)) {
+                        "Export call must not retain base64 before launching SAF"
+                    }
+                    if (BuildConfig.DEBUG || BuildConfig.ACCEPTANCE) {
+                        Log.i(
+                            "SilverhandExport",
+                            "saveAttachment staged bytes=${prepared.size} optionsBytes=${payload.serializedByteLength()}",
+                        )
+                    }
+                    activeExportFile = prepared.file
+                    val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("application/octet-stream")
+                        .putExtra(Intent.EXTRA_TITLE, filename)
+                    startActivityForResult(call, intent, "attachmentSaved")
+                } catch (e: Exception) {
+                    stagedRef.get()?.let { prepared ->
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            stagedExports.discard(prepared.token, prepared.file)
+                        }
+                    }
+                    payload.remove(StagedAttachmentExport.STAGED_TOKEN_KEY)
+                    activeExportFile = null
+                    exportPending = false
+                    call.reject(e.message ?: "Unable to save")
+                }
+            }
         }
     }
     @ActivityCallback private fun attachmentSaved(call: PluginCall?, result: ActivityResult) {
         exportPending = false
-        if (call == null) return
+        val activeFile = activeExportFile
+        activeExportFile = null
+        val token = call?.getString(StagedAttachmentExport.STAGED_TOKEN_KEY)
+        call?.data?.remove(StagedAttachmentExport.STAGED_TOKEN_KEY)
+        call?.data?.remove(StagedAttachmentExport.BASE64_KEY)
+        if (call == null) {
+            scope.launch(NonCancellable + Dispatchers.IO) { stagedExports.discard(token, activeFile) }
+            return
+        }
         val uri = result.data?.data
-        if (result.resultCode != Activity.RESULT_OK || uri == null) { call.resolve(JSObject().put("completed", false)); return }
+        if (result.resultCode != Activity.RESULT_OK || uri == null) {
+            scope.launch {
+                withContext(NonCancellable + Dispatchers.IO) { stagedExports.discard(token, activeFile) }
+                call.resolve(JSObject().put("completed", false))
+            }
+            return
+        }
         scope.launch {
             try {
-                withContext(Dispatchers.IO) {
-                    val bytes = Base64.decode(call.getString("base64") ?: error("Missing bytes"), Base64.DEFAULT)
-                    context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes); it.flush() } ?: error("Unable to open destination")
+                val written = withContext(Dispatchers.IO) {
+                    try {
+                        stagedExports.copyTo(token) {
+                            context.contentResolver.openOutputStream(uri, "wt")
+                        }
+                    } finally {
+                        stagedExports.discard(token, activeFile)
+                    }
+                }
+                if (BuildConfig.DEBUG || BuildConfig.ACCEPTANCE) {
+                    Log.i("SilverhandExport", "attachmentSaved bytes=$written")
                 }
                 call.resolve(JSObject().put("completed", true))
-            } catch (e: Exception) { call.reject(e.message ?: "Unable to save attachment") }
+            } catch (e: Exception) {
+                call.reject(e.message ?: "Unable to save attachment")
+            }
         }
     }
     @PluginMethod fun sharePng(call: PluginCall) {
@@ -483,7 +568,9 @@ class SilverhandClientPlugin : Plugin() {
             var pending: PendingShare? = null
             try {
                 pruneShareCache()
-                val bytes = Base64.decode(call.getString("base64") ?: error("Missing image bytes"), Base64.DEFAULT)
+                val payload = JSObjectPayloadBuffer(call.data)
+                val encoded = StagedAttachmentExport.takeBase64Option(payload) ?: error("Missing image bytes")
+                val bytes = Base64.decode(encoded, Base64.DEFAULT)
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
                 require(bounds.outWidth > 0 && bounds.outHeight > 0 &&
@@ -526,6 +613,15 @@ class SilverhandClientPlugin : Plugin() {
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 val chooser = Intent.createChooser(send, "Share image", sender.intentSender)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                check(!call.data.has(StagedAttachmentExport.BASE64_KEY)) {
+                    "Share call must not retain base64 before launching chooser"
+                }
+                if (BuildConfig.DEBUG || BuildConfig.ACCEPTANCE) {
+                    Log.i(
+                        "SilverhandExport",
+                        "sharePng prepared bytes=${bytes.size} optionsBytes=${payload.serializedByteLength()}",
+                    )
+                }
                 startActivityForResult(call, chooser, "imageShared")
             } catch (e: Exception) {
                 if (pending != null) {

@@ -202,6 +202,75 @@ export async function apiUpload<T = unknown>(path: string, formData: FormData): 
   return apiUploadParts<T>(path, { fields, files });
 }
 
+const MAX_CONCURRENT_BLOB_FETCHES = 2;
+
+let activeBlobFetches = 0;
+const blobFetchQueue: Array<() => void> = [];
+let objectUrlQueue: Promise<void> = Promise.resolve();
+let objectUrlQueueDepth = 0;
+
+function yieldMacrotask(): Promise<void> {
+  if (typeof MessageChannel === "function") {
+    return new Promise<void>((resolve) => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => {
+        channel.port1.close();
+        channel.port2.close();
+        resolve();
+      };
+      channel.port2.postMessage(null);
+    });
+  }
+  return Promise.resolve();
+}
+
+async function withBlobFetchSlot<T>(task: () => Promise<T>): Promise<T> {
+  if (activeBlobFetches >= MAX_CONCURRENT_BLOB_FETCHES) {
+    await new Promise<void>((resolve) => {
+      blobFetchQueue.push(resolve);
+    });
+  }
+  activeBlobFetches += 1;
+  try {
+    return await task();
+  } finally {
+    activeBlobFetches -= 1;
+    const next = blobFetchQueue.shift();
+    if (next) {
+      next();
+    }
+  }
+}
+
+async function createSerializedDisplayableObjectUrl(blob: Blob): Promise<string> {
+  const needsYield = objectUrlQueueDepth > 0;
+  objectUrlQueueDepth += 1;
+  const previous = objectUrlQueue;
+  let release!: () => void;
+  objectUrlQueue = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    await previous;
+    if (needsYield) {
+      await yieldMacrotask();
+    }
+    return await displayableObjectUrl(blob);
+  } finally {
+    objectUrlQueueDepth -= 1;
+    release();
+  }
+}
+
+function blobPartFromBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  if (bytes.buffer instanceof ArrayBuffer) {
+    return bytes as Uint8Array<ArrayBuffer>;
+  }
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy;
+}
+
 /** Fetch an attachment as a Blob through the main-process auth proxy, then return an
  *  object URL the renderer can drop into `<img src>` or `window.open`.
  *  Caller is responsible for `URL.revokeObjectURL` when the URL is no
@@ -211,19 +280,24 @@ export async function fetchBackendBlob(path: string): Promise<{
   contentType: string;
   filename: string | null;
 }> {
-  const res = await getPlatform().client.backendRequest({
-    path,
-    responseType: "arrayBuffer",
+  // Bound concurrency before `backendRequest` so mobile bridge base64 decoding
+  // and `URL.createObjectURL` registration cannot storm the main thread during
+  // cold avatar/media bursts.
+  return withBlobFetchSlot(async () => {
+    const res = await getPlatform().client.backendRequest({
+      path,
+      responseType: "arrayBuffer",
+    });
+    assertOk(res);
+    const contentType = headerValue(res.headers, "content-type") ?? "application/octet-stream";
+    const disposition = headerValue(res.headers, "content-disposition");
+    const filename = disposition ? extractDispositionFilename(disposition) : null;
+    const bytes = res.bodyBytes ?? new Uint8Array();
+    // Pass the Uint8Array view directly (never `.buffer`): `new Blob` copies
+    // only `[byteOffset, byteOffset + byteLength)` without an intermediate copy.
+    const blob = new Blob([blobPartFromBytes(bytes)], { type: contentType });
+    return { url: await createSerializedDisplayableObjectUrl(blob), contentType, filename };
   });
-  assertOk(res);
-  const contentType = headerValue(res.headers, "content-type") ?? "application/octet-stream";
-  const disposition = headerValue(res.headers, "content-disposition");
-  const filename = disposition ? extractDispositionFilename(disposition) : null;
-  const bytes = res.bodyBytes ?? new Uint8Array();
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const blob = new Blob([copy.buffer as ArrayBuffer], { type: contentType });
-  return { url: await displayableObjectUrl(blob), contentType, filename };
 }
 
 export async function fetchAttachmentBlob(attachmentId: string): Promise<{
@@ -274,10 +348,30 @@ export async function fetchAttachmentBytes(attachmentId: string): Promise<{
   return fetchBackendBytes(`/api/attachments/${encodeURIComponent(attachmentId)}`);
 }
 
-function extractDispositionFilename(value: string): string | null {
-  const match = /filename\*?=(?:UTF-8'')?([^;]+)/i.exec(value);
-  if (!match || !match[1]) return null;
-  const raw = match[1].trim().replace(/^"|"$/g, "");
+export function extractDispositionFilename(value: string): string | null {
+  // RFC 5987 `filename*=` takes precedence over plain `filename=`. If `filename*=`
+  // carries a malformed percent sequence, fall back cleanly to plain `filename=`.
+  const extMatch = /(?:^|;)\s*filename\*\s*=\s*(?:"([^"]*)"|([^;\r\n]+))/i.exec(value);
+  const extRaw = (extMatch?.[1] ?? extMatch?.[2])?.trim();
+  if (extRaw) {
+    const encodedMatch = /^[^']*'[^']*'(.*)$/.exec(extRaw);
+    const encoded = (encodedMatch ? encodedMatch[1] : extRaw)?.trim() ?? "";
+    if (encoded) {
+      try {
+        const decoded = decodeURIComponent(encoded);
+        if (decoded) return decoded;
+      } catch {
+        // Malformed percent-encoding in `filename*`: fall through to plain `filename=`.
+      }
+    }
+  }
+
+  const plainMatch = /(?:^|;)\s*filename\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^;\r\n]+))/i.exec(value);
+  const quoted = plainMatch?.[1];
+  const unquoted = plainMatch?.[2];
+  const raw =
+    quoted !== undefined ? quoted.replace(/\\(.)/g, "$1").trim() : (unquoted?.trim() ?? "");
+  if (!raw) return null;
   try {
     return decodeURIComponent(raw);
   } catch {

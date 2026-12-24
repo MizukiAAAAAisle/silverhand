@@ -15,6 +15,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { channelWorkspaceOf } from "@/features/channels/channel-workspace-index";
 import { conversationRefQueryOptions } from "@/features/conversations/conversation-ref-query";
 import type { ConversationShellModel, ConversationShellSignals } from "./conversation-shell-models";
+import {
+  openAttachmentPanelCommand,
+  type AttachmentPreviewInput,
+} from "./model/open-attachment-panel";
 import { useConversationInvalidation } from "./use-conversation-invalidation";
 import { useConversationJump } from "./use-conversation-jump";
 import { useConversationPanes } from "./use-conversation-panes";
@@ -42,6 +46,13 @@ export function useConversationShell({
       }
     },
     [compact, nav],
+  );
+
+  const openAttachmentPanel = useCallback(
+    (attachment: AttachmentPreviewInput, of: string) => {
+      openAttachmentPanelCommand(nav.openAttachmentPanel, attachment, of);
+    },
+    [nav.openAttachmentPanel],
   );
 
   const {
@@ -278,7 +289,7 @@ export function useConversationShell({
         openThread: nav.openThread,
         toggleThreadsList: nav.toggleThreadsList,
         toggleFilesList: nav.toggleFilesList,
-        openAttachmentPanel: nav.openAttachmentPanel,
+        openAttachmentPanel,
         openChannelMembers: nav.openChannelMembers,
         closePane: nav.closePane,
         backPane: nav.backPane,

@@ -3,7 +3,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // A parent-render probe: effects intentionally do NOT run before child props
 // are inspected. Window bookkeeping in a layout effect would fail this test.
 // Actual scrolling is verified separately in the browser.
-const h = vi.hoisted(() => ({ slots: [] as unknown[], cursor: 0, retry: false, compact: true }));
+const h = vi.hoisted(() => ({
+  slots: [] as unknown[],
+  cursor: 0,
+  retry: false,
+  compact: true,
+  viewMemory: null as Map<string, { anchor?: string; atBottom?: boolean }> | null,
+}));
 vi.mock("react", async (load) => {
   const react = await load<typeof import("react")>();
   const useState = (initial: unknown) => {
@@ -43,7 +49,7 @@ vi.mock("react", async (load) => {
   };
 });
 vi.mock("@/navigation/layout", () => ({ useCompactLayout: () => h.compact }));
-vi.mock("@/navigation/view-memory", () => ({ useViewMemory: () => null }));
+vi.mock("@/navigation/view-memory", () => ({ useViewMemory: () => h.viewMemory }));
 vi.mock("@/lib/i18n", async (load) => ({
   ...(await load<typeof import("@/lib/i18n")>()),
   useLocale: () => "en",
@@ -129,6 +135,7 @@ beforeEach(() => {
   h.cursor = 0;
   h.retry = false;
   h.compact = true;
+  h.viewMemory = null;
 });
 describe("message window publication", () => {
   it("keeps the scroller mounted across prepends and head trims", () => {
@@ -208,5 +215,26 @@ describe("message window publication", () => {
       render(messages, { onLoadLater, hasMoreAfter: true, ...blocked }).props.onReachBottom();
     }
     expect(onLoadLater).not.toHaveBeenCalled();
+  });
+  it("keeps viewMemory atBottom=false when onAtBottomChange(false) and onTopItemChange fire in the same tick, and restores that row on re-entry", () => {
+    h.viewMemory = new Map();
+    const messages = rows(100, 60);
+    const scroller = render(messages);
+    // Simulate first leave-bottom tick: scroller emits onAtBottomChange(false)
+    // immediately followed by onTopItemChange("m110") before parent re-renders.
+    scroller.props.onAtBottomChange(false);
+    scroller.props.onTopItemChange("m110");
+    expect(h.viewMemory.get("conversation:a")).toEqual({ anchor: "m110", atBottom: false });
+
+    // Simulate exiting and re-entering the conversation (fresh hook slots).
+    h.slots = [];
+    h.cursor = 0;
+    h.retry = false;
+    const reentered = render(messages);
+    expect(reentered.props.initialAnchor).toEqual({
+      kind: "key",
+      key: "m110",
+      align: "start",
+    });
   });
 });

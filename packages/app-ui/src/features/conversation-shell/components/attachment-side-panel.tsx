@@ -6,6 +6,10 @@ import { useCompactLayout } from "@/navigation/layout";
 import { getPlatform } from "@/platform";
 import { DocumentIcon, DownloadIcon, OpenExternalIcon, ExpandIcon } from "@/icons";
 import { t } from "@/lib/i18n";
+import {
+  getAttachmentPreviewMeta,
+  resolvePreviewContentType,
+} from "@/features/attachments/attachment-preview";
 import { openAttachmentExternally } from "@/features/messages/model/open-attachment";
 import { saveAttachmentToDisk } from "@/features/messages/model/save-attachment";
 import {
@@ -19,9 +23,10 @@ const ACTION_CLASS =
 
 /**
  * A md/html attachment previewed in the right pane, beside the conversation.
- * The route carries only the id, so the name and type come from the fetched
- * bytes. Expand hands the preview to the main pane's tab and is withheld on
- * compact, where this panel is already a full page.
+ * The route carries only the id, so name and type come from the fetched bytes
+ * with fallback to the entry metadata remembered when the preview was opened.
+ * Expand hands the preview to the main pane's tab and is withheld on compact,
+ * where this panel is already a full page (and Back replaces Close).
  */
 export function AttachmentSidePanel({
   attachmentId,
@@ -36,15 +41,29 @@ export function AttachmentSidePanel({
   onExpand?: (attachment: AttachmentSnapshot) => void;
 }): JSX.Element {
   const compact = useCompactLayout();
-  const { state, htmlZoom, onPinch } = useAttachmentPreview(attachmentId, "", "");
+  const cachedMeta = getAttachmentPreviewMeta(attachmentId);
+  const fallbackContentType = cachedMeta?.contentType ?? "";
+  const fallbackFilename = cachedMeta?.filename ?? "";
+  const { state, readyKind, htmlZoom, onPinch } = useAttachmentPreview(
+    attachmentId,
+    fallbackContentType,
+    fallbackFilename,
+  );
 
   const ready = state.status === "ready" ? state : null;
-  const filename = ready?.filename ?? "";
+  const filename = ready?.filename || fallbackFilename;
+  const effectiveContentType = ready
+    ? resolvePreviewContentType(ready.contentType, fallbackContentType, ready.filename)
+    : fallbackContentType;
   const snapshot: AttachmentSnapshot | null = ready
-    ? { id: attachmentId, filename, size: ready.size, content_type: ready.contentType }
+    ? { id: attachmentId, filename, size: ready.size, content_type: effectiveContentType }
     : null;
-  const expand = !compact && onExpand && snapshot ? () => onExpand(snapshot) : null;
+  const expand =
+    !compact && onExpand && snapshot && readyKind !== null ? () => onExpand(snapshot) : null;
   const canOpenExternal = Boolean(getPlatform().files.openAttachmentExternal);
+  // Keep Download reachable on error, oversized, and unsupported states so a
+  // failed or unpreviewable attachment can always fall back to saving the file.
+  const canDownload = state.status !== "loading";
   const openExternal = () => void openAttachmentExternally({ id: attachmentId, filename });
   const download = () => void saveAttachmentToDisk({ id: attachmentId, filename });
 
@@ -56,17 +75,17 @@ export function AttachmentSidePanel({
       style={paneChrome}
     >
       <SidePanelHeader
-        onClose={onClose}
+        onClose={compact ? undefined : onClose}
         onBack={onBack}
         nativeIdentity={{ kind: "glyph", icon: iconMarkup(DocumentIcon) }}
         nativeFloating={false}
         nativeBar={{
           title: filename,
           titleAction: null,
-          actions: ready
+          actions: canDownload
             ? [
                 [
-                  ...(canOpenExternal
+                  ...(ready && canOpenExternal
                     ? [
                         {
                           id: "open",
@@ -96,7 +115,7 @@ export function AttachmentSidePanel({
           },
         }}
         actions={
-          ready ? (
+          canDownload ? (
             <>
               {expand ? (
                 <button
@@ -112,7 +131,7 @@ export function AttachmentSidePanel({
                   <ExpandIcon className="size-3.5" />
                 </button>
               ) : null}
-              {canOpenExternal ? (
+              {ready && canOpenExternal ? (
                 <button
                   type="button"
                   onClick={openExternal}
@@ -152,7 +171,7 @@ export function AttachmentSidePanel({
       <AttachmentPreviewBody
         state={state}
         filename={filename}
-        fallbackContentType=""
+        fallbackContentType={fallbackContentType}
         htmlZoom={htmlZoom}
         onPinch={onPinch}
       />

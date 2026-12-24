@@ -9,6 +9,7 @@ import {
   PaneOverlayModeProvider,
   usePaneOverlayMode,
 } from "@/components/layout/pane-overlay-state";
+import { useCompactLayout } from "@/navigation/layout";
 import { paneOwner, type Pane } from "@/navigation/panes";
 import { ChannelSettingsPanel } from "./components/channel-settings-panel";
 import { HumanView } from "@/features/profile/human-view";
@@ -31,6 +32,7 @@ export function AttachedPane({ pane, ctx }: { pane: Pane; ctx: PaneContext }): J
 }
 
 function AttachedPaneContent({ model }: { model: AttachedPaneModel }) {
+  const compact = useCompactLayout();
   switch (model.kind) {
     case "none":
       return null;
@@ -41,6 +43,9 @@ function AttachedPaneContent({ model }: { model: AttachedPaneModel }) {
     case "settings":
       return <ChannelSettingsPanel key={model.props.channelId} {...model.props} />;
     case "files":
+      if (compact && model.preview) {
+        return <AttachmentSidePanel key={model.preview.attachmentId} {...model.preview} />;
+      }
       return (
         <DrillInPane
           list={<ChannelAttachmentsPanel {...model.props} />}

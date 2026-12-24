@@ -3,6 +3,7 @@ import type { MessageJumpTarget } from "@/features/channels/use-message-jump-con
 import type { ConversationPaneDescriptor } from "@/features/conversations/pane-descriptor";
 import type { SearchScope } from "@/features/search/search-scope";
 import type { RouteState } from "@/router";
+import type { AttachmentPreviewInput } from "./model/open-attachment-panel";
 import type { ConversationColumn } from "./conversation-column";
 import type { PaneJumpModel } from "./conversation-shell-models";
 
@@ -51,7 +52,7 @@ export interface PaneContentCommands {
   openThread: (rootMessageId: string, of: string) => void;
   toggleThreadsList: (of: string) => void;
   toggleFilesList: (of: string) => void;
-  openAttachmentPanel: (attachmentId: string, of: string) => void;
+  openAttachmentPanel: (attachment: AttachmentPreviewInput, of: string) => void;
   openChannelMembers: (of: string, add?: boolean) => void;
   /** Close the pane with `key`. */
   closePane: (key: string) => void;
