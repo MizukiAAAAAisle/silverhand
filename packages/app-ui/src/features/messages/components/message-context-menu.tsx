@@ -193,6 +193,7 @@ export function MessageActionsMenu({
     <AppDropdownMenu
       align="end"
       side="bottom"
+      openOnClick
       onOpenChange={onOpenChange}
       onCloseAutoFocus={(event) => event.preventDefault()}
       trigger={

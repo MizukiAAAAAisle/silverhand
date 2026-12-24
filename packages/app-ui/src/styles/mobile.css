@@ -455,8 +455,9 @@
 }
 /* Menus on touch read as iOS menus: glass with a large radius. */
 :root[data-layout="compact"] [data-app-menu] {
-  /* A menu opens beside its trigger or press point; cap to Radix's available
-     width so neither context nor dropdown menus overflow narrow viewports. */
+  /* A menu opens beside its trigger or press point; cap width and height to
+     Radix's available viewport bounds so neither context nor dropdown menus
+     overflow narrow, landscape, or keyboard-shortened viewports. */
   min-width: min(
     200px,
     var(
@@ -468,6 +469,12 @@
     --radix-context-menu-content-available-width,
     var(--radix-dropdown-menu-content-available-width, none)
   );
+  max-height: var(
+    --radix-context-menu-content-available-height,
+    var(--radix-dropdown-menu-content-available-height, none)
+  );
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 6px;
   border: 0;
   border-radius: 20px;

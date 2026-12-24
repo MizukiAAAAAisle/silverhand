@@ -224,7 +224,7 @@ describe("Message text selection & actions menu (Option C, #task:147)", () => {
     }
   });
 
-  it("renders MessageActionsMenu with reactions and all actions (and null when empty)", async () => {
+  it("renders MessageActionsMenu on confirmed click with reactions, scrollable max-height, and reachable first/last actions (and null when empty)", async () => {
     await act(async () => {
       root.render(React.createElement(MessageActionsMenu, {}));
     });
@@ -237,6 +237,7 @@ describe("Message text selection & actions menu (Option C, #task:147)", () => {
     const onShare = vi.fn();
     const onReact = vi.fn();
     const onUnfollowThread = vi.fn();
+    const onOpenChange = vi.fn();
 
     await act(async () => {
       root.render(
@@ -249,6 +250,7 @@ describe("Message text selection & actions menu (Option C, #task:147)", () => {
           onShare,
           onReact,
           onUnfollowThread,
+          onOpenChange,
         }),
       );
     });
@@ -256,28 +258,203 @@ describe("Message text selection & actions menu (Option C, #task:147)", () => {
     const trigger = host.querySelector("[data-message-menu-trigger]") as HTMLButtonElement;
     expect(trigger).toBeTruthy();
 
+    // 1. Click-only assistive activation (no prior pointerdown) opens the menu.
     await act(async () => {
-      trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
       trigger.click();
     });
 
-    const menu = document.querySelector("[data-app-menu]");
+    const menu = document.querySelector("[data-app-menu]") as HTMLElement | null;
     expect(menu).toBeTruthy();
+    expect(onOpenChange).toHaveBeenCalledTimes(1);
+    expect(onOpenChange).toHaveBeenLastCalledWith(true);
+    expect(menu?.className).toContain("max-h-[var(--radix-dropdown-menu-content-available-height)]");
+    expect(menu?.className).toContain("overflow-y-auto");
+    expect(menu?.className).toContain("overscroll-contain");
     expect(menu?.querySelector("[data-app-menu-reactions]")).toBeTruthy();
-    const items = Array.from(menu?.querySelectorAll('[role="menuitem"]') ?? []).map((el) =>
-      el.textContent?.trim(),
-    );
-    expect(items).not.toContain("Select text");
-    expect(items).not.toContain("选择文本");
 
-    const copyItem = Array.from(menu?.querySelectorAll('[role="menuitem"]') ?? []).find(
-      (el) => el.textContent?.includes("Copy markdown") || el.textContent?.includes("复制 Markdown"),
+    const menuItems = Array.from(menu?.querySelectorAll('[role="menuitem"]') ?? []);
+    const labels = menuItems.map((el) => el.textContent?.trim());
+    expect(labels).not.toContain("Select text");
+    expect(labels).not.toContain("选择文本");
+
+    // Verify both first action (Quote reply) and last action (Share) are present and invokable.
+    const firstAction = menuItems.find(
+      (el) => el.textContent?.includes("Quote reply") || el.textContent?.includes("引用回复"),
     ) as HTMLElement | undefined;
-    expect(copyItem).toBeTruthy();
+    const lastAction = menuItems.find(
+      (el) => el.textContent?.includes("Share") || el.textContent?.includes("分享"),
+    ) as HTMLElement | undefined;
+    expect(firstAction).toBeTruthy();
+    expect(lastAction).toBeTruthy();
+
     await act(async () => {
-      copyItem?.click();
+      lastAction?.click();
     });
-    expect(onCopyMarkdown).toHaveBeenCalledTimes(1);
+    expect(onShare).toHaveBeenCalledTimes(1);
+    expect(document.querySelector("[data-app-menu]")).toBeNull();
+
+    // Re-open via click-only and invoke first action.
+    await act(async () => {
+      trigger.click();
+    });
+    const reopenFirst = Array.from(
+      document.querySelectorAll('[data-app-menu] [role="menuitem"]'),
+    ).find(
+      (el) => el.textContent?.includes("Quote reply") || el.textContent?.includes("引用回复"),
+    ) as HTMLElement | undefined;
+    await act(async () => {
+      reopenFirst?.click();
+    });
+    expect(onQuoteReply).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not open on pointerdown, avoids double-toggle on normal tap, and ignores swipe/scroll gestures from the trigger", async () => {
+    const onOpenChange = vi.fn();
+    await act(async () => {
+      root.render(
+        React.createElement(MessageActionsMenu, {
+          onCopyMarkdown: vi.fn(),
+          onShare: vi.fn(),
+          onOpenChange,
+        }),
+      );
+    });
+
+    const trigger = host.querySelector("[data-message-menu-trigger]") as HTMLButtonElement;
+
+    // Swipe/scroll starting on `⋯` (pointerdown -> pointermove > 10px -> pointercancel): must never open.
+    await act(async () => {
+      trigger.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          button: 0,
+          pointerId: 1,
+          clientX: 320,
+          clientY: 200,
+        }),
+      );
+    });
+    expect(document.querySelector("[data-app-menu]")).toBeNull();
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    await act(async () => {
+      trigger.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          pointerId: 1,
+          clientX: 320,
+          clientY: 228,
+        }),
+      );
+      trigger.dispatchEvent(
+        new PointerEvent("pointercancel", { bubbles: true, pointerId: 1 }),
+      );
+    });
+    expect(document.querySelector("[data-app-menu]")).toBeNull();
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    // Drag gesture that still synthesizes pointerup + click: must not open.
+    await act(async () => {
+      trigger.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          button: 0,
+          pointerId: 2,
+          clientX: 320,
+          clientY: 200,
+        }),
+      );
+      trigger.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          pointerId: 2,
+          clientX: 320,
+          clientY: 225,
+        }),
+      );
+      trigger.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          button: 0,
+          pointerId: 2,
+          clientX: 320,
+          clientY: 225,
+        }),
+      );
+      trigger.click();
+    });
+    expect(document.querySelector("[data-app-menu]")).toBeNull();
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    // Normal tap (pointerdown -> pointerup -> click): opens exactly once without double-toggling.
+    await act(async () => {
+      trigger.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          button: 0,
+          pointerId: 3,
+          clientX: 320,
+          clientY: 200,
+        }),
+      );
+    });
+    expect(document.querySelector("[data-app-menu]")).toBeNull();
+
+    await act(async () => {
+      trigger.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          button: 0,
+          pointerId: 3,
+          clientX: 322,
+          clientY: 202,
+        }),
+      );
+      trigger.click();
+    });
+    expect(document.querySelector("[data-app-menu]")).toBeTruthy();
+    expect(onOpenChange.mock.calls).toEqual([[true]]);
+
+    // Tapping trigger again while open closes cleanly without re-opening.
+    await act(async () => {
+      trigger.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          button: 0,
+          pointerId: 4,
+          clientX: 320,
+          clientY: 200,
+        }),
+      );
+      trigger.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          button: 0,
+          pointerId: 4,
+          clientX: 320,
+          clientY: 200,
+        }),
+      );
+      trigger.click();
+    });
+    expect(document.querySelector("[data-app-menu]")).toBeNull();
+    expect(onOpenChange.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it("caps compact menu height to Radix available height with vertical scroll and removes unused AppContextMenuReactions", () => {
+    const mobileCss = readFileSync(
+      resolve(__dirname, "../../../styles/mobile.css"),
+      "utf8",
+    );
+    expect(mobileCss).toContain("--radix-dropdown-menu-content-available-height");
+    expect(mobileCss).toContain("overflow-y: auto;");
+    expect(mobileCss).toContain("overscroll-behavior: contain;");
+
+    const appMenuTsx = readFileSync(
+      resolve(__dirname, "../../../components/menus/app-context-menu.tsx"),
+      "utf8",
+    );
+    expect(appMenuTsx).not.toContain("AppContextMenuReactions");
   });
 
   it("routes MessageActionsMenu click to native contextMenu when capability is provided", async () => {
