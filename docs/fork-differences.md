@@ -51,6 +51,7 @@
 |---|---|---|
 | 更新日志提示条 | 原生 Liquid Glass 底部 pill（`releaseNotice` capability） | 无原生 pill → app-ui 网页版 fallback |
 | 消息流渲染 | 原生 Swift `MessageStream`（markdown/mermaid、原生 quote bar、原生选择条） | WebView 内 app-ui 渲染（无 mermaid 原生引擎） |
+| 消息文本选择与菜单 | 原生 `MessageStream` 长按弹原生菜单 + 原生文本选择弹窗（`presentTextSelection`） | 触摸（`pointer: coarse`）下正文 `[data-message-body]` 默认原生可选（`user-select: text`），取消正文长按自定义菜单与「选择文本」旧态，每条已提交消息通过显式 `⋯` 按钮打开菜单（含表情回应、引用回复、话题回复、收藏、复制 Markdown、分享、取消关注话题），且触摸下停用自定义 `SelectionQuoteToolbar` 以避免与系统选词工具栏冲突；桌面端保留右键菜单、悬停工具栏与鼠标划词浮条 |
 | DM 隐藏手势 | #3301 原生 swipe actions | 列表行长按/菜单（`useSetDirectPairHidden`） |
 | 音视频附件 | 原生播放器 + `nativeRef` 流式上传 | WebView `<video>/<audio>` 播放 + 网页上传 |
 | 文档附件预览（`.md` / `.html`） | 原生 `previewHtmlAttachment`（独立 `WKWebView`）+ app-ui Markdown 预览 | 仅 `.md` 在 WebView 内以 app-ui `<Markdown>` 全屏预览（512 KiB 渲染预算，兼容 `text/x-markdown` 与 `text/plain` + `.md`/`.markdown`）；WebView 维持 `frame-src 'none'`，`.html`（含 `README.md` + `text/html`）在平台能力层拦截并走下载降级 |

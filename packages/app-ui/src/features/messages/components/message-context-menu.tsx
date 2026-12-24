@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type ReactElement } from "react";
+import { Fragment, useRef, type ReactElement } from "react";
 import { Slot } from "@radix-ui/react-slot";
 import type { ContextMenuCapability } from "@silverhand/client";
 import { useCoarsePointer } from "@/navigation/layout";
@@ -8,8 +8,8 @@ import {
   BookmarkIcon,
   BookmarkRemoveIcon,
   CopyMarkdownIcon,
+  MoreIcon,
   QuoteIcon,
-  SelectTextIcon,
   ShareLinkIcon,
   ThreadIcon,
   type IconComponent,
@@ -19,18 +19,38 @@ import { getPlatform } from "@/platform";
 import {
   AppContextMenu,
   AppContextMenuItem,
-  AppContextMenuReactions,
   AppContextMenuSeparator,
+  AppDropdownMenu,
+  AppDropdownMenuItem,
+  AppDropdownMenuReactions,
+  AppDropdownMenuSeparator,
 } from "@/components/menus/app-context-menu";
+import { cn } from "@/lib/cn";
 import { QUICK_REACTIONS } from "./reaction-picker";
 import { t } from "@/lib/i18n";
 
+export interface MessageMenuActionProps {
+  saved?: boolean;
+  onCopyMarkdown?: () => void;
+  onToggleSave?: () => void;
+  onShare?: () => void;
+  onUnfollowThread?: () => void;
+  /** Touch only: on a fine-pointer device the row's own hover controls react. */
+  onReact?: (emoji: string) => void;
+  onQuoteReply?: () => void;
+  onReplyInThread?: () => void;
+}
+
 /**
- * Right-click context menu for a single MessageItem row. Wraps the row
- * element via Radix's `asChild` so the row IS the trigger — no extra
- * DOM container, no hover affordance.
+ * Right-click context menu for a single MessageItem row on fine-pointer
+ * (mouse) devices. Wraps the row element via Radix's `asChild` so the row IS
+ * the trigger — no extra DOM container, no hover affordance.
  *
- * Mobile Select text delegates to the system selection on the original body.
+ * On coarse-pointer (touch) devices this collapses to a transparent
+ * passthrough so long-pressing `[data-message-body]` reaches WebView native
+ * word selection directly; message actions live on `MessageActionsMenu` (an
+ * explicit per-row `⋯` button) instead.
+ *
  * Message actions are gated by callback presence:
  * - **Copy markdown** (`onCopyMarkdown`) — clipboard receives ONLY
  *   `message.content`; never include sender/time. Single-message
@@ -54,143 +74,40 @@ import { t } from "@/lib/i18n";
  */
 export function MessageContextMenu({
   trigger,
-  text,
   saved = false,
   onCopyMarkdown,
   onToggleSave,
   onShare,
   onUnfollowThread,
-  onReact,
   onQuoteReply,
   onReplyInThread,
-}: {
+}: MessageMenuActionProps & {
   trigger: ReactElement;
-  /** The same unmodified message body used by Copy markdown. */
-  text?: string;
-  saved?: boolean;
-  onCopyMarkdown?: () => void;
-  onToggleSave?: () => void;
-  onShare?: () => void;
-  onUnfollowThread?: () => void;
-  /** Touch only: on a pointer device the row's own hover controls react. */
-  onReact?: (emoji: string) => void;
-  onQuoteReply?: () => void;
-  onReplyInThread?: () => void;
 }): JSX.Element {
   const touch = useCoarsePointer();
   const nativeMenu = getPlatform().contextMenu;
-  const [selecting, setSelecting] = useState(false);
-  const triggerRef = useRef<HTMLSpanElement>(null);
-  const openingSelection = useRef(false);
-  useEffect(() => {
-    if (!touch) setSelecting(false);
-  }, [touch]);
-  useEffect(() => {
-    if (!selecting) return;
-    const row = triggerRef.current;
-    const body = row?.querySelector("[data-message-body]");
-    const ownsSelection = () => {
-      const selection = window.getSelection();
-      return (
-        !!selection?.anchorNode &&
-        !!selection.focusNode &&
-        !!body?.contains(selection.anchorNode) &&
-        body.contains(selection.focusNode)
-      );
-    };
-    const onSelectionChange = () => {
-      if (openingSelection.current) return;
-      if (window.getSelection()?.isCollapsed || !ownsSelection()) setSelecting(false);
-    };
-    const onPointerDown = (event: PointerEvent) => {
-      if (event.target instanceof Node && !row?.contains(event.target)) setSelecting(false);
-    };
-    document.addEventListener("selectionchange", onSelectionChange);
-    document.addEventListener("pointerdown", onPointerDown, true);
-    return () => {
-      document.removeEventListener("selectionchange", onSelectionChange);
-      document.removeEventListener("pointerdown", onPointerDown, true);
-      if (ownsSelection()) window.getSelection()?.removeAllRanges();
-    };
-  }, [selecting]);
-  const canSelectText = touch && !!text?.trim();
-  const react = touch ? onReact : undefined;
+  // Touch rows keep native text selection; actions live on MessageActionsMenu.
+  if (touch) return trigger;
+
   const sections = menuSections({
     quoteReply: onQuoteReply,
     replyInThread: onReplyInThread,
-    selectText: canSelectText
-      ? () => {
-          openingSelection.current = true;
-          setSelecting(true);
-        }
-      : undefined,
     saved,
     onCopyMarkdown,
     onToggleSave,
     onShare,
     onUnfollowThread,
   });
-  if (!react && sections.length === 0) return trigger;
-
-  // The system menu fits four emoji to its row.
-  const reactions = react ? QUICK_REACTIONS.slice(0, nativeMenu ? 4 : 6) : [];
-  const selectBody = () => {
-    const body = triggerRef.current?.querySelector("[data-message-body]");
-    const selection = window.getSelection();
-    if (body && selection) {
-      const range = document.createRange();
-      range.selectNodeContents(body);
-      selection.removeAllRanges();
-      selection.addRange(range);
-    } else {
-      setSelecting(false);
-    }
-    openingSelection.current = false;
-  };
-  const triggerClassName = "message-context-trigger" + (selecting ? " message-text-selecting" : "");
+  if (sections.length === 0) return trigger;
 
   if (nativeMenu) {
     return (
-      <NativeContextMenuTrigger
-        trigger={trigger}
-        className={triggerClassName}
-        triggerRef={triggerRef}
-        disabled={selecting}
-        menu={nativeMenu}
-        reactions={reactions}
-        sections={sections}
-        onReact={(emoji) => react?.(emoji)}
-        onSelected={() => {
-          // The body is selectable only once the class above applies.
-          if (openingSelection.current) requestAnimationFrame(selectBody);
-        }}
-      />
+      <NativeContextMenuTrigger trigger={trigger} menu={nativeMenu} sections={sections} />
     );
   }
 
   return (
-    <AppContextMenu
-      trigger={trigger}
-      triggerClassName={triggerClassName}
-      triggerRef={triggerRef}
-      disabled={selecting}
-      onCloseAutoFocus={(event) => {
-        if (openingSelection.current) {
-          event.preventDefault();
-          selectBody();
-        }
-      }}
-    >
-      {react ? (
-        <>
-          <AppContextMenuReactions
-            emojis={reactions}
-            labelFor={(emoji) => t("messages.reactWith", { emoji })}
-            onPick={react}
-          />
-          <AppContextMenuSeparator />
-        </>
-      ) : null}
+    <AppContextMenu trigger={trigger}>
       {sections.map((section, index) => (
         <Fragment key={section[0]?.id}>
           {index > 0 ? <AppContextMenuSeparator /> : null}
@@ -205,15 +122,123 @@ export function MessageContextMenu({
   );
 }
 
+/**
+ * Explicit per-message `⋯` menu trigger for touch devices, rendered outside
+ * `[data-message-body]` so long-pressing the body stays purely native text
+ * selection while every message action (reactions, quote reply, thread, save,
+ * copy markdown, share, unfollow thread) remains one tap away.
+ */
+export function MessageActionsMenu({
+  saved = false,
+  onCopyMarkdown,
+  onToggleSave,
+  onShare,
+  onUnfollowThread,
+  onReact,
+  onQuoteReply,
+  onReplyInThread,
+  className,
+  onOpenChange,
+}: MessageMenuActionProps & {
+  className?: string;
+  onOpenChange?: (open: boolean) => void;
+}): JSX.Element | null {
+  const nativeMenu = getPlatform().contextMenu;
+  const sections = menuSections({
+    quoteReply: onQuoteReply,
+    replyInThread: onReplyInThread,
+    saved,
+    onCopyMarkdown,
+    onToggleSave,
+    onShare,
+    onUnfollowThread,
+  });
+  if (!onReact && sections.length === 0) return null;
+
+  // The system menu fits four emoji to its row.
+  const reactions = onReact ? QUICK_REACTIONS.slice(0, nativeMenu ? 4 : 6) : [];
+  const label = t("messages.moreActions");
+  const buttonClassName = cn(
+    "flex size-8 -my-0.5 shrink-0 select-none touch-manipulation [-webkit-touch-callout:none] items-center justify-center rounded-md text-text-muted transition-colors active:bg-bg-hover active:text-text-primary data-[state=open]:bg-bg-hover data-[state=open]:text-text-primary focus-outline",
+    className,
+  );
+
+  if (nativeMenu) {
+    const openNative = (event: React.MouseEvent<HTMLButtonElement>) => {
+      const rect = event.currentTarget.getBoundingClientRect();
+      onOpenChange?.(true);
+      void showNativeMenu(
+        nativeMenu,
+        { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 },
+        reactions,
+        sections,
+        (emoji) => onReact?.(emoji),
+      ).finally(() => onOpenChange?.(false));
+    };
+    return (
+      <button
+        type="button"
+        data-message-menu-trigger
+        aria-label={label}
+        title={label}
+        onClick={openNative}
+        className={buttonClassName}
+      >
+        <MoreIcon className="size-4" />
+      </button>
+    );
+  }
+
+  return (
+    <AppDropdownMenu
+      align="end"
+      side="bottom"
+      onOpenChange={onOpenChange}
+      onCloseAutoFocus={(event) => event.preventDefault()}
+      trigger={
+        <button
+          type="button"
+          data-message-menu-trigger
+          aria-label={label}
+          title={label}
+          className={buttonClassName}
+        >
+          <MoreIcon className="size-4" />
+        </button>
+      }
+    >
+      {onReact && reactions.length > 0 ? (
+        <>
+          <AppDropdownMenuReactions
+            emojis={reactions}
+            labelFor={(emoji) => t("messages.reactWith", { emoji })}
+            onPick={onReact}
+          />
+          {sections.length > 0 ? <AppDropdownMenuSeparator /> : null}
+        </>
+      ) : null}
+      {sections.map((section, index) => (
+        <Fragment key={section[0]?.id}>
+          {index > 0 ? <AppDropdownMenuSeparator /> : null}
+          {section.map(({ id, label: itemLabel, Icon, run }) => (
+            <AppDropdownMenuItem key={id} icon={<Icon className="size-3.5" />} onSelect={run}>
+              {itemLabel}
+            </AppDropdownMenuItem>
+          ))}
+        </Fragment>
+      ))}
+    </AppDropdownMenu>
+  );
+}
+
 export type MenuAction = { id: string; label: string; Icon: IconComponent; run: () => void };
 
 /** The message's actions in two groups: what the viewer does with the message
- * itself (reply, save, follow), then taking its content out (select, copy,
- * share). One list for the web menu and the native one. */
+ * itself (reply, save, follow), then taking its content out (copy, share). One
+ * list for the web menu and the native one. */
 export function menuSections({
   quoteReply,
   replyInThread,
-  selectText,
   saved,
   onCopyMarkdown,
   onToggleSave,
@@ -222,7 +247,6 @@ export function menuSections({
 }: {
   quoteReply?: () => void;
   replyInThread?: () => void;
-  selectText?: () => void;
   saved: boolean;
   onCopyMarkdown?: () => void;
   onToggleSave?: () => void;
@@ -249,104 +273,73 @@ export function menuSections({
       ...action("unfollow", t("messages.unfollowThread"), BellOffIcon, onUnfollowThread),
     ],
     [
-      ...action("select", t("messages.selectText"), SelectTextIcon, selectText),
       ...action("copy", t("messages.copyMarkdown"), CopyMarkdownIcon, onCopyMarkdown),
       ...action("share", t("messages.share"), ShareLinkIcon, onShare),
     ],
   ].filter((section) => section.length > 0);
 }
 
-const LONG_PRESS_MS = 700;
+function showNativeMenu(
+  menu: ContextMenuCapability,
+  point: { x: number; y: number },
+  reactions: readonly string[],
+  sections: MenuAction[][],
+  onReact?: (emoji: string) => void,
+): Promise<void> {
+  return menu
+    .show({
+      point,
+      reactions: reactions.map((emoji) => ({
+        emoji,
+        label: t("messages.reactWith", { emoji }),
+      })),
+      sections: sections.map((section) =>
+        section.map(({ id, label, Icon }) => ({ id, label, icon: iconMarkup(Icon) })),
+      ),
+    })
+    .then((choice) => {
+      if (!choice) {
+        return;
+      }
+      if (choice.kind === "react") {
+        onReact?.(choice.emoji);
+      } else {
+        sections
+          .flat()
+          .find((action) => action.id === choice.id)
+          ?.run();
+      }
+    })
+    .catch(() => {});
+}
 
 /**
- * The row as the trigger of the platform's own context menu (iOS), which
- * draws above the native composer and bars. A touch held still opens it, as
- * Radix's web menu does; a secondary click opens it at once.
+ * Secondary-click trigger for the platform's own context menu (e.g. pointer
+ * device when a native context menu capability is present).
  */
 function NativeContextMenuTrigger({
   trigger,
-  className,
-  triggerRef,
-  disabled,
   menu,
-  reactions,
   sections,
-  onReact,
-  onSelected,
 }: {
   trigger: ReactElement;
-  className: string;
-  triggerRef: React.Ref<HTMLSpanElement>;
-  disabled: boolean;
   menu: ContextMenuCapability;
-  reactions: readonly string[];
   sections: MenuAction[][];
-  onReact: (emoji: string) => void;
-  onSelected: () => void;
 }): JSX.Element {
-  const timer = useRef<number | undefined>(undefined);
-  const latest = useRef({ sections, onReact, onSelected });
-  latest.current = { sections, onReact, onSelected };
-  const clear = () => window.clearTimeout(timer.current);
-  useEffect(() => clear, []);
-
-  const open = (x: number, y: number) => {
-    void menu
-      .show({
-        point: { x, y },
-        reactions: reactions.map((emoji) => ({
-          emoji,
-          label: t("messages.reactWith", { emoji }),
-        })),
-        sections: sections.map((section) =>
-          section.map(({ id, label, Icon }) => ({ id, label, icon: iconMarkup(Icon) })),
-        ),
-      })
-      .then((choice) => {
-        if (!choice) {
-          return;
-        }
-        if (choice.kind === "react") {
-          latest.current.onReact(choice.emoji);
-        } else {
-          latest.current.sections
-            .flat()
-            .find((action) => action.id === choice.id)
-            ?.run();
-          latest.current.onSelected();
-        }
-      })
-      .catch(() => {});
-  };
-
-  if (disabled) {
-    return (
-      <Slot className={className} ref={triggerRef} style={{ WebkitTouchCallout: "default" }}>
-        {trigger}
-      </Slot>
-    );
-  }
+  const latest = useRef({ sections });
+  latest.current = { sections };
 
   return (
     <Slot
-      className={className}
-      ref={triggerRef}
       onContextMenu={(event) => {
-        clear();
         event.preventDefault();
-        open(event.clientX, event.clientY);
+        void showNativeMenu(
+          menu,
+          { x: event.clientX, y: event.clientY },
+          [],
+          latest.current.sections,
+        );
       }}
-      onPointerDown={(event) => {
-        if (event.pointerType === "mouse") {
-          return;
-        }
-        clear();
-        const { clientX, clientY } = event;
-        timer.current = window.setTimeout(() => open(clientX, clientY), LONG_PRESS_MS);
-      }}
-      onPointerMove={clear}
-      onPointerUp={clear}
-      onPointerCancel={clear}
     >
       {trigger}
     </Slot>

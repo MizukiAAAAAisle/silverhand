@@ -455,11 +455,19 @@
 }
 /* Menus on touch read as iOS menus: glass with a large radius. */
 :root[data-layout="compact"] [data-app-menu] {
-  /* A context menu always opens beside the press point; pressed mid-screen
-     neither side holds the full width, so the menu narrows to the side it
-     takes rather than running off the screen. */
-  min-width: min(200px, var(--radix-context-menu-content-available-width, 200px));
-  max-width: var(--radix-context-menu-content-available-width, none);
+  /* A menu opens beside its trigger or press point; cap to Radix's available
+     width so neither context nor dropdown menus overflow narrow viewports. */
+  min-width: min(
+    200px,
+    var(
+      --radix-context-menu-content-available-width,
+      var(--radix-dropdown-menu-content-available-width, 200px)
+    )
+  );
+  max-width: var(
+    --radix-context-menu-content-available-width,
+    var(--radix-dropdown-menu-content-available-width, none)
+  );
   padding: 6px;
   border: 0;
   border-radius: 20px;

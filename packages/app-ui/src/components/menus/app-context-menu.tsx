@@ -258,6 +258,8 @@ export function AppDropdownMenu({
   align = "end",
   side = "bottom",
   contentClassName,
+  onOpenChange,
+  onCloseAutoFocus,
 }: {
   trigger: ReactElement;
   children: ReactNode;
@@ -266,19 +268,31 @@ export function AppDropdownMenu({
   /** Extra classes merged onto the menu content — e.g. a narrower
    *  `min-w-*` than the shared default for compact menus. */
   contentClassName?: string;
+  onOpenChange?: (open: boolean) => void;
+  onCloseAutoFocus?: ComponentPropsWithoutRef<typeof DropdownMenu.Content>["onCloseAutoFocus"];
 }): JSX.Element {
   const [open, setOpen] = useState(false);
   useStreamCover(open);
 
+  const handleOpenChange = useCallback(
+    (next: boolean) => {
+      setOpen(next);
+      onOpenChange?.(next);
+    },
+    [onOpenChange],
+  );
+
   return (
-    <DropdownMenu.Root open={open} onOpenChange={setOpen}>
+    <DropdownMenu.Root open={open} onOpenChange={handleOpenChange}>
       <DropdownMenu.Trigger asChild>{trigger}</DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content
           align={align}
           side={side}
           sideOffset={4}
+          collisionPadding={8}
           data-app-menu
+          onCloseAutoFocus={onCloseAutoFocus}
           className={cn(MENU_CONTENT_CLASS, contentClassName)}
         >
           {children}
@@ -308,4 +322,34 @@ export function AppDropdownMenuItem({
       </AppMenuItemContent>
     </DropdownMenu.Item>
   );
+}
+
+/** A row of emoji at the top of a dropdown menu, mirroring `AppContextMenuReactions`. */
+export function AppDropdownMenuReactions({
+  emojis,
+  labelFor,
+  onPick,
+}: {
+  emojis: readonly string[];
+  labelFor: (emoji: string) => string;
+  onPick: (emoji: string) => void;
+}): JSX.Element {
+  return (
+    <div data-app-menu-reactions className="flex items-center justify-between gap-1 px-1 py-0.5">
+      {emojis.map((emoji) => (
+        <DropdownMenu.Item
+          key={emoji}
+          aria-label={labelFor(emoji)}
+          onSelect={() => onPick(emoji)}
+          className="flex aspect-square min-w-0 max-w-9 flex-1 cursor-pointer select-none items-center justify-center rounded-full text-xl leading-none outline-none transition-colors data-highlighted:bg-bg-hover"
+        >
+          {emoji}
+        </DropdownMenu.Item>
+      ))}
+    </div>
+  );
+}
+
+export function AppDropdownMenuSeparator(): JSX.Element {
+  return <DropdownMenu.Separator className="my-1 h-px bg-border-subtle/60" />;
 }
