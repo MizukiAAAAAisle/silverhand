@@ -542,11 +542,9 @@ class SilverhandClientPlugin : Plugin() {
             try {
                 val written = withContext(Dispatchers.IO) {
                     try {
-                        context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
-                            val count = stagedExports.copyTo(token, out)
-                            out.flush()
-                            count
-                        } ?: error("Unable to open destination")
+                        stagedExports.copyTo(token) {
+                            context.contentResolver.openOutputStream(uri, "wt")
+                        }
                     } finally {
                         stagedExports.discard(token, activeFile)
                     }

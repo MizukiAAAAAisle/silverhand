@@ -106,10 +106,21 @@ internal class StagedAttachmentExport(
         return file
     }
 
-    /** Streams staged bytes into `destination` without allocating a full in-memory copy. */
-    fun copyTo(token: String?, destination: OutputStream): Long {
+    /**
+     * Validates `token` and opens the staged source stream BEFORE invoking
+     * `openDestination`, so a missing/evicted cache file never opens or
+     * truncates an existing SAF destination (`openOutputStream(uri, "wt")`).
+     */
+    fun copyTo(token: String?, openDestination: () -> OutputStream?): Long {
         val file = resolve(token)
-        return file.inputStream().use { input -> input.copyTo(destination) }
+        return file.inputStream().use { input ->
+            val destination = openDestination() ?: error("Unable to open destination")
+            destination.use { out ->
+                val written = input.copyTo(out)
+                out.flush()
+                written
+            }
+        }
     }
 
     fun discard(token: String?, fallbackFile: File? = null) {

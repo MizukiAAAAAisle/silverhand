@@ -86,7 +86,7 @@ object StagedAttachmentExportTest {
 
                     val out = ByteArrayOutputStream()
                     val token = payload.getString(StagedAttachmentExport.STAGED_TOKEN_KEY)
-                    val written = store.copyTo(token, out)
+                    val written = store.copyTo(token) { out }
                     store.discard(token, staged.file)
                     val actual = out.toByteArray()
                     checkTrue(written == size.toLong(), "written byte count mismatch for $size")
@@ -127,7 +127,7 @@ object StagedAttachmentExportTest {
                 StagedAttachmentExport.bindStagedToken(payload2, staged2.token)
                 val out = ByteArrayOutputStream()
                 val token2 = payload2.getString(StagedAttachmentExport.STAGED_TOKEN_KEY)
-                store.copyTo(token2, out)
+                store.copyTo(token2) { out }
                 store.discard(token2, staged2.file)
                 checkTrue(sha256(out.toByteArray()) == sha256(secondBytes), "second save after cancel SHA-256 mismatch")
                 checkTrue(pendingFiles(cacheDir).isEmpty(), "second save must leave no temp files")
@@ -161,7 +161,7 @@ object StagedAttachmentExportTest {
                 }
                 try {
                     try {
-                        store.copyTo(token, failingStream)
+                        store.copyTo(token) { failingStream }
                     } finally {
                         store.discard(token, staged.file)
                     }
@@ -170,6 +170,25 @@ object StagedAttachmentExportTest {
                 }
                 checkTrue(writeThrew, "destination IOException must propagate")
                 checkTrue(pendingFiles(cacheDir).isEmpty(), "write failure must still delete staged file")
+
+                // Null destination output stream must throw and clean up staged file
+                val payloadNull = MapPayloadBuffer(mapOf("filename" to "null-dest.md", "base64" to Base64.getEncoder().encodeToString(bytes)))
+                val encNull = StagedAttachmentExport.takeBase64Option(payloadNull)!!
+                val stagedNull = store.stageBytes(encNull)
+                StagedAttachmentExport.bindStagedToken(payloadNull, stagedNull.token)
+                val tokenNull = payloadNull.getString(StagedAttachmentExport.STAGED_TOKEN_KEY)
+                var nullDestThrew = false
+                try {
+                    try {
+                        store.copyTo(tokenNull) { null }
+                    } finally {
+                        store.discard(tokenNull, stagedNull.file)
+                    }
+                } catch (_: IllegalStateException) {
+                    nullDestThrew = true
+                }
+                checkTrue(nullDestThrew, "null destination must throw")
+                checkTrue(pendingFiles(cacheDir).isEmpty(), "null destination must still delete staged file")
             }
 
             // Case 4: Background / Activity recreation recovery (brand-new store instance, token-only restored call)
@@ -188,7 +207,7 @@ object StagedAttachmentExportTest {
                 // Simulate recreated plugin with zero in-memory state (fallbackFile = null)
                 val afterRecreation = StagedAttachmentExport(cacheDir)
                 val out = ByteArrayOutputStream()
-                afterRecreation.copyTo(persistedToken, out)
+                afterRecreation.copyTo(persistedToken) { out }
                 afterRecreation.discard(persistedToken, null)
                 checkTrue(sha256(out.toByteArray()) == sha256(original), "restored export SHA-256 mismatch")
                 checkTrue(pendingFiles(cacheDir).isEmpty(), "restored export must clean up staged file")
@@ -257,6 +276,47 @@ object StagedAttachmentExportTest {
                 checkTrue(StagedAttachmentExport.sanitizeFilename("dir/sub\\中文512K加一.md") == "中文512K加一.md", "path strip failed")
                 checkTrue(StagedAttachmentExport.sanitizeFilename("   ") == "attachment", "blank fallback failed")
                 checkTrue(StagedAttachmentExport.sanitizeFilename(null) == "attachment", "null fallback failed")
+            }
+
+            // Case 9: Missing/evicted staged source or invalid token must NOT invoke destination factory (never truncate existing target)
+            run {
+                cases++
+                val store = StagedAttachmentExport(cacheDir)
+                val original = deterministicBytes(524_289, 909)
+                val payload = MapPayloadBuffer(mapOf("filename" to "evicted.md", "base64" to Base64.getEncoder().encodeToString(original)))
+                val enc = StagedAttachmentExport.takeBase64Option(payload)!!
+                val staged = store.stageBytes(enc)
+                StagedAttachmentExport.bindStagedToken(payload, staged.token)
+                val token = payload.getString(StagedAttachmentExport.STAGED_TOKEN_KEY)
+                // Simulate Android OS cache eviction while SAF picker is open
+                checkTrue(staged.file.delete(), "expected staged file deletion to succeed")
+
+                var destinationOpens = 0
+                var evictedThrew = false
+                try {
+                    store.copyTo(token) {
+                        destinationOpens++
+                        ByteArrayOutputStream()
+                    }
+                } catch (_: IllegalStateException) {
+                    evictedThrew = true
+                }
+                checkTrue(evictedThrew, "evicted staged source must throw")
+                checkTrue(destinationOpens == 0, "destination factory must not be invoked when staged source is missing, got $destinationOpens")
+
+                for (badToken in listOf(null, "", "../escape", "not-a-uuid")) {
+                    var badThrew = false
+                    try {
+                        store.copyTo(badToken) {
+                            destinationOpens++
+                            ByteArrayOutputStream()
+                        }
+                    } catch (_: Exception) {
+                        badThrew = true
+                    }
+                    checkTrue(badThrew, "invalid token $badToken must throw before opening destination")
+                }
+                checkTrue(destinationOpens == 0, "destination factory must remain at 0 invocations for invalid tokens, got $destinationOpens")
             }
 
             println("{\"cases\":$cases,\"assertions\":$assertions,\"failed\":0}")
