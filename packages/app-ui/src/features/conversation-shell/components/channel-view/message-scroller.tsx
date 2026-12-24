@@ -228,10 +228,12 @@ export function MessageScroller<T>({
           callbacks.current.onTopItemChange(key);
         }
         // Reader scrolled up during the partial slice (including mid-transition):
-        // mark left-bottom so `settle()` holds the anchor and release the rest
-        // of the window immediately so scrolling up never hits a fake ceiling.
+        // clear `atBottomRef` to `null` (so `settle()` holds the anchor and the
+        // post-expansion `sync()` still emits `onAtBottomChange(false)`), and
+        // release the rest of the window immediately so scrolling up never hits
+        // a fake ceiling.
         if (scrolledUp) {
-          atBottomRef.current = false;
+          atBottomRef.current = null;
           startTransition(() => setFirstPaint(false));
         }
       }

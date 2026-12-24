@@ -276,12 +276,13 @@ describe("MessageScroller performance & anchor invariants (#151)", () => {
     }
   });
 
-  it("releases partial slice and preserves anchor when user scrolls up mid-transition", async () => {
+  it("releases partial slice, notifies onAtBottomChange(false), and preserves anchor when user scrolls up mid-transition", async () => {
     mockPageSettled = false;
     const host = document.createElement("div");
     document.body.append(host);
     const root = createRoot(host);
     const onTopItemChange = vi.fn();
+    const onAtBottomChange = vi.fn();
     const items = Array.from({ length: 30 }, (_, i) => `m${i}`);
 
     let currentScrollTop = 800; // 12 rows * 100px - 400px viewport = 800
@@ -312,7 +313,10 @@ describe("MessageScroller performance & anchor invariants (#151)", () => {
     try {
       await act(async () =>
         root.render(
-          React.createElement(MessageScroller<string>, makeProps({ items, onTopItemChange })),
+          React.createElement(
+            MessageScroller<string>,
+            makeProps({ items, onTopItemChange, onAtBottomChange }),
+          ),
         ),
       );
       const scroller = host.querySelector<HTMLDivElement>("[data-message-scroller]")!;
@@ -331,12 +335,14 @@ describe("MessageScroller performance & anchor invariants (#151)", () => {
       // Anchor captured on m20, AND partial slice released to all 30 rows even before pageSettled!
       expect(onTopItemChange).toHaveBeenCalledWith("m20");
       expect(host.querySelectorAll("[data-scroller-key]").length).toBe(30);
-      // Re-wire geometry for the 30 rows and run ResizeObserver settle -> m20 stays at top (idx 20 -> scrollTop = 2000).
+      // Re-wire geometry for the 30 rows and run ResizeObserver settle -> m20 stays at top (idx 20 -> scrollTop = 2000)
+      // and parent receives onAtBottomChange(false) so the scroll-to-bottom button can appear.
       wireGeometry(scroller);
       await act(async () => {
         MockResizeObserver.instances.forEach((ro) => ro.trigger());
       });
       expect(currentScrollTop).toBe(2000);
+      expect(onAtBottomChange).toHaveBeenCalledWith(false);
     } finally {
       await act(async () => root.unmount());
       host.remove();

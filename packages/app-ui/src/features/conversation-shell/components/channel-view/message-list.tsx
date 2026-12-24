@@ -517,6 +517,7 @@ export function MessageList({
   );
   const handleAtBottomChange = useCallback(
     (atBottom: boolean) => {
+      isAtBottomRef.current = atBottom;
       setIsAtBottom(atBottom);
       onAtBottomChange?.(atBottom);
       const previous = viewMemory?.get(readingKey);
